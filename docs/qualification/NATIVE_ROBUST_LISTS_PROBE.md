@@ -1,5 +1,9 @@
 # Native robust-list probe
 
+This describes the original SDK27 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_robust_lists.c` uses the pinned musl raw clone trampoline and
 `thread_syscall4` for child syscalls. It tests registration and ordered getter
 copies, clone and raw fork registration reset, four ordinary owner-death wakes,
@@ -16,8 +20,8 @@ exit fails with EAGAIN or an outer timeout; it is never accepted as a wake.
 
 `tools/qualify_native_robust_lists.py` retains source/SDK/compiler/sysroot/probe
 hashes, builds a fresh SDK-only distribution consumer, creates a private ext4
-image, and runs the probe twice between independent native pipelines. It requires
-SDK27 and accepts all ten architecture profiles and both Debug/Release modes.
+image, and runs the probe twice between independent native pipelines. The original runner used
+SDK27 and accepted all ten architecture profiles and both Debug/Release modes.
 Each probe command must return to the shell's frame and entry-stack baselines,
 with fresh privileged entries/syscalls and at least ten lease reservations and
 releases: probe launch, eight clone peers and one fork child. The exact complete
@@ -45,5 +49,5 @@ mips, mips64 and ppc; the qualifier never chooses a target from a wildcard.
 
 `tests/tools/test_native_robust_lists.py` tests synthetic corruptions only.
 Cross-compiling the probe and running it on a Linux reference host are separate
-checks. A guest is qualified only by a completed SDK27 run receipt with retained
+checks. A guest result needs a receipt for the exact SDK used, with retained
 serial, identity, disk, filesystem and accounting evidence.

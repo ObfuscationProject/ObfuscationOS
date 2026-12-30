@@ -16,6 +16,27 @@
 #include <stdlib.h>
 #include <string.h>
 
+static size_t largest;
+void* __real_malloc(size_t);
+
+void* __wrap_malloc(size_t size)
+{
+    if (size > largest)
+    {
+        largest = size;
+    }
+    return __real_malloc(size);
+}
+
+static int icons;
+int __real_gui_icon_find(const char* name);
+
+int __wrap_gui_icon_find(const char* name)
+{
+    ++icons;
+    return __real_gui_icon_find(name);
+}
+
 static int checks, failures;
 
 #define CHECK(condition)                                                                                               \
@@ -72,6 +93,11 @@ static void test_client(void)
         sc_encode(SC_UNLOCK, NULL, 7, "a", 1, line, sizeof(line)) && !strcmp(line, "OKSESS1 UNLOCK id=7 secret=61\n")
     );
     CHECK(sc_encode(SC_LOGOUT, NULL, 3, NULL, 0, line, sizeof(line)) && !strcmp(line, "OKSESS1 LOGOUT id=3\n"));
+    CHECK(
+        sc_encode(SC_FAULT, "files", 11, NULL, 0, line, sizeof(line))
+        && !strcmp(line, "OKSESS1 FAULT app=files signal=11\n")
+    );
+    CHECK(!sc_encode(SC_FAULT, "editor path=private", 11, NULL, 0, line, sizeof(line)));
     /* The longest valid request fits; nothing is cut. */
     char longest[GUI_SECRET_MAX];
     memset(longest, 'x', sizeof(longest));
@@ -89,6 +115,13 @@ static void test_client(void)
         )
     );
     CHECK(!sc_encode(SC_ENROLL_LOGIN, "ann", 0, longest, sizeof(longest), small, sizeof(small)));
+    CHECK(
+        sc_encode(SC_APPEARANCE, "112", 7, NULL, 0, line, sizeof(line))
+        && !strcmp(line, "OKSESS1 APPEARANCE id=7 look=112\n")
+    );
+    CHECK(!sc_encode(SC_APPEARANCE, "000", 0, NULL, 0, line, sizeof(line)));
+    CHECK(!sc_encode(SC_APPEARANCE, "001", 1, NULL, 0, line, 16));
+    CHECK(!sc_encode(SC_APPEARANCE, "001 extra", 1, NULL, 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_LOCK, NULL, 0, NULL, 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann", 0, "", 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann secret=00", 0, "a", 1, line, sizeof(line)));
@@ -122,6 +155,9 @@ static void test_client(void)
     struct sc_call call = {.fd = -1, .request = SC_ENROLL_LOGIN, .used = sizeof(hidden) - 1};
     memcpy(call.line, hidden, call.used);
     CHECK(sc_read(&call, &reply) && reply.kind == SC_BAD && sc_final(&call, &reply));
+    CHECK(!parsed("EVENT locked id=9 extra=x look=111").look[0]);
+    CHECK(!parsed("EVENT locked id=9 look=113").look[0]);
+    CHECK(!parsed("EVENT unlocked id=9 look=111").look[0]);
     reply = parsed("EVENT locked id=9");
     CHECK(reply.kind == SC_EVENT && reply.id == 9 && !strcmp(reply.text, "locked"));
     CHECK(parsed("EVENT shutdown").kind == SC_EVENT && parsed("EVENT locked").kind == SC_BAD);
@@ -264,18 +300,40 @@ static void test_entries(const char* directory)
         CHECK(dk_entry_parse("x", bad[index], &entry) == -1);
     }
     int skipped, count = dk_entries_load(directory, all, DK_MAX_ENTRIES, &skipped, NULL);
-    CHECK(count == 6 && skipped == 0 && !strcmp(all[0].id, "terminal"));
+    CHECK(count >= 7 && skipped == 0 && !strcmp(all[0].id, "terminal"));
+    int screenshot = 0, calculators = 0, viewers = 0, packages = 0;
     for (int index = 0; index < count; ++index)
     {
+        screenshot += !strcmp(all[index].id, "screenshot") && !strcmp(all[index].exec, "/bin/wlshot");
+        packages += !strcmp(all[index].id, "pkg") && !strcmp(all[index].exec, "/bin/wlpkg")
+                    && !strcmp(all[index].name_key, "pkg") && !strcmp(all[index].icon, "pkg");
+        calculators += !strcmp(all[index].id, "calc") && !strcmp(all[index].exec, "/bin/wlcalc");
+        viewers += !strcmp(all[index].id, "viewer") && !strncmp(all[index].exec, "/bin/wlviewer ", 14);
         CHECK(gui_icon_find(all[index].icon) >= 0);
         CHECK(gui_name_kind_of(all[index].name_key) == GUI_NAME_APP);
         CHECK(!index || all[index].order >= all[index - 1].order);
     }
+    CHECK(screenshot == 1);
+    CHECK(calculators == 1);
+    CHECK(viewers == 1);
+    CHECK(packages == 1);
+}
+
+static void test_network(void)
+{
     dk_net net;
     dk_net_parse("interface eth0\nmethod dhcp\naddress 10.0.2.15/24\ngateway 10.0.2.2\n", &net);
     CHECK(net.state == DK_NET_UP && !strcmp(net.address, "10.0.2.15/24") && !strcmp(net.gateway, "10.0.2.2"));
     dk_net_parse("interface eth0\n", &net);
     CHECK(net.state == DK_NET_WAIT);
+    dk_net_parse("method none\naddress 0.0.0.0/0\napplied no\n", &net);
+    CHECK(net.state == DK_NET_WAIT && !*net.address);
+    dk_net_parse("address6 2001:db8::1/64\ngateway6 fe80::1\n", &net);
+    CHECK(net.state == DK_NET_UP && !strcmp(net.address6, "2001:db8::1/64") && !strcmp(net.gateway6, "fe80::1"));
+    dk_net_parse("link down\naddress6 2001:db8::1/64\n", &net);
+    CHECK(net.state == DK_NET_OFF);
+    dk_net_parse("link unplugged\naddress 10.0.2.15/24\n", &net);
+    CHECK(net.state == DK_NET_OFF);
     dk_net_parse(NULL, &net);
     CHECK(net.state == DK_NET_OFF);
 }
@@ -321,12 +379,59 @@ static int wiped(const gr_app* app)
     return !left && !app->secret.length && !app->again.length;
 }
 
+static void test_lock_appearance(const gui_font_data* fonts)
+{
+    static gr_app app;
+    gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_ZH);
+    CHECK(!gr_init(&app, fonts, 800, 600, GUI_WALLPAPER_PLAIN));
+    for (int locale = 0; locale <= 1; ++locale)
+    {
+        for (int style = 0; style <= 1; ++style)
+        {
+            for (int wallpaper = 0; wallpaper < GUI_WALLPAPERS; ++wallpaper)
+            {
+                char look[] = {'0' + locale, '0' + style, '0' + wallpaper, 0};
+                gr_begin(&app, 1, 7, "ann", look);
+                CHECK(
+                    app.mode == GR_LOCK && (int)gui_names_locale() == locale && (int)gui_names_style() == style
+                    && app.wallpaper == wallpaper
+                );
+            }
+        }
+    }
+    const char* invalid[] = {NULL, "", "00", "200", "020", "003", "0000", "00/", "/home/ann"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+    {
+        gr_begin(&app, 1, 7, "ann", "000");
+        gr_begin(&app, 1, 7, "ann", invalid[i]);
+        CHECK(
+            app.mode == GR_LOCK && gui_names_locale() == GUI_LOCALE_ZH && gui_names_style() == GUI_NAMES_FUN
+            && app.wallpaper == GUI_WALLPAPER_PLAIN
+        );
+    }
+    gr_begin(&app, 1, 7, "ann", "000");
+    struct sc_reply event = parsed("EVENT locked id=8 look=000 extra=x");
+    CHECK(gr_event(&app, &event) && app.mode == GR_LOCK && app.session == 8 && !app.lock_user[0]);
+    CHECK(
+        gui_names_locale() == GUI_LOCALE_ZH && gui_names_style() == GUI_NAMES_FUN
+        && app.wallpaper == GUI_WALLPAPER_PLAIN
+    );
+    gr_begin(&app, 1, 8, "bob", "000");
+    gr_begin(&app, 0, 0, NULL, "000");
+    CHECK(
+        gui_names_locale() == GUI_LOCALE_ZH && gui_names_style() == GUI_NAMES_FUN
+        && app.wallpaper == GUI_WALLPAPER_PLAIN
+    );
+    gr_free(&app);
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+}
+
 static void test_greeter_focus(const gui_font_data* fonts)
 {
     static gr_app app;
     gr_call call;
     CHECK(!gr_init(&app, fonts, 1024, 768, 0));
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     tap(&app, K_ENTER);
@@ -395,7 +500,7 @@ static void test_greeter(const gui_font_data* fonts)
     static gr_app app;
     gr_call call;
     CHECK(gr_init(&app, fonts, 1024, 768, 0) == 0);
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call) && !call.secret && !gr_take(&app, &call));
 #ifndef OK_GUI_NATIVE
     test_leave();
@@ -445,7 +550,7 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_LOGIN);
 
     /* The first account. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     CHECK(app.mode == GR_ENROLL && gui_focused(&app.ui) == app.name_entry);
@@ -527,7 +632,7 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_OPENING && app.session == 5 && !strcmp(app.lock_user, "ann") && !gr_take(&app, &call));
 
     /* Console registration invalidates an idle enrollment form. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     type(&app, "pw");
@@ -547,7 +652,7 @@ static void test_greeter(const gui_font_data* fonts)
 
     for (size_t i = 0; i < sizeof(interrupted) / sizeof(interrupted[0]); ++i)
     {
-        gr_begin(&app, 0, 0, NULL);
+        gr_begin(&app, 0, 0, NULL, NULL);
         CHECK(asks(&app, SC_USERS, &call));
         reply(&app, "END");
         type(&app, "pw");
@@ -567,7 +672,7 @@ static void test_greeter(const gui_font_data* fonts)
     const char* errors[] = {"failed", "busy", "display"};
     for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i)
     {
-        gr_begin(&app, 0, 0, NULL);
+        gr_begin(&app, 0, 0, NULL, NULL);
         CHECK(asks(&app, SC_USERS, &call));
         reply(&app, "END");
         type(&app, "pw");
@@ -598,7 +703,7 @@ static void test_greeter(const gui_font_data* fonts)
     }
 
     /* The console can also win while the graphical request is in flight. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     CHECK(gui_focused(&app.ui) == app.secret_field); /* the name typed before is still there */
@@ -617,7 +722,7 @@ static void test_greeter(const gui_font_data* fonts)
 
     /* The accounts arrive while the screen asks whether to switch off: the
      * question stays, and the answer to it is not given to another form. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     app.confirm = SC_SHUTDOWN;
     app.ui.dirty = 0;
@@ -635,7 +740,7 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_LOGIN && app.user_count == 1);
 
     /* Login with several users, a wrong and then a good password. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "USER uid=0 name=ann");
     CHECK(app.mode == GR_STARTING && !gr_take(&app, &call));
@@ -702,12 +807,17 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_OPENING && app.session == 4 && wiped(&app));
 
     /* The running greeter becomes the lock screen of that session. */
-    event = parsed("EVENT locked id=4");
+    event = parsed("OKSESS1 EVENT locked id=4 look=111");
     CHECK(gr_event(&app, &event));
     CHECK(app.mode == GR_LOCK && !strcmp(app.lock_user, "bob"));
+    CHECK(
+        gui_names_locale() == GUI_LOCALE_ZH && gui_names_style() == GUI_NAMES_FUN
+        && app.wallpaper == GUI_WALLPAPER_PAPER
+    );
     type(&app, "right");
+    tap(&app, K_TAB);
     tap(&app, K_ESC);
-    CHECK(wiped(&app));
+    CHECK(wiped(&app) && gui_focused(&app.ui) == app.secret_field);
     type(&app, "right");
     tap(&app, K_ENTER);
     CHECK(asks(&app, SC_UNLOCK, &call) && call.id == 4 && !call.user && call.secret->length == 5);
@@ -718,8 +828,13 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(gr_event(&app, &event));
     CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call));
 
+    CHECK(
+        gui_names_locale() == app.system_locale && gui_names_style() == app.system_style
+        && app.wallpaper == app.system_wallpaper
+    );
+
     /* A greeter started as a lock screen; the service going away is not an unlock. */
-    gr_begin(&app, 1, 7, "ann");
+    gr_begin(&app, 1, 7, "ann", NULL);
     CHECK(app.mode == GR_LOCK && app.session == 7 && !strcmp(app.lock_user, "ann") && !gr_take(&app, &call));
     type(&app, "pw");
     tap(&app, K_ENTER);
@@ -738,7 +853,7 @@ static void test_greeter(const gui_font_data* fonts)
     }
 
     /* Shutdown asks first; Enter alone cancels, and typed passwords go. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     gr_sent(&app, 0);
     reply(&app, "USER uid=0 name=ann");
@@ -759,6 +874,11 @@ static void test_greeter(const gui_font_data* fonts)
     gr_pointer_button(&app, x, y, 0x110, 1);
     gr_pointer_button(&app, x, y, 0x110, 0);
     CHECK(app.confirm == SC_SHUTDOWN && wiped(&app) && !gr_take(&app, &call));
+    CHECK(!app.ui.focus);
+    tap(&app, K_RIGHT);
+    CHECK(app.ui.focus == 1);
+    tap(&app, K_LEFT);
+    CHECK(!app.ui.focus);
     tap(&app, K_ENTER);
     CHECK(!app.confirm && !gr_take(&app, &call));
     gr_pointer_button(&app, x, y, 0x110, 1);
@@ -776,18 +896,24 @@ static void test_greeter(const gui_font_data* fonts)
     gui_canvas_init(&first, pixels, 640, 480, 640);
     gui_canvas_init(&second, pixels + 640 * 480, 640, 480, 640);
     char state[400], again[400];
-    CHECK(!gr_resize(&app, 1920, 1080) && !app.backdrop);
+    CHECK(!gr_resize(&app, 1920, 1080));
     CHECK(gr_resize(&app, 640, 480) == 0 && app.compact);
     CHECK(gr_resize(&app, 0, 0) < 0 && app.width == 640 && app.height == 480);
-    gr_begin(&app, 1, 7, "ann");
+    gr_begin(&app, 1, 7, "ann", NULL);
+    largest = 0;
     gr_draw(&app, &first);
     gr_describe(&app, state, sizeof(state));
     CHECK(!strstr(state, "ann"));
-    free(app.backdrop);
-    app.backdrop = NULL;
-    gr_draw(&app, &second);
-    CHECK(!app.backdrop && gui_canvas_digest(&first) != gui_canvas_digest(&second));
-    app.backdrop_wallpaper = -1;
+    CHECK(largest < 640 * 480 * 4);
+    for (int y = 0; y < 480; y += 80)
+    {
+        second.bounds = (gui_rect){0, y, 640, 80};
+        gui_canvas_unclip(&second);
+        gr_draw(&app, &second);
+    }
+    second.bounds = (gui_rect){0, 0, 640, 480};
+    gui_canvas_unclip(&second);
+    CHECK(gui_canvas_digest(&first) == gui_canvas_digest(&second));
     app.message = GR_DENIED;
     gr_draw(&app, &second);
     CHECK(gui_frame_digest(NULL, 1) == 0);
@@ -819,7 +945,7 @@ static void test_greeter(const gui_font_data* fonts)
     gr_draw(&app, &second);
     CHECK(first.bounds.height < 240 && gui_canvas_digest(&first) == gui_canvas_digest(&second));
     /* Every card fits the small output too. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     asks(&app, SC_USERS, &call);
     reply(&app, "END");
     CHECK(app.card_y + app.card_height <= app.height - 44);
@@ -892,9 +1018,25 @@ static void test_panel(const gui_font_data* data, const char* directory)
     gui_canvas_init(&a, pixels[0], 1024, OK_THEME_PANEL_HEIGHT, 1024);
     gui_canvas_init(&b, pixels[1], 1024, OK_THEME_PANEL_HEIGHT, 1024);
     copy.width = 1024;
+    icons = 0;
+    gui_canvas_clip(&a, 0, 0, 5, OK_THEME_PANEL_HEIGHT);
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
+    int clipped_icons = icons;
+    gui_canvas_unclip(&a);
+    icons = 0;
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
+    CHECK(icons > clipped_icons);
+    dk_panel_draw(&copy, &fonts, entries, count, &b);
+    CHECK(gui_canvas_digest(&a) == gui_canvas_digest(&b));
+    /* Hiding a task on another desktop must also skip its title and icon. */
+    copy = panel;
+    panel.tasks[0].state |= DK_OTHER_DESKTOP;
+    CHECK(dk_panel_task_gone(&copy, panel.tasks[0].id));
     dk_panel_draw(&panel, &fonts, entries, count, &a);
     dk_panel_draw(&copy, &fonts, entries, count, &b);
     CHECK(gui_canvas_digest(&a) == gui_canvas_digest(&b));
+    panel.tasks[0].state &= ~DK_OTHER_DESKTOP;
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
     struct tm minute = panel.now;
     ++minute.tm_min;
     a.bounds = dk_panel_clock(&panel, &fonts, &minute);
@@ -905,7 +1047,14 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_panel_restore(&copy, "time=1-1-1-1-1 net=0 im=- open=0 first=0 tasks=2 1:1:61:62") == -1);
     CHECK(dk_panel_task_gone(&panel, 3) == 1 && dk_panel_task_gone(&panel, 3) == 0 && panel.task_count == 31);
 
-    dk_menu menu = {.entries = entries, .count = count};
+    /* Fixed counts, so that a new program does not move the cells. */
+    dk_entry names[] = {{.id = "editor"}, {.id = "tool"}, {.id = "terminal"}};
+    dk_menu initials = {.entries = names, .count = 3};
+    gui_key t = press(20, 0), e = press(18, GUI_MOD_SHIFT);
+    CHECK(!dk_menu_key(&initials, &t) && initials.selected == 1);
+    CHECK(!dk_menu_key(&initials, &e) && initials.selected == 2);
+    CHECK(!dk_menu_key(&initials, &(gui_key){.pressed = 2, .sym = GUI_KEY_ENTER}));
+    dk_menu menu = {.entries = entries, .count = 6};
     gui_key right = press(K_RIGHT, 0), down = press(K_DOWN, 0), enter = press(K_ENTER, 0), escape = press(K_ESC, 0);
     CHECK(dk_menu_key(&menu, &right) == 0 && menu.selected == 1);
     CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == 4);
@@ -915,11 +1064,30 @@ static void test_panel(const gui_font_data* data, const char* directory)
     dk_menu_size(&menu, &width, &height);
     CHECK(
         dk_menu_hit(&menu, 20, 20) == 0 && dk_menu_hit(&menu, width - 30, height - 30) == 5
-        && dk_menu_hit(&menu, 2, 2) == -1 && dk_menu_hit(&menu, 20, height) == -1
+        && dk_menu_hit(&menu, 20, height - 30) == 3 && dk_menu_hit(&menu, 2, 2) == -1
+        && dk_menu_hit(&menu, 20, height) == -1
     );
+    menu.count = 7;
+    dk_menu_size(&menu, &width, &height);
+    CHECK(dk_menu_hit(&menu, 20, height - 30) == 6 && dk_menu_hit(&menu, width - 30, height - 30) == -1);
+    menu.count = 128;
+    dk_menu_size(&menu, &width, &height);
+    CHECK(width + 8 <= 640 && height + OK_THEME_PANEL_HEIGHT + 6 <= 480);
+    gui_key end = press(107, 0), page_up = press(104, 0), page_down = press(109, 0);
+    CHECK(!dk_menu_key(&menu, &end) && menu.selected == 127 && dk_menu_hit(&menu, 140, 22) == 127);
+    CHECK(dk_menu_hit(&menu, 260, 22) < 0 && dk_menu_hit(&menu, 20, height - 30) < 0);
+    CHECK(!dk_menu_key(&menu, &page_up) && menu.selected == 117);
+    CHECK(!dk_menu_key(&menu, &page_down) && menu.selected == 126);
+    CHECK(dk_menu_page(&menu, dk_menu_pager(&menu, 20, height - 30)) && menu.selected == 117);
+    CHECK(dk_menu_page(&menu, dk_menu_pager(&menu, width - 30, height - 30)) && menu.selected == 126);
+    CHECK(!dk_menu_page(&menu, 1));
     dk_powermenu power = {0};
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);
+    CHECK(!dk_power_key(&power, &end) && power.selected == DK_SHUTDOWN);
+    CHECK(!dk_power_key(&power, &page_up) && power.selected == DK_LOCK);
+    gui_key restart = press(19, 0);
+    CHECK(!dk_power_key(&power, &restart) && power.selected == DK_RESTART);
     /* The confirmation never says yes to a bare Enter. */
     CHECK(dk_leave_policy(0, -1, 1, 5000) == DK_OFFER_FORCE);
     CHECK(dk_leave_policy(1, 0, 4999, 5000) == DK_WAIT);
@@ -1015,6 +1183,8 @@ int main(int argc, char** argv)
     test_repeat();
     test_settings(argv[4]);
     test_entries(argv[3]);
+    test_network();
+    test_lock_appearance(fonts);
     test_greeter_focus(fonts);
     test_greeter(fonts);
     test_panel(fonts, argv[3]);

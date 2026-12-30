@@ -4,7 +4,7 @@ emulated devices; docs/DESKTOP_APPS.md).
 
 The image is the journalled full-profile ext4 root staged with the musl
 BusyBox userland, the compositor and the desktop build (`xmake f
---userland_build=... --compositor_build=... --desktop_build=...`, then
+--userland_build=... --vim_build=... --compositor_build=... --desktop_build=...`, then
 `xmake -b distro_image rootfs-ext4`). The guest gets a virtio-gpu and a seat
 keyboard and mouse bound to its console, as in scripts/test_compositor.py;
 keys travel QMP -> virtio-input -> seat0 -> the compositor -> the client.
@@ -452,11 +452,11 @@ def logs_session(guest: Guest, reference: dict) -> dict:
     followed = checkpoint(guest, "logs", "logs-follow", reference)
     frames = [int(m) for m in re.findall(r"OK_LOGS frame=\d+ events=\d+ source=3 lines=(\d+) ", guest.view())]
     # Up three times in the source list: the kernel log.
-    for _ in range(3):
+    for source in (2, 1, 0):
+        start = len(guest.view())
         guest.tap("up")
-        time.sleep(0.3)
-    guest.until(lambda: re.search(r"OK_LOGS frame=\d+ events=\d+ source=0 ", guest.view()) is not None,
-                "the kernel log source")
+        guest.until(lambda: re.search(rf"OK_LOGS frame=\d+ events=\d+ source={source} ", guest.view()[start:]),
+                    f"log source {source}")
     kernel = checkpoint(guest, "logs", "logs-kernel", reference)
     reads = [entry for entry in ds.app_script(guest.view(), "OK_LOGS")[1]["io"] if entry["op"] == "read"]
     kernel_readable = any(entry["result"] == 0 and entry["path"] in ("/dev/kmsg", "/proc/kmsg", "/tmp/kernel.log")

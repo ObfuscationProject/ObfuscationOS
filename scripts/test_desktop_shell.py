@@ -14,11 +14,11 @@ and the pointer travel QMP -> virtio-input -> seat0 -> the compositor.
              that user's home; the terminal is minimised
              and restored
   settings   Settings, started from the launcher, switches the running
-             desktop to Chinese and the wallpaper to the paper one
-  lock       the lock screen has the system's language and wallpaper; a wrong
+             desktop to Chinese, fun names and the paper wallpaper
+  lock       the lock screen uses all three choices; a wrong
              password leaves it locked, the right one shows the same terminal
   log out    Enter alone cancels; confirmed, every program ends and the
-             greeter lists the account
+             greeter lists the account with the system settings
   shut down  after a second login, from the desktop: QEMU exits by itself and
              e2fsck finds the root clean
 
@@ -112,9 +112,8 @@ class Guest(apps.Guest, shell.PanelDriver):
             self.tap(qcode, "shift" if shift else None, ("OK_GREETER frame=", 1))
 
     def screen(self, name: str, at: dict[str, tuple[int, int]], context: list[str]) -> None:
-        """As tests/desktop/run_shell_tests.py; a clock that ticks during the
-        dump is another try."""
-        for attempt in range(3):
+        """Wait for a stable clock frame before comparing the screen once."""
+        for _ in range(3):
             self.quiet()
             before = [shell.frames(self.text(), surface, self.mode)[-1].line for surface in at]
             dump = self.screendump(name)
@@ -127,12 +126,7 @@ class Guest(apps.Guest, shell.PanelDriver):
                 lines += [line, f"ppm {path}"]
                 places.append((path, at[surface]))
             shell.run_reference(self.tools(), lines, self.entries, self.out / f"{name}-reference.txt")
-            try:
-                shell.compare_screen(dump, places, self.pointer_at)
-            except AssertionError:
-                if attempt == 2:
-                    raise
-                continue
+            shell.compare_screen(dump, places, self.pointer_at)
             shell.write_png(dump, self.out / f"{name}.png")
             return
         raise RuntimeError(f"{name}: the screen did not settle")
@@ -176,6 +170,9 @@ def terminal(g: Guest) -> None:
     g.type("echo $OK_SESSION_ID-$((6*7))-$(id -u)$PWD", "terminal")
     g.tap("ret")
     g.expect(r"^OK_TERM row=\d+ text=(?:3[0-9])+2d3432" + f"-1000/home/{USER}".encode().hex() + r"(?:20)* ", "the command's output")
+    g.type("if stty -echo; then reset; echo $?-$(id -un)-$(id -gn); fi\n", "terminal")
+    g.expect(r"^OK_TERM row=\d+ text=" + f"0-{USER}-{USER}".encode().hex() + r"(?:20)* ",
+             "terminal reset and ordinary account names")
     g.press_panel("task", 0)
     g.until_tasks(lambda tasks: tasks[0][1] == 2, "the minimised terminal")
     g.press_panel("task", 0)
@@ -195,20 +192,43 @@ def launch(g: Guest, name: str) -> None:
     g.expect(rf"^OK_DESKTOP start={name}(?: pid=\d+)? result=0", f"{name} started", starts + 1)
 
 
+def help_copy(g: Guest) -> None:
+    heading = b"Desktop quick guide"
+    launch(g, "help")
+    g.expect(r"^OK_EDIT io=load path=" + b"/usr/share/desktop-apps/guide-en.txt".hex() + " result=0 ", "Help")
+    g.quiet()
+    g.tap("end", "shift")
+    g.chord("c", "ctrl")
+    g.expect(rf"^OK_EDIT copy bytes={len(heading)} .*result=0", "the guide heading copied")
+    g.tap("q", "ctrl")
+    g.until_tasks(lambda tasks: len(tasks) == 1, "Help closed")
+    launch(g, "editor")
+    g.expect(r"^OK_EDIT ready ", "a fresh editor", 2)
+    g.expect(r"^OK_EDIT io=load ", "the editor's document", 2)
+    g.quiet()
+    g.chord("v", "ctrl")
+    g.expect(r"^OK_EDIT ev=\d+ paste=" + heading.hex() + " ", "paste after closing Help")
+    g.chord("z", "ctrl")
+    g.tap("q", "ctrl")
+    g.until_tasks(lambda tasks: len(tasks) == 1, "the editor closed")
+
+
 def settings(g: Guest) -> None:
+    before = len(g.tasks())
     launch(g, "settings")
-    g.until_tasks(lambda tasks: [state for _, state in tasks] == [0, 1], "Settings")
+    g.until_tasks(lambda tasks: ("org.obfuscationos.settings", 1) in tasks, "Settings")
     g.quiet()
     g.expect(r"^OK_PREFS frame=1 .* locale=0 ", "no language of the user's own yet")
+    g.tap("left", delivered=("OK_PREFS ev=", 2))
     for name in ("tab", "right"):
         g.tap(name, delivered=("OK_PREFS ev=", 2))
-    g.expect(r"^OK_DESKTOP frame=\d+ surface=panel .* locale=1 ", "the panel in Chinese")
+    g.expect(r"^OK_DESKTOP frame=\d+ surface=panel .* locale=1 style=1 ", "the panel in Chinese with fun names")
     for name in ("tab", "right"):
         g.tap(name, delivered=("OK_PREFS ev=", 2))
-    g.expect(r"^OK_DESKTOP frame=\d+ surface=background .* wallpaper=1$", "the paper wallpaper")
+    g.expect(r"^OK_DESKTOP frame=\d+ surface=background .* locale=1 style=1 wallpaper=1$", "the paper wallpaper")
     g.screen("desktop", {"panel": (0, 0)}, [])
     g.tap("q", "ctrl")
-    g.until_tasks(lambda tasks: len(tasks) == 1, "Settings gone")
+    g.until_tasks(lambda tasks: len(tasks) == before, "Settings gone")
 
 
 def files(g: Guest) -> None:
@@ -230,7 +250,7 @@ def lock(g: Guest) -> None:
     g.quiet()
     g.tap("ret")
     g.expect(r"^OK_DESKTOP request=lock result=ok", "the lock")
-    g.expect(r"mode=lock message=none .* locale=0 .* wallpaper=0 ", "the lock screen with the system's settings")
+    g.expect(r"mode=lock message=none .* locale=1 style=1 wallpaper=1 ", "the lock screen with the user's settings")
     g.screen("lock", {"greeter": (0, 0)}, ["users -", f"lock {USER}", "dots 0 0"])
     g.secret(WRONG)
     g.tap("ret")
@@ -276,10 +296,10 @@ def log_out(g: Guest) -> None:
     g.quiet()
     if g.count(r"^OK_DESKTOP request=logout"):
         raise RuntimeError("Enter alone confirmed the log out")
-    login = r"mode=login message=none .*users=2 "
+    login = r"mode=login message=none .*users=2 .* locale=0 style=0 wallpaper=0 "
     before = g.count(login)
     power(g, 1, "log out", True)
-    g.expect(r"^OK_DESKTOP exit=0 programs=[012]$", "the end of the session")
+    g.expect(r"^OK_SESSIOND event=ended id=\d+ leader=\d+ runtime=", "the end of the session")
     g.expect(login, "the login screen", before + 1)
     g.screen("login", {"greeter": (0, 0)}, [f"users {ADMINISTRATOR},{USER}", "dots 0 0"])
 
@@ -337,7 +357,7 @@ def main() -> int:
         try:
             guest = Guest(args, disk, Path(directory) / "qmp.sock", out)
             result["command"] = guest.command
-            for step in (account, lambda g: desktop(g, 1), terminal, settings, files, lock, log_out, shut_down):
+            for step in (account, lambda g: desktop(g, 1), terminal, help_copy, settings, files, lock, log_out, shut_down):
                 started = time.monotonic()
                 step(guest)
                 result.setdefault("seconds", []).append(round(time.monotonic() - started, 1))

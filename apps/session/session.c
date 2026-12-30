@@ -99,6 +99,7 @@ enum arguments
     ARG_TTY,
     ARG_ID,
     ARG_CODE,
+    ARG_FAULT,
     ARG_USER_SECRET,
     ARG_ID_SECRET
 };
@@ -118,11 +119,13 @@ static const struct form
     {"ENROLL", SS_ENROLL, ARG_USER_SECRET},
     {"ENROLL_LOGIN", SS_ENROLL_LOGIN, ARG_USER_SECRET},
     {"AUTHENTICATE", SS_AUTHENTICATE, ARG_USER_SECRET},
+    {"APPEARANCE", SS_APPEARANCE, ARG_ID},
     {"LOCK", SS_LOCK, ARG_ID},
     {"UNLOCK", SS_UNLOCK, ARG_ID_SECRET},
     {"LOGOUT", SS_LOGOUT, ARG_ID},
     {"SHUTDOWN", SS_SHUTDOWN, ARG_NONE},
     {"REBOOT", SS_REBOOT, ARG_NONE},
+    {"FAULT", SS_FAULT, ARG_FAULT},
     {"WATCH", SS_WATCH, ARG_NONE},
     {"CREATED", SS_CREATED, ARG_ID},
     {"OK", SS_OK, ARG_NONE},
@@ -166,6 +169,22 @@ static int arguments_of(const char* text, size_t size, size_t at, const struct f
             }
             memcpy(m->text, value, n);
             break;
+        case ARG_FAULT:
+        {
+            uint64_t signal;
+            if (field(text, size, &at, "app", &value, &n) || n >= sizeof(m->text) || !token(value, n, 0))
+            {
+                return -1;
+            }
+            memcpy(m->text, value, n);
+            if (strchr(m->text, '_') || field(text, size, &at, "signal", &value, &n) || number(value, n, 127, &signal)
+                || !signal)
+            {
+                return -1;
+            }
+            m->signal = (unsigned)signal;
+            break;
+        }
         case ARG_CODE:
             if (field(text, size, &at, "code", &value, &n) || n >= sizeof(m->text) || !token(value, n, 1))
             {
@@ -187,6 +206,18 @@ static int arguments_of(const char* text, size_t size, size_t at, const struct f
                 return -1;
             }
             break;
+    }
+    if (form->kind == SS_APPEARANCE)
+    {
+        if (field(text, size, &at, "look", &value, &n) || n != SS_LOOK_SIZE - 1)
+        {
+            return -1;
+        }
+        memcpy(m->text, value, n);
+        if (!ss_look_valid(m->text))
+        {
+            return -1;
+        }
     }
     if ((form->arguments == ARG_USER_SECRET || form->arguments == ARG_ID_SECRET)
         && (field(text, size, &at, "secret", &value, &n) || secret(value, n, m)))
@@ -298,7 +329,8 @@ size_t ss_encode(const struct ss_message* m, char* out, size_t capacity)
     const char* parts[3] = {
         prefix,
         form->word,
-        form->arguments == ARG_TTY    ? " tty="
+        form->arguments == ARG_FAULT  ? " app="
+        : form->arguments == ARG_TTY  ? " tty="
         : form->arguments == ARG_CODE ? " code="
         : form->arguments == ARG_ID   ? " id="
                                       : ""
@@ -309,7 +341,7 @@ size_t ss_encode(const struct ss_message* m, char* out, size_t capacity)
         memcpy(out + size, parts[i], n);
         size += n;
     }
-    if (form->arguments == ARG_TTY || form->arguments == ARG_CODE)
+    if (form->arguments == ARG_TTY || form->arguments == ARG_CODE || form->arguments == ARG_FAULT)
     {
         size_t n = bounded_length(m->text, sizeof(m->text));
         if (n >= sizeof(m->text) || size + n + 1 > SS_LINE)
@@ -319,11 +351,16 @@ size_t ss_encode(const struct ss_message* m, char* out, size_t capacity)
         memcpy(out + size, m->text, n);
         size += n;
     }
-    else if (form->arguments == ARG_ID)
+    if (form->arguments == ARG_FAULT)
+    {
+        memcpy(out + size, " signal=", 8);
+        size += 8;
+    }
+    if (form->arguments == ARG_ID || form->arguments == ARG_FAULT)
     {
         char digits[12];
         unsigned count = 0;
-        uint64_t v = m->id;
+        uint64_t v = form->arguments == ARG_FAULT ? m->signal : m->id;
         do
         {
             digits[count++] = (char)('0' + v % 10);
@@ -333,6 +370,17 @@ size_t ss_encode(const struct ss_message* m, char* out, size_t capacity)
         {
             out[size++] = digits[--count];
         }
+    }
+    if (m->kind == SS_APPEARANCE)
+    {
+        if (!ss_look_valid(m->text))
+        {
+            return 0;
+        }
+        memcpy(out + size, " look=", 6);
+        size += 6;
+        memcpy(out + size, m->text, SS_LOOK_SIZE - 1);
+        size += SS_LOOK_SIZE - 1;
     }
     out[size++] = '\n';
     out[size] = 0;
@@ -438,6 +486,22 @@ struct ss_session* ss_create(
     struct ss_session* s = insert(table, uid, gid, leader, sid);
     if (!s)
     {
+        return 0;
+    }
+    unsigned consoles = 0, owned = 0;
+    for (unsigned i = 0; i < SS_SESSIONS; ++i)
+    {
+        const struct ss_session* other = &table->sessions[i];
+        if (other->id && other->phase == SS_CONSOLE)
+        {
+            ++consoles;
+            owned += other->uid == uid;
+        }
+    }
+    /* A desktop can start even while all console places are taken. */
+    if (owned >= SS_CONSOLES_PER_USER || consoles >= SS_SESSIONS - 1)
+    {
+        errno = EBUSY;
         return 0;
     }
     s->id = ss_reserve(table);

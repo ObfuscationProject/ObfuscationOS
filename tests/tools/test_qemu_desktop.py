@@ -26,6 +26,34 @@ class QemuDesktopTests(unittest.TestCase):
         kernel = Path("/k.bin" if arch in ("i386", "x86_64") else "/k")
         return desktop.desktop_command(Path("/q"), arch, kernel, Path("/d.img"), **options)
 
+    def test_pc_functions(self):
+        import test_pc_devices_guest as guest
+        for arch in ARCHES:
+            args = SimpleNamespace(arch=arch, device="usb-audio", out=Path("/out"),
+                                   qemu=Path("/q"), kernel=Path("/k.bin"), rootfs=Path("/disk"), smp=1,
+                                   backend="absent" if arch in MMIO else "wav")
+            command, marker = guest.machine(args)
+            self.assertIn("file=/disk,format=raw,if=none,id=fsdisk,snapshot=on", command)
+            if arch in MMIO:
+                self.assertFalse(any("xhci" in item for item in command))
+                with self.assertRaises(ValueError):
+                    self.command(arch, usb_hub=True)
+                continue
+            self.assertEqual(sum(item.endswith(",path=/out/playback.wav") for item in command), 1)
+            for device in ("usb-hub", "usb-storage", "usb-uas", "usb-audio", "usb-tablet", "qemu-xhci"):
+                self.assertEqual(sum(item.startswith(device + ",") for item in command), 1)
+            self.assertIn("scsi-hd,bus=uas.0,scsi-id=0,lun=0,drive=scsidisk", command)
+            self.assertIn("usb-storage,id=bot,bus=xhci.0,port=1.3,drive=stick", command)
+            for codec in ("hda-duplex", "hda-output"):
+                command = self.command(arch, intel_hda=codec)
+                self.assertIn("intel-hda,id=hda", command)
+                self.assertIn(codec + ",bus=hda.0,audiodev=pcpcm", command)
+            boot = (b"OK_USB host=xhci0 devices=5 hid=bound\nOK_SEAT_DEVICE name=usb-tablet0\n"
+                    b"disk=uas ready\ndisk=bot ready\nOK_AUDIO device=pc-sound0 attached=pass\n")
+            guest.verify(boot + marker, len(boot), arch, args.device, marker)
+            with self.assertRaises(RuntimeError):
+                guest.verify(boot.replace(b"uas", b"bot") + marker, len(boot), arch, args.device, marker)
+
     def test_start_sizes(self):
         self.assertEqual(desktop.SIZES, ("800x600", "1024x768", "1280x720", "1280x800", "1366x768", "1600x900", "1920x1080"))
         for size in desktop.SIZES:

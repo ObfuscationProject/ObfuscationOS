@@ -1,0 +1,18 @@
+{
+  "name": "tree-sitter-diff",
+  "version": "0.2.0",
+  "archive": "treesitter-diff-v0.2.0.tar.gz",
+  "url": "https://github.com/tree-sitter-grammars/tree-sitter-diff/archive/v0.2.0.tar.gz",
+  "sha256": "6092f7fd11e186d96d3c130fdbe8d03cfc426ee9cc62cf4a2112571b1b0372e6",
+  "license": "MIT",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Static Neovim store package. Pins follow Neovim 0.13.0 cmake.deps/deps.txt."
+}

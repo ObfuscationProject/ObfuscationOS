@@ -32,7 +32,7 @@ before input from a replacement.
 | --- | --- | --- | --- |
 | `virtio-input` | `virtio_input.cpp` | up to four unclaimed Virtio input devices, absolute axes included (`virtio-tablet`) | all ten |
 | `ps2` | `ps2.cpp` | i8042 keyboard (set 1 to evdev codes) and mouse | i386, x86_64 (lent by the kernel during a lease), mips, mips64 (Malta) |
-| `usb-hid` | `../usb/usb_hid.cpp` | USB boot keyboard and mouse, and a tablet (absolute X and Y from its report descriptor), through the `xhci` host module | i386, x86_64, loongarch64, mips, mips64, ppc |
+| `usb-hid` | `../usb/usb_hid.cpp` | Report-based USB keyboard, relative mouse and absolute tablet, with boot fallback, through the `xhci` host module | i386, x86_64, loongarch64, mips, mips64, ppc |
 
 On xHCI, HID reserves persistent input nodes within the remaining seat
 capacity, even for initially absent devices. While a lease is held, polling

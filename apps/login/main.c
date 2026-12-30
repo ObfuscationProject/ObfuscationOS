@@ -1,8 +1,10 @@
 #include <ok/syscall.h>
+#include "../lib/startup.h"
 #include "accounts.h"
 #include "home.h"
 #include "input.h"
 #include "lock.h"
+#include "password_policy.h"
 #include "register.h"
 #include "store.h"
 #include "system_users.h"
@@ -11,9 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
-#include <sys/random.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
 #include <string.h>
@@ -93,56 +93,6 @@ static int login_identity(void)
     return login_identity_as(0, 0);
 }
 
-static int login_delay(void)
-{
-    struct timespec deadline;
-    int result;
-    if (clock_gettime(CLOCK_MONOTONIC, &deadline) < 0)
-    {
-        return -1;
-    }
-    if (deadline.tv_sec < 0 || deadline.tv_sec == INT64_MAX || deadline.tv_nsec < 0 || deadline.tv_nsec >= 1000000000)
-    {
-        errno = EIO;
-        return -1;
-    }
-    ++deadline.tv_sec;
-    do
-    {
-        result = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, 0);
-    } while (result == EINTR);
-    if (result)
-    {
-        errno = result;
-        return -1;
-    }
-    return 0;
-}
-
-static int login_salt(unsigned char salt[OK_PASSWORD_SALT_BYTES])
-{
-    size_t used = 0;
-    while (used < OK_PASSWORD_SALT_BYTES)
-    {
-        ssize_t count = getrandom(salt + used, OK_PASSWORD_SALT_BYTES - used, 0);
-        if (count < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        if (count < 0)
-        {
-            return -1;
-        }
-        if (!count || (size_t)count > OK_PASSWORD_SALT_BYTES - used)
-        {
-            errno = EIO;
-            return -1;
-        }
-        used += (size_t)count;
-    }
-    return 0;
-}
-
 /* Long enough for another process's whole transaction on a slow emulated disk. */
 enum
 {
@@ -175,20 +125,6 @@ static int login_enrolled_elsewhere(void)
         result = -1;
     }
     return result;
-}
-
-/* The graphical login has a US keyboard: another password would keep its owner
- * out of the locked desktop. Existing ones work here as before. */
-static int login_typable(const unsigned char* password, size_t size)
-{
-    for (size_t i = 0; i < size; ++i)
-    {
-        if (password[i] < 0x20 || password[i] > 0x7e)
-        {
-            return 0;
-        }
-    }
-    return 1;
 }
 
 /* One hidden line. OK_LOGIN_INPUT_ENROLLED only while enrolling. */
@@ -238,7 +174,7 @@ static int login_choose_password(
         {
             complaint = "Use a nonempty password of at most 128 bytes.\n";
         }
-        else if (!login_typable(password, password_size))
+        else if (!ok_password_typable(password, password_size))
         {
             complaint = "Use the letters, digits and signs of a US keyboard: the desktop's login has no others.\n";
         }
@@ -750,8 +686,9 @@ static void login_epoch_environment(char output[32], uint32_t epoch)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("login", "start");
     struct ok_account_store store = {.directory = -1};
-    static struct ok_users_store users = {.directory = -1};
+    static struct ok_users_store users;
     struct login_selection selection = {0};
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     uint32_t epoch;
@@ -761,9 +698,26 @@ int main(int argc, char** argv, char** environment)
     char console[32];
     char home[sizeof("HOME=") + OK_USER_HOME_MAX];
     char* shell_arguments[] = {"/bin/oksh", 0};
-    char* shell_environment[] =
-        {home, "PATH=/bin:/usr/pkg/bin", user, logname, "TERM=vt100", "LANG=C.UTF-8", console, 0};
+    char* shell_environment[] = {
+        home,
+        "PATH=/bin:/usr/pkg/bin",
+        user,
+        logname,
+        "TERM=vt100",
+        "LANG=C.UTF-8",
+        "EDITOR=vi",
+        "VISUAL=vi",
+        console,
+        0
+    };
+    users.directory = -1;
     (void)argv;
+    struct stat vim;
+    if (!stat("/bin/vim", &vim))
+    {
+        shell_environment[6] = "EDITOR=vim";
+        shell_environment[7] = "VISUAL=vim";
+    }
     /* Keyboard and job-control signals from the pts never cut an account
      * transaction short; the shell keeps ignoring them at its prompt and gives
      * its commands the defaults. A hangup ends login and the shell. */
@@ -777,14 +731,17 @@ int main(int argc, char** argv, char** environment)
     {
         goto fail;
     }
+    STARTUP_WAIT("login", "accounts");
     if (login_load(&store, &users) < 0)
     {
         goto fail;
     }
+    STARTUP("login", "config");
     if (ok_login_write(STDOUT_FILENO, "ObfuscationOS\n") < 0)
     {
         goto fail;
     }
+    STARTUP("login", "ready");
     if (store.account.state == OK_ACCOUNT_UNCONFIGURED)
     {
         int enrolled = login_enroll(&store, epoch);

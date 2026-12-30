@@ -23,7 +23,7 @@
 enum gr_mode
 {
     GR_STARTING, /* waiting for sessiond */
-    GR_ENROLL,   /* no account yet: create the first one */
+    GR_ENROLL,   /* create the first ordinary account */
     GR_LOGIN,
     GR_LOCK,
     GR_OPENING, /* accepted: the session is about to show */
@@ -62,8 +62,10 @@ typedef struct gr_app
     int width, height;
     const gui_font_data* data;
     gui_fontset *ui_fonts, *bold, *small, *heading, *clock, *date, *seal;
-    uint32_t* backdrop; /* the drawn wallpaper */
-    int backdrop_wallpaper, wallpaper;
+    int wallpaper;
+    int system_wallpaper;
+    gui_locale system_locale;
+    gui_name_style system_style;
 
     enum gr_mode mode;
     enum gr_message message, enrollment_error;
@@ -86,17 +88,18 @@ typedef struct gr_app
     gui_ui ui;
     gui_widget *name_entry, *secret_field, *again_field, *user_list;
     gui_widget** last_field; /* The language button takes focus on press. */
-    int allow_repeat, layout_failed;
+    int allow_repeat, layout_failed, first_start, large;
     int card_y, card_height, compact;
 } gr_app;
 
 /* 0, or -1 when memory or a font fails. */
 int gr_init(gr_app* app, const gui_font_data* fonts, int width, int height, int wallpaper);
 void gr_free(gr_app* app);
+int gr_size(gr_app* app, int large);
 int gr_resize(gr_app* app, int width, int height); /* another output size: 0 or -1 */
 /* Lock mode for a named session (OK_GREETER_MODE=lock); else sessiond's
  * USERS decides between the first account and login. */
-void gr_begin(gr_app* app, int lock, unsigned session, const char* user);
+void gr_begin(gr_app* app, int lock, unsigned session, const char* user, const char* look);
 /* The request to send now: 1 and *call. */
 int gr_take(gr_app* app, gr_call* call);
 /* It was sent (error 0) or could not be (an errno value). */
@@ -114,6 +117,7 @@ void gr_pointer_button(gr_app* app, int x, int y, uint32_t button, int pressed);
 void gr_wheel(gr_app* app, int x, int y, int steps);
 gui_rect gr_clock_area(const gr_app* app);
 gui_rect gr_card_area(const gr_app* app);
+gui_rect gr_busy_area(const gr_app* app);
 void gr_draw(gr_app* app, gui_canvas* canvas);
 
 int gr_filled(const gr_app* app); /* a shown password field is not empty */

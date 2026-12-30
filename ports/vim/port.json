@@ -1,0 +1,16 @@
+{
+  "name": "vim",
+  "version": "9.2.1617",
+  "archive": "vim-9.2.1617.tar.gz",
+  "url": "https://github.com/vim/vim/archive/refs/tags/v9.2.1617.tar.gz",
+  "sha256": "71f506d3685afd81a5a91438d5779e9ae1925655e274ffe5516d00a65e13daab",
+  "license": "Vim",
+  "depends": ["musl", "ncurses"],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_vim.py",
+    "patches": ["patches/0001-console-policy.patch"]
+  }
+}

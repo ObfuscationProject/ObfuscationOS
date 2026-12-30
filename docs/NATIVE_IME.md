@@ -2,17 +2,17 @@
 
 The window service routes physical keys. The native pinyin engine translates
 them and owns its candidate window. Text, preedit and context travel on a
-private Unix stream. Wayland remains the default desktop backend. The bridge
-delivers keys to its Wayland clients and does not enroll their fields here.
+private Unix stream. Native windows are the distribution default. The optional
+Wayland bridge delivers keys to its Wayland clients and does not enroll their fields here.
 
 ## Interface and session startup
 
-The SDK must export module ABI 105, UAPI 0.23.0, window interface version 3
+The SDK must export module ABI 108, UAPI 0.24.0, window interface version 3
 and scene-aware display presentation. Every connection uses CONNECT version 3
 and the same 56-byte event, including the full 64-bit field. A version
 mismatch fails startup. Native desktop and window compositor build manifests
 record `kernel_sdk_abi` and `window_version`. Admission requires the two
-integer values 105 and 3. Direct input remains available without a running engine.
+integer values 108 and 3. Direct input remains available without a running engine.
 
 `sessiond` starts the engine as a member of the session it belongs to, with
 the shell and the user's programs ([Native windows](SEAT_SESSION.md#native-windows)).
@@ -71,7 +71,12 @@ entire activation. A menu, password or change of recipient ends it.
 Reset the local text field when replacing a document. Never activate on a
 password, including during enrollment. The kernel denies greeter fields.
 
-The terminal has no widget. Its text belongs to the program that reads the
+The terminal's Find entry is an ordinary widget on both backends.
+Opening it retires the PTY field. The input method gets only the query
+and commits into the entry. Leaving Find retires that field before the
+terminal can bind another PTY field.
+
+Text sent to the terminal program belongs to the program that reads the
 PTY, and only the kernel knows when that changes. `apps/gui/terminal` binds
 a field with `BEGIN_PTY_FIELD` and sends each conversion with
 `WRITE_PTY_TEXT` and the field it was made for. The rules are in the
@@ -91,8 +96,8 @@ kernel's `docs/modules/window-service.md`, "PTY fields".
   The kernel cannot recognize a password on a remote host or one drawn as
   stars. `OK_TERMINAL_PRIVATE` in the environment starts in this mode.
 
-On the Wayland backend the terminal has no text field: the compositor's
-text input knows nothing of hidden lines. Keys are always the program's.
+On Wayland the PTY has no input method field. The compositor cannot
+detect hidden lines, so program input goes directly to the PTY.
 
 Use a fresh nonblocking `$XDG_RUNTIME_DIR/ime.sock` stream per activation.
 Both sides read `SO_PEERCRED`, require a matching effective UID and
@@ -109,6 +114,11 @@ publishes nothing. Failed checks disclose no context. A new activation
 always requires a new stream. The engine accepts at most eight and
 expires incomplete bindings. A focused eligible field wakes the poll loop
 to retry a failed connection after one second, even with no application timer.
+
+The engine waits indefinitely on its descriptors when idle. A pending save,
+an incomplete binding, a panel reconnect or a candidate window retry sets
+a deadline. The dictionary writer closes a pipe on completion. If pipe
+creation fails the engine checks the running writer every two seconds.
 
 Protocol version 3 uses fixed, native-endian records defined in
 `textinput_protocol.h`. Client packets are 1584 bytes, replies 1832.
@@ -223,11 +233,12 @@ xmake native-session-host-test --desktop=NATIVE_HOST_OUTPUT/build \
     --host=COMPOSITOR_HOST_BUILD --kernel-sdk=SDK
 ```
 
-The model runs eight application entry points, a bridge with unmodified
+The model runs the shell, greeter, nine apps, a bridge with unmodified
 `wlgrow` and a separate engine. It models the seat,
 admission, credentials and delivery with real streams and mapped pictures.
-It exercises editor and Files conversion, terminal fields and password
-input, focus changes, suspension, recovery, engine exit and program closure.
+It exercises conversion in Text Editor, Files and Terminal, direct input
+in private mode, the first account form, password fields, focus changes,
+suspension, recovery, engine exit and program closure.
 
 ## Build and guest gate
 

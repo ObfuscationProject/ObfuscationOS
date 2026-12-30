@@ -1,12 +1,16 @@
 # Private native pipe signal qualification
 
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 The collector rejects duplicate frame-accounting snapshots, privileged ARM CPSR
 modes, and misaligned absolute instruction PCs as well as incorrect restart PC
 deltas. x86 instruction addresses remain byte-aligned; RISC-V and Thumb retain
 their two-byte alignment, while raw ARM mode requires four-byte alignment. These
 collector checks do not execute a guest or qualify previously unsupported modes.
 
-`tools/qualify_native_pipe_signal.py` consumes an explicitly hash-pinned SDK29
+The original `tools/qualify_native_pipe_signal.py` used a hash-pinned SDK29
 Debug export, matching target compiler, musl sysroot and exact OS source
 inventory. It never opens or compiles a kernel checkout. All ten profiles remain
 available. PPC retains scalar soft-float e500v2, RV32 retains its qualified musl

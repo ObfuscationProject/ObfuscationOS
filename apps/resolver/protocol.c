@@ -112,6 +112,19 @@ int rs_request_parse(const char* bytes, size_t size, struct rs_request* request)
     {
         prepared.operation = RS_STATUS;
     }
+    else if (!take(&in, "OKR1 DNS "))
+    {
+        size_t n = size - in.at - 1;
+        uint8_t address[4];
+        if (n > 15
+            || (!(n == 4 && !memcmp(bytes + in.at, "auto", 4))
+                && (rs_ipv4(bytes + in.at, n, address) || !address[0] || address[0] >= 224)))
+        {
+            return -1;
+        }
+        prepared.operation = RS_DNS;
+        memcpy(prepared.name, bytes + in.at, n);
+    }
     else
     {
         in.at = 0;
@@ -135,6 +148,21 @@ int rs_request_encode(const struct rs_request* request, struct rs_buffer* out)
     if (request->operation == RS_STATUS)
     {
         text(out, "OKR1 STATUS\n");
+    }
+    else if (request->operation == RS_DNS)
+    {
+        if (name_size(request->name) > 15)
+        {
+            return -1;
+        }
+        text(out, "OKR1 DNS ");
+        text(out, request->name);
+        text(out, "\n");
+        struct rs_request check;
+        if (rs_request_parse(out->bytes, out->size, &check) != 1)
+        {
+            return -1;
+        }
     }
     else if (request->operation == RS_LOOKUP)
     {

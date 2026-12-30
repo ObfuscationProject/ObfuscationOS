@@ -1,4 +1,5 @@
 """Strict all-ten scalar pipe write guest collector; synthetic traces are not execution."""
+from kernel_sdk import MODULE_ABI
 import re
 from native_signal_sleep_evidence import admit_sdk
 from object_pressure_evidence import failure_line as general_failure,decode_frames
@@ -91,7 +92,7 @@ def validate_cases(span,arch):
   if (pid in owners or not 0<pid<=0xffffffff or not 0<tid<=0xffffffff or tid==pid or not 3<=fd<32 or count!=expected_count or begin['syscall']!=WRITE[arch] or not 0<=begin['uid']<=0xffffffff or
       not low<=input<=high-count or not low<=begin['site']<high or begin['resume']-begin['site']!=width or not instruction(arch,begin['site'],bool(form)) or not instruction(arch,begin['resume'],bool(form))):raise ValueError('invalid scalar write case identity/ABI')
   owners.add(pid)
-  if any(not -1<=begin[n]<32 for n in ('readfd','replacement','replacementread','nestedfd','nestedread')):raise ValueError('scalar write descriptor exceeds native SDK31 table')
+  if any(not -1<=begin[n]<32 for n in ('readfd','replacement','replacementread','nestedfd','nestedread')):raise ValueError('scalar write descriptor exceeds native SDK table')
   if (case==11 and begin['readfd']!=-1 or case!=11 and (begin['readfd']<3 or begin['readfd']==fd) or
       case in (5,6) and (begin['replacement']<3 or begin['replacementread']<3 or len({fd,begin['readfd'],begin['replacement'],begin['replacementread']})!=4) or case not in (5,6) and (begin['replacement'],begin['replacementread'])!=(-1,-1) or
       case==17 and (begin['nestedfd']<3 or begin['nestedread']<3 or len({fd,begin['readfd'],begin['nestedfd'],begin['nestedread']})!=4 or begin['nestedinput']!=input+4096) or
@@ -304,7 +305,7 @@ def _validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_en
         if delta['reservations']<minimum or delta['releases']<minimum or delta['syscalls']<=0 or delta['activations']<=0 or delta['faults']:
             raise ValueError('scalar pipe write command lacks fresh owned entries or has a captured fault')
         commands.append(delta);previous_frame=frame;previous_stack=stack
-    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=31,minimum_leases_per_run=leases,
+    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=MODULE_ABI,minimum_leases_per_run=leases,
                 image_publications_per_run=13 if arch in ('arm32','ppc') else 9,scope='actual-user-private-scalar-pipe-write-signals',
                 observations=observations,owned_scalar_write_continuation=True,blocked_wait_interruption=True,
                 process_directed_kill=False,caught_restart=True,temporary_masks=False,full_exec_replacement=True,

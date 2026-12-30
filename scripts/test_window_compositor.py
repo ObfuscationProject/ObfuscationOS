@@ -289,12 +289,13 @@ def run_checks(guest: Guest) -> dict:
         numbers = {window: program["name"] for window, program in guest.programs().items()}
         return "".join(numbers.get(each["window"], "?") + ("*" if each["focused"] else "") for each in frame["windows"])
 
-    ready = guest.wait(lambda text: re.search(r"OK_WINDOW_COMPOSITOR ready display=(\S+) mode=(\d+)x(\d+) fonts=(\d)\n",
+    ready = guest.wait(lambda text: re.search(r"OK_WINDOW_COMPOSITOR ready display=(\S+) mode=(\d+)x(\d+)\n",
                                               text), "the compositor", 120)
-    if ready.group(1) != "virtio-gpu0" or ready.group(4) != "2" or tuple(map(int, ready.group(2, 3))) != MODE:
+    if ready.group(1) != "virtio-gpu0" or tuple(map(int, ready.group(2, 3))) != MODE:
         raise RuntimeError(f"unexpected start: {ready.group(0)}")
     guest.wait(lambda text: text.count(" base=") == 3, "the programs")
     frame = guest.settled(lambda f: order(f) == "AB*", "A below B")
+    guest.wait(lambda text: "OK_WINDOW_COMPOSITOR fonts=2\n" in text, "both title fonts", 120)
     pixels = check("start", frame)
     desktop = frame["desktop"]
     ink = check_title(pixels, item(frame, "B"))

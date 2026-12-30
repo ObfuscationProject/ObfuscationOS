@@ -2,9 +2,14 @@
 #define _GNU_SOURCE
 #include "repaint_driver.h"
 
+#include "../../apps/setupd/media.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -88,6 +93,36 @@ int __real_rename(const char* from, const char* to);
 pid_t __real_fork(void);
 ssize_t __real_read(int fd, void* data, size_t size);
 ssize_t __real_write(int fd, const void* data, size_t size);
+gui_font_data* __real_gui_font_data_load(const char* directory);
+
+/* About and the installer use the image's default fonts. */
+gui_font_data* __wrap_gui_font_data_load(const char* directory)
+{
+    return __real_gui_font_data_load(directory ? directory : setting("REPAINT_SHARE"));
+}
+
+/* Only the installer sees a live session, with no setup service. */
+uid_t __wrap_geteuid(void)
+{
+    return 1000;
+}
+
+int __wrap_lstat(const char* path, struct stat* st)
+{
+    if (strcmp(path, SETUP_SESSION))
+    {
+        errno = ENOENT;
+        return -1;
+    }
+    *st = (struct stat){.st_mode = S_IFREG | 0600};
+    return 0;
+}
+
+int __wrap_connect(int fd, const struct sockaddr* address, socklen_t length)
+{
+    errno = ECONNREFUSED;
+    return -1;
+}
 
 static int below_directory(const char* path, const char* directory)
 {
@@ -172,10 +207,20 @@ int __wrap_kill(pid_t process, int signal)
     return -1;
 }
 
-/* A child has ended when its parent goes on, so that a seed repeats. */
+/* A child has ended when its parent goes on, so that a seed repeats. The
+ * terminal lives as long as its shell: that one sleeps until the run is over. */
 pid_t __wrap_fork(void)
 {
     const pid_t child = __real_fork();
+    if (!strcmp(setting("REPAINT_WORLD"), "shell"))
+    {
+        while (!child)
+        {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            pause();
+        }
+        return child;
+    }
     siginfo_t ended;
     while (child > 0 && waitid(P_PID, (id_t)child, &ended, WEXITED | WNOWAIT) && errno == EINTR)
     {
@@ -186,6 +231,17 @@ pid_t __wrap_fork(void)
 /* Every other program starts, and ends at once. */
 int __wrap_execv(const char* path, char* const* arguments)
 {
+    if (!strcmp(path, "/bin/pkg"))
+    {
+        assert(!strcmp(arguments[1], "--records") && !strcmp(arguments[2], "catalog"));
+        static const char catalog[] =
+            "OK_PKG_ITEM kind=system name=base version=1 token=- size=500 download=0 entries=3 summary=- license=-\n"
+            "OK_PKG_ITEM kind=current name=demo version=1 token=- size=100 download=0 entries=2 summary=4869 "
+            "license=4d4954\n"
+            "OK_PKG_ADD command=example\nOK_PKG_END state=complete\n";
+        assert(__real_write(1, catalog, sizeof(catalog) - 1) == sizeof(catalog) - 1);
+        _exit(0);
+    }
     if (repaint_below(2))
     {
         _exit(0);
@@ -448,15 +504,22 @@ static void change_world(void)
     }
 }
 
+/* Drive the shell's PTY independently of the SIGCHLD pipe. */
+int repaint_terminal(int fd)
+{
+    char name[64];
+    if (ptsname_r(fd, name, sizeof(name)))
+    {
+        return 0;
+    }
+    terminal_fd = fd;
+    return 1;
+}
+
 #ifdef OK_GUI_SERVER_FRAME
 void repaint_world(void)
 {
     change_world();
-}
-
-void repaint_terminal(int fd)
-{
-    terminal_fd = fd;
 }
 #else
 /* Watched descriptors */
@@ -466,13 +529,9 @@ static int watched_count;
 
 int repaint_watch(int fd, short events)
 {
-    char name[64];
     assert(watched_count < 16);
     watched[watched_count++] = (struct pollfd){.fd = fd, .events = events};
-    if (!ptsname_r(fd, name, sizeof(name)))
-    {
-        terminal_fd = fd;
-    }
+    repaint_terminal(fd);
     return 0;
 }
 
@@ -497,7 +556,7 @@ void repaint_poll(void (*ready)(void* user, int fd, short revents), void* user)
         {
             one.revents = (short)(repaint_below(3) ? one.events : 0);
         }
-        else if (poll(&one, 1, 0) <= 0)
+        else if (terminal_fd >= 0 || poll(&one, 1, 0) <= 0)
         {
             one.revents = 0;
         }
@@ -634,8 +693,9 @@ static const char* const texts[] = {
 static void random_key(struct gui_window* window)
 {
     static const unsigned codes[] = {
-        14, 28, 103, 105, 106, 108, 102, 107, 104, 109, 111, 15, 57, 30, 46, 47, 45, 44, 21, 31, 24, 16, 17,
-        18, 19, 20,  22,  23,  25,  2,   3,   4,   12,  13,  26, 27, 39, 40, 51, 52, 53, 1,  59, 42, 58, 110,
+        14, 28, 103, 105, 106, 108, 102, 107, 104, 109, 111, 15,  57, 30, 46, 47, 45,
+        44, 21, 31,  24,  16,  17,  18,  19,  20,  22,  23,  25,  2,  3,  4,  12, 13,
+        26, 27, 39,  40,  51,  52,  53,  1,   59,  42,  58,  110, 33, 34, 35, 38, 61,
     };
     static const unsigned modifiers[] = {
         GUI_MOD_SHIFT,
@@ -892,6 +952,10 @@ int gui_window_run(gui_window* window)
         if (!window->quit)
         {
             repaint_poll(window->handlers.ready, window->user);
+            if (terminal_fd >= 0 && window->handlers.timer)
+            {
+                window->handlers.timer(window->user);
+            }
         }
         if (tracing)
         {

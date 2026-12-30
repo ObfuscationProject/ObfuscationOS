@@ -56,6 +56,12 @@ const char* net_errno_name(int error)
     {
         case 0:
             return "0";
+        case EPROTO:
+            return "EPROTO";
+        case ENOTTY:
+            return "ENOTTY";
+        case ENODEV:
+            return "ENODEV";
         case EPERM:
             return "EPERM";
         case ENOENT:
@@ -311,6 +317,10 @@ socklen_t net_sockaddr(const struct np_address* address, uint16_t port, struct s
         six->sin6_family = AF_INET6;
         six->sin6_port = htons(port);
         memcpy(&six->sin6_addr, address->bytes, 16);
+        if (address->bytes[0] == 0xfe && (address->bytes[1] & 0xc0) == 0x80)
+        {
+            six->sin6_scope_id = 1;
+        }
         return sizeof(*six);
     }
     struct sockaddr_in* four = (struct sockaddr_in*)out;
@@ -434,7 +444,7 @@ uint32_t net_random32(void)
     uint32_t value = 0;
     if (getrandom(&value, sizeof(value), 0) != (ssize_t)sizeof(value))
     {
-        struct timespec now;
+        struct timespec now = {0};
         clock_gettime(CLOCK_MONOTONIC, &now);
         value = (uint32_t)now.tv_nsec ^ (uint32_t)now.tv_sec * 2654435761u ^ (uint32_t)getpid();
     }
@@ -524,6 +534,212 @@ long net_udp_exchange(
     return -1;
 }
 
+/* Netlink fields are native endian. Only the ND option is in wire order. */
+static uint16_t native16(const uint8_t* data)
+{
+    uint16_t value;
+    memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+static uint32_t native32(const uint8_t* data)
+{
+    uint32_t value;
+    memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+static int parse_dump6(
+    enum net6_dump kind,
+    unsigned index,
+    uint32_t seq,
+    const uint8_t* data,
+    size_t length,
+    struct net6_snapshot* out
+)
+{
+    int all = kind == NET6_ADDR_ALL;
+    if (all)
+    {
+        kind = NET6_ADDR;
+    }
+    size_t count = 0;
+    out->count = 0;
+    while (length >= 16)
+    {
+        size_t n = native32(data);
+        unsigned type = native16(data + 4);
+        if (n < 16 || n > length || n % 4 || native32(data + 8) != seq || (native16(data + 6) & 16))
+        {
+            return -1;
+        }
+        if (type == 3)
+        {
+            if (length != n || (n != 16 && (n != 20 || native32(data + 16))))
+            {
+                return -1;
+            }
+            out->count = count;
+            return 0;
+        }
+        unsigned expected = kind == NET6_ADDR ? 20 : kind == NET6_ROUTE ? 24 : 68;
+        size_t base = kind == NET6_ADDR ? 24 : kind == NET6_ROUTE ? 28 : 56;
+        if (type != expected || n < base || data[16] != AF_INET6)
+        {
+            return -1;
+        }
+        struct net6_record r = {.lifetime = UINT32_MAX};
+        unsigned device = native32(data + 20);
+        if (kind == NET6_RDNSS)
+        {
+            if (native16(data + 18) != 24 || data[24] != 134 || data[25] || data[32] != 25 || data[33] != 3)
+            {
+                return -1;
+            }
+            r.lifetime = ntohl(native32(data + 36));
+            memcpy(r.address, data + 40, 16);
+            if (r.address[0] == 255 || !memcmp(r.address, (uint8_t[16]){0}, 16))
+            {
+                return -1;
+            }
+        }
+        else
+        {
+            r.prefix = data[17];
+            if (r.prefix > 128)
+            {
+                return -1;
+            }
+            if (kind == NET6_ADDR)
+            {
+                r.flags = data[18];
+                r.scope = data[19];
+            }
+            else
+            {
+                device = 0;
+                r.protocol = data[21];
+            }
+        }
+        uint32_t seen = 0;
+        for (size_t at = base; at < n;)
+        {
+            if (n - at < 4)
+            {
+                return -1;
+            }
+            size_t size = native16(data + at);
+            unsigned attr = native16(data + at + 2);
+            if (size < 4 || size > n - at)
+            {
+                return -1;
+            }
+            const uint8_t* value = data + at + 4;
+            if (attr < 32)
+            {
+                uint32_t bit = 1u << attr;
+                if (seen & bit)
+                {
+                    return -1;
+                }
+                seen |= bit;
+            }
+            if (attr == 1 || (kind == NET6_ROUTE && attr == 5))
+            {
+                if (size != 20)
+                {
+                    return -1;
+                }
+                memcpy(kind == NET6_RDNSS || attr == 5 ? r.via : r.address, value, 16);
+            }
+            else if (kind == NET6_ROUTE && (attr == 4 || attr == 6 || attr == 23))
+            {
+                if (size != 8)
+                {
+                    return -1;
+                }
+                if (attr == 4)
+                {
+                    device = native32(value);
+                }
+                if (attr == 6)
+                {
+                    r.metric = native32(value);
+                }
+                if (attr == 23)
+                {
+                    r.lifetime = native32(value);
+                }
+            }
+            else if (kind == NET6_ADDR && attr == 6)
+            {
+                if (size != 20)
+                {
+                    return -1;
+                }
+                r.lifetime = native32(value + 4);
+            }
+            at += (size + 3) & ~(size_t)3;
+        }
+        if (!device || (!(seen & 2) && (kind != NET6_ROUTE || r.prefix)))
+        {
+            return -1;
+        }
+        if (device == index && r.lifetime && (all || !(r.flags & (64 | 8))))
+        {
+            if (count == 16)
+            {
+                return -1;
+            }
+            out->records[count++] = r;
+        }
+        data += n;
+        length -= n;
+    }
+    return -1;
+}
+
+int net_dump6(enum net6_dump kind, unsigned index, struct net6_snapshot* out)
+{
+    out->count = 0;
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+    {
+        return -1;
+    }
+
+    struct
+    {
+        uint32_t length;
+        uint16_t type, flags;
+        uint32_t seq, pid;
+        uint8_t family, padding[11];
+    } request = {sizeof(request), (uint16_t)(kind == NET6_ADDR_ALL ? NET6_ADDR : kind), 0x301, 1, 0, AF_INET6, {0}};
+
+    struct
+    {
+        uint16_t family, pad;
+        uint32_t pid, groups;
+    } kernel = {AF_NETLINK, 0, 0, 0};
+
+    uint8_t reply[2048];
+    int result = -1;
+    if (sendto(fd, &request, sizeof(request), 0, (struct sockaddr*)&kernel, sizeof(kernel)) == (ssize_t)sizeof(request))
+    {
+        ssize_t got = recvfrom(fd, reply, sizeof(reply), 0, NULL, NULL);
+        if (got > 0)
+        {
+            result = parse_dump6(kind, index, request.seq, reply, (size_t)got, out);
+            if (result < 0)
+            {
+                errno = EPROTO;
+            }
+        }
+    }
+    close(fd);
+    return result;
+}
+
 /* ---- Resolver --------------------------------------------------------------- */
 
 const char* net_dns_status_name(enum np_dns_status status)
@@ -547,19 +763,147 @@ const char* net_dns_status_name(enum np_dns_status status)
     }
 }
 
-struct dns_query
+/* RFC 6724 section 2.1. IPv4 uses the mapped policy entry. */
+struct policy
 {
-    uint16_t id, type;
-    const char* name;
-    struct np_dns_answer answer;
+    unsigned precedence, label, scope;
 };
 
-static int dns_accept(void* context, const uint8_t* reply, size_t size)
+static struct policy policy_for(const struct np_address* a)
 {
-    struct dns_query* query = context;
-    np_dns_response_parse(reply, size, query->id, query->name, query->type, &query->answer);
-    /* Mismatched replies (stale IDs, spoofing attempts) are skipped. */
-    return query->answer.status == NP_DNS_MISMATCH ? 0 : 1;
+    const uint8_t* b = a->bytes;
+    if (a->family == 4 || !memcmp(b, (uint8_t[12]){[10] = 255, [11] = 255}, 12))
+    {
+        if (a->family == 6)
+        {
+            b += 12;
+        }
+        return (struct policy){35, 4, b[0] == 127 || (b[0] == 169 && b[1] == 254) ? 2u : 14u};
+    }
+    if (!memcmp(b, (uint8_t[16]){[15] = 1}, 16))
+    {
+        return (struct policy){50, 0, 2};
+    }
+    if (b[0] == 0x20 && b[1] == 2)
+    {
+        return (struct policy){30, 2, 14};
+    }
+    if (!memcmp(b, (uint8_t[4]){0x20, 1}, 4))
+    {
+        return (struct policy){5, 5, 14};
+    }
+    if ((b[0] & 0xfe) == 0xfc)
+    {
+        return (struct policy){3, 13, 14};
+    }
+    if (!memcmp(b, (uint8_t[12]){0}, 12))
+    {
+        return (struct policy){1, 3, 14};
+    }
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0xc0)
+    {
+        return (struct policy){1, 11, 5};
+    }
+    if (b[0] == 0x3f && b[1] == 0xfe)
+    {
+        return (struct policy){1, 12, 14};
+    }
+    return (struct policy){40, 1, b[0] == 0xfe && (b[1] & 0xc0) == 0x80 ? 2u : 14u};
+}
+
+static unsigned rank_address(
+    const struct np_address* dest,
+    const struct np_address* source,
+    const struct net6_snapshot* local
+)
+{
+    struct policy d = policy_for(dest), s = policy_for(source);
+    int deprecated = 0;
+    unsigned prefix = 0;
+    if (source->family == 6)
+    {
+        for (size_t i = 0; i < local->count; i++)
+        {
+            if (!memcmp(source->bytes, local->records[i].address, 16))
+            {
+                deprecated = local->records[i].flags & 32;
+            }
+        }
+        while (prefix < 128 && !((source->bytes[prefix / 8] ^ dest->bytes[prefix / 8]) & (128u >> (prefix % 8))))
+        {
+            ++prefix;
+        }
+    }
+    /* One native link, no home addresses. Preserve ties in reply order. */
+    return 1u << 24 | (unsigned)(d.scope == s.scope) << 23 | (unsigned)!deprecated << 22
+           | (unsigned)(d.label == s.label) << 21 | d.precedence << 13 | (15 - d.scope) << 8 | prefix;
+}
+
+static void order_addresses(struct net_resolution* out)
+{
+    if (out->count < 2)
+    {
+        return;
+    }
+    struct net6_snapshot local;
+    net_dump6(NET6_ADDR, 1, &local);
+    unsigned scores[NP_ADDRESSES_MAX];
+    for (size_t i = 0; i < out->count; i++)
+    {
+        struct np_address a = out->addresses[i], source;
+        unsigned score = net_source_address(&a, &source) == 0 && source.family == a.family
+                                 && memcmp(source.bytes, (uint8_t[16]){0}, 16)
+                             ? rank_address(&a, &source, &local)
+                             : 0;
+        size_t j = i;
+        while (j && score > scores[j - 1])
+        {
+            scores[j] = scores[j - 1];
+            out->addresses[j] = out->addresses[j - 1];
+            --j;
+        }
+        scores[j] = score;
+        out->addresses[j] = a;
+    }
+}
+
+static void parse_resolver(char* text, size_t size, struct np_resolv_conf* conf)
+{
+    /* A one-shot netd may have exited before a withdrawal. */
+    static const char header[] = "# generated by netd(8)\n";
+    int generated = size && !strncmp(text, header, sizeof(header) - 1);
+    if (generated)
+    {
+        for (char* line = text; *line;)
+        {
+            size_t len = strcspn(line, "\n");
+            if (len >= 8 && !memcmp(line + len - 8, " # rdnss", 8))
+            {
+                *line = '#';
+            }
+            line += len + (line[len] == '\n');
+        }
+    }
+    np_resolv_parse(text, size, conf);
+    if (generated && !strstr(text, "\n# ipv6 off\n") && !strstr(text, "\n# manual dns\n"))
+    {
+        struct net6_snapshot dns;
+        net_dump6(NET6_RDNSS, 1, &dns);
+        for (size_t i = 0; i < dns.count && conf->count < NP_NAMESERVERS_MAX; i++)
+        {
+            struct np_address address = {.family = 6};
+            memcpy(address.bytes, dns.records[i].address, 16);
+            size_t j = 0;
+            while (j < conf->count && memcmp(&conf->nameservers[j], &address, sizeof(address)))
+            {
+                ++j;
+            }
+            if (j == conf->count)
+            {
+                conf->nameservers[conf->count++] = address;
+            }
+        }
+    }
 }
 
 static void load_resolv(struct np_resolv_conf* conf)
@@ -571,66 +915,206 @@ static void load_resolv(struct np_resolv_conf* conf)
     {
         size = 0;
     }
-    np_resolv_parse(text, size, conf);
+    parse_resolver(text, size, conf);
 }
 
-/* One record type against every server, `attempts` rounds (resolv.conf(5)). */
-static int dns_lookup(const char* name, uint16_t type, const struct np_resolv_conf* conf, struct net_resolution* out)
+static void dns_merge(struct net_resolution* out, const struct np_dns_answer* answer)
 {
-    uint8_t request[NP_DNS_MESSAGE_MAX], reply[NP_DNS_MESSAGE_MAX];
-    struct dns_query query;
-    query.type = type;
-    query.name = name;
-    out->error = ETIMEDOUT;
-    for (unsigned round = 0; round < conf->attempts; ++round)
+    if (!answer->count)
     {
-        for (size_t s = 0; s < conf->count; ++s)
+        return;
+    }
+    /* Reserve room for at least one address of the other family. */
+    if (out->count == NP_ADDRESSES_MAX)
+    {
+        --out->count;
+    }
+    for (size_t i = 0; i < answer->count && out->count < NP_ADDRESSES_MAX; ++i)
+    {
+        out->addresses[out->count++] = answer->addresses[i];
+    }
+    if (answer->ttl < out->ttl)
+    {
+        out->ttl = answer->ttl;
+    }
+    memcpy(out->canonical, answer->canonical, sizeof(out->canonical));
+}
+
+/* One connected socket per server, one round deadline for both questions. */
+static int dns_lookup(
+    const char* name,
+    unsigned family,
+    const struct np_resolv_conf* conf,
+    uint64_t deadline,
+    struct net_resolution* out
+)
+{
+    const uint16_t types[2] = {NP_DNS_A, NP_DNS_AAAA};
+    unsigned pending = family == 4 ? 1 : family == 6 ? 2 : 3;
+    out->error = ETIMEDOUT;
+    for (unsigned round = 0; pending && round < conf->attempts && net_now_ms() < deadline; ++round)
+    {
+        uint16_t ids[2] = {(uint16_t)net_random32(), (uint16_t)net_random32()};
+        struct pollfd fds[NP_NAMESERVERS_MAX];
+        unsigned sent[NP_NAMESERVERS_MAX] = {0};
+        uint64_t until = net_now_ms() + 1000u * conf->timeout_s;
+        if (until > deadline)
         {
-            query.id = (uint16_t)net_random32();
-            int size = np_dns_query_build(query.id, name, type, request, sizeof(request));
-            if (size < 0)
-            {
-                out->error = EINVAL;
-                return -1;
-            }
-            long got = net_udp_exchange(
-                &conf->nameservers[s],
-                53,
-                request,
-                (size_t)size,
-                reply,
-                sizeof(reply),
-                conf->timeout_s * 1000,
-                1,
-                dns_accept,
-                &query
-            );
-            if (got < 0)
+            until = deadline;
+        }
+        for (size_t i = 0; i < conf->count; i++)
+        {
+            struct sockaddr_storage address;
+            socklen_t len = net_sockaddr(&conf->nameservers[i], 53, &address);
+            int fd = socket(address.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+            fds[i] = (struct pollfd){fd, POLLIN, 0};
+            if (fd < 0 || net_set_nonblocking(fd) < 0 || connect(fd, (struct sockaddr*)&address, len) < 0)
             {
                 out->error = errno;
                 continue;
             }
-            out->status = query.answer.status;
-            out->server = conf->nameservers[s];
-            out->error = 0;
-            /* SERVFAIL and malformed replies move on to the next server. */
-            if (query.answer.status == NP_DNS_SERVFAIL || query.answer.status == NP_DNS_MALFORMED)
+            for (unsigned q = 0; q < 2 && net_now_ms() < until; q++)
+            {
+                if (!(pending & (1u << q)))
+                {
+                    continue;
+                }
+                uint8_t request[NP_DNS_MESSAGE_MAX];
+                int size = np_dns_query_build(ids[q], name, types[q], request, sizeof(request));
+                if (size > 0 && send(fd, request, (size_t)size, 0) == size)
+                {
+                    sent[i] |= 1u << q;
+                }
+                else
+                {
+                    out->error = size < 0 ? EINVAL : errno;
+                }
+            }
+        }
+        uint64_t retry = UINT64_MAX;
+        while (pending)
+        {
+            size_t active = 0;
+            for (size_t i = 0; i < conf->count; i++)
+            {
+                if (sent[i] & pending)
+                {
+                    ++active;
+                }
+                else if (fds[i].fd >= 0)
+                {
+                    close(fds[i].fd);
+                    fds[i].fd = -1;
+                }
+            }
+            uint64_t now = net_now_ms();
+            if (!active || now >= until)
+            {
+                break;
+            }
+            /* Recover one lost question within the dual-stack grace period. */
+            if (now >= retry)
+            {
+                retry = UINT64_MAX;
+                unsigned q = pending == 1 ? 0 : 1;
+                uint8_t request[NP_DNS_MESSAGE_MAX];
+                int size = np_dns_query_build(ids[q], name, types[q], request, sizeof(request));
+                for (size_t i = 0; i < conf->count; i++)
+                {
+                    if (size > 0 && (sent[i] & pending))
+                    {
+                        send(fds[i].fd, request, (size_t)size, 0);
+                    }
+                }
+            }
+            uint64_t wake = retry < until ? retry : until;
+            int ready = poll(fds, conf->count, (int)(wake - now));
+            if (!ready && wake == retry)
             {
                 continue;
             }
-            if (query.answer.status != NP_DNS_OK)
+            if (ready < 0 && errno == EINTR)
             {
-                return 0;
+                continue;
             }
-            for (size_t i = 0; i < query.answer.count && out->count < NP_ADDRESSES_MAX; ++i)
+            if (ready <= 0)
             {
-                out->addresses[out->count++] = query.answer.addresses[i];
+                break;
             }
-            if (query.answer.ttl < out->ttl)
+            for (size_t i = 0; i < conf->count; i++)
             {
-                out->ttl = query.answer.ttl;
+                if (!fds[i].revents)
+                {
+                    continue;
+                }
+                uint8_t reply[NP_DNS_MESSAGE_MAX + 1];
+                ssize_t n = recv(fds[i].fd, reply, sizeof(reply), 0);
+                if (n < 0)
+                {
+                    if (errno != EINTR && errno != EAGAIN)
+                    {
+                        sent[i] = 0;
+                    }
+                    continue;
+                }
+                if (n < 12 || n > NP_DNS_MESSAGE_MAX)
+                {
+                    continue;
+                }
+                for (unsigned q = 0; q < 2; q++)
+                {
+                    unsigned bit = 1u << q;
+                    if (!(sent[i] & pending & bit) || ntohs(native16(reply)) != ids[q])
+                    {
+                        continue;
+                    }
+                    struct np_dns_answer answer;
+                    np_dns_response_parse(reply, (size_t)n, ids[q], name, types[q], &answer);
+                    if (answer.status == NP_DNS_MISMATCH || answer.status == NP_DNS_MALFORMED)
+                    {
+                        continue;
+                    }
+                    sent[i] &= ~bit;
+                    out->status = answer.status;
+                    if (!out->count)
+                    {
+                        out->server = conf->nameservers[i];
+                    }
+                    out->error = 0;
+                    if (answer.status == NP_DNS_SERVFAIL || answer.status == NP_DNS_TRUNCATED)
+                    {
+                        continue;
+                    }
+                    pending &= ~bit;
+                    if (answer.status == NP_DNS_NXDOMAIN)
+                    {
+                        pending = 0;
+                    }
+                    if (answer.status == NP_DNS_OK)
+                    {
+                        dns_merge(out, &answer);
+                        uint64_t grace = net_now_ms() + 200;
+                        retry = grace - 100;
+                        if (until > grace)
+                        {
+                            until = grace;
+                        }
+                    }
+                }
             }
-            memcpy(out->canonical, query.answer.canonical, sizeof(out->canonical));
+        }
+        for (size_t i = 0; i < conf->count; i++)
+        {
+            if (fds[i].fd >= 0)
+            {
+                close(fds[i].fd);
+            }
+        }
+        if (out->count)
+        {
+            out->status = NP_DNS_OK;
+            out->error = 0;
+            order_addresses(out);
             return 0;
         }
     }
@@ -638,6 +1122,17 @@ static int dns_lookup(const char* name, uint16_t type, const struct np_resolv_co
 }
 
 int net_resolve(const char* name, unsigned family, const struct np_address* server, struct net_resolution* out)
+{
+    return net_resolve_until(name, family, server, UINT64_MAX, out);
+}
+
+int net_resolve_until(
+    const char* name,
+    unsigned family,
+    const struct np_address* server,
+    uint64_t deadline,
+    struct net_resolution* out
+)
 {
     static char hosts[64 * 1024];
     memset(out, 0, sizeof(*out));
@@ -667,6 +1162,7 @@ int net_resolve(const char* name, unsigned family, const struct np_address* serv
         if (out->count)
         {
             out->source = NET_SOURCE_HOSTS;
+            order_addresses(out);
             return 0;
         }
     }
@@ -683,30 +1179,117 @@ int net_resolve(const char* name, unsigned family, const struct np_address* serv
         return -1;
     }
     out->source = NET_SOURCE_DNS;
-    int failed = 0;
-    if (family != 6)
+    return dns_lookup(name, family, &conf, deadline, out);
+}
+
+int net_connect(const struct net_resolution* r, uint16_t port, uint64_t deadline, size_t* chosen)
+{
+    struct pollfd fds[NP_ADDRESSES_MAX];
+    size_t order[NP_ADDRESSES_MAX], started = 0, active = 0;
+    for (size_t i = 0; i < r->count; i++)
     {
-        failed |= dns_lookup(name, NP_DNS_A, &conf, out) < 0;
+        order[i] = i;
     }
-    if (family != 4 && out->status != NP_DNS_NXDOMAIN)
+    for (size_t i = 1; i < r->count; i++)
     {
-        size_t before = out->count;
-        enum np_dns_status first = out->status;
-        int result = dns_lookup(name, NP_DNS_AAAA, &conf, out);
-        if (family == 6)
+        if (r->addresses[i].family == r->addresses[0].family)
         {
-            failed = result < 0;
+            continue;
         }
-        else if (before && (result < 0 || out->status != NP_DNS_OK))
-        {
-            out->status = first;
-        }
+        memmove(order + 2, order + 1, (i - 1) * sizeof(*order));
+        order[1] = i;
+        break;
     }
-    if (out->count)
+    uint64_t next = 0;
+    int winner = -1, error = EHOSTUNREACH;
+    while (started < r->count || active)
     {
-        out->status = NP_DNS_OK;
-        out->error = 0;
-        return 0;
+        uint64_t now = net_now_ms();
+        if (now >= deadline)
+        {
+            error = ETIMEDOUT;
+            break;
+        }
+        if (started < r->count && (!active || now >= next))
+        {
+            struct sockaddr_storage address;
+            size_t i = started++;
+            socklen_t len = net_sockaddr(&r->addresses[order[i]], port, &address);
+            int fd = socket(address.ss_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            fds[i] = (struct pollfd){fd, POLLOUT, 0};
+            if (fd >= 0 && !net_set_nonblocking(fd))
+            {
+                if (!connect(fd, (struct sockaddr*)&address, len))
+                {
+                    winner = fd;
+                    *chosen = order[i];
+                    break;
+                }
+                if (errno == EINPROGRESS || errno == EALREADY || errno == EAGAIN)
+                {
+                    ++active;
+                    next = now + 250;
+                    continue;
+                }
+            }
+            error = errno;
+            if (fd >= 0)
+            {
+                close(fd);
+            }
+            fds[i].fd = -1;
+            continue;
+        }
+        uint64_t wake = started < r->count && next < deadline ? next : deadline;
+        int ready = poll(fds, started, wake - now > 60000 ? 60000 : (int)(wake - now));
+        if (ready < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (ready < 0)
+        {
+            error = errno;
+            break;
+        }
+        for (size_t i = 0; i < started && ready; i++)
+        {
+            if (!fds[i].revents)
+            {
+                continue;
+            }
+            int reason = 0;
+            socklen_t size = sizeof(reason);
+            if (getsockopt(fds[i].fd, SOL_SOCKET, SO_ERROR, &reason, &size) < 0)
+            {
+                reason = errno;
+            }
+            if (!reason && (fds[i].revents & POLLOUT))
+            {
+                winner = fds[i].fd;
+                *chosen = order[i];
+                break;
+            }
+            error = reason ? reason : ECONNREFUSED;
+            close(fds[i].fd);
+            fds[i].fd = -1;
+            --active;
+            next = 0;
+        }
+        if (winner >= 0)
+        {
+            break;
+        }
     }
-    return failed && out->error ? -1 : 0;
+    for (size_t i = 0; i < started; i++)
+    {
+        if (fds[i].fd >= 0 && fds[i].fd != winner)
+        {
+            close(fds[i].fd);
+        }
+    }
+    if (winner < 0)
+    {
+        errno = error;
+    }
+    return winner;
 }

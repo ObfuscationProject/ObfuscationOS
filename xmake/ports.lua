@@ -5,13 +5,14 @@
 -- profile (--systoolchain_dir, else the pinned systoolchain package), and
 -- refuses any other --arch.
 task("port-build")
-    set_menu {usage = "xmake port-build --name=PORT --arch=ARCH --mode=MODE --archive=FILE [--toolchain=DIR] --out=DIR",
-        description = "Build one pinned port (musl, busybox) for one profile without executing it",
+    set_menu {usage = "xmake port-build --name=PORT --arch=ARCH --mode=MODE (--archive=FILE | --archives=DIR) [--toolchain=DIR] --out=DIR",
+        description = "Build one pinned port (musl, busybox, vim, e2fsprogs) for one profile without executing it",
         options = {
             {nil, "name", "kv", nil, "Port directory under ports/"},
             {nil, "arch", "kv", nil, "Architecture profile"},
             {nil, "mode", "kv", nil, "debug or release"},
             {nil, "archive", "kv", nil, "Pinned upstream source archive (checksum enforced)"},
+            {nil, "archives", "kv", nil, "Directory of pinned Vim and ncurses archives"},
             {nil, "toolchain", "kv", nil, "Cross toolchain directory (default: the configured profile's toolchain)"},
             {nil, "out", "kv", nil, "New build output directory"},
             {nil, "musl-build", "kv", nil, "Admitted static musl build (ports depending on musl)"},
@@ -23,7 +24,13 @@ task("port-build")
     on_run(function ()
         import("core.base.option")
         local args = {"-B", path.join(os.projectdir(), "tools/ports.py"), "build"}
-        for _, name in ipairs({"name", "arch", "mode", "archive", "out"}) do
+        local vim = option.get("name") == "vim"
+        local archive = vim and "archives" or "archive"
+        if vim then
+            args = {"-B", path.join(os.projectdir(), "tools/build_vim.py")}
+            assert(option.get("musl-build"), "Vim requires --musl-build")
+        end
+        for _, name in ipairs({"name", "arch", "mode", archive, "out"}) do
             assert(option.get(name), "port-build requires --%s", name)
         end
         local toolchain = option.get("toolchain")
@@ -41,10 +48,10 @@ task("port-build")
                 toolchain = systoolchain:installdir()
             end
         end
-        for _, name in ipairs({"name", "arch", "mode", "archive", "toolchain", "out", "musl-build",
+        for _, name in ipairs({"name", "arch", "mode", archive, "toolchain", "out", "musl-build",
                                "ppc-clang", "softfp-build", "softfp-manifest-sha256", "jobs"}) do
             local value = name == "toolchain" and toolchain or option.get(name)
-            if value then
+            if value and not (vim and name == "name") then
                 if name ~= "name" and name ~= "arch" and name ~= "mode" and name ~= "jobs" and
                         name ~= "softfp-manifest-sha256" then
                     value = path.absolute(value)

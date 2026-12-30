@@ -1,4 +1,5 @@
 #include "../lib/server_wait.h"
+#include "../lib/startup.h"
 #include "../logging/logging.h"
 
 #include <errno.h>
@@ -119,6 +120,7 @@ static void policy_record(size_t limit, unsigned keep)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("logd", "start");
     struct lg_store store;
     struct lg_server server;
     int ready = ready_descriptor(environment), result = 1;
@@ -139,6 +141,7 @@ int main(int argc, char** argv, char** environment)
             perror("logd: " LG_CONFIG_PATH);
             return 1;
         }
+        STARTUP("logd", "config");
         lg_store_policy(limit, keep);
         if (loaded)
         {
@@ -149,6 +152,7 @@ int main(int argc, char** argv, char** environment)
     {
         goto done;
     }
+    STARTUP("logd", "ready");
     for (;;)
     {
         uint64_t now;

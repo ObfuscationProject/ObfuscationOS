@@ -1,0 +1,16 @@
+{
+  "name": "sqlite",
+  "version": "3.50.4",
+  "archive": "sqlite-autoconf-3500400.tar.gz",
+  "url": "https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz",
+  "sha256": "a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18",
+  "license": "blessing",
+  "depends": ["musl"],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Static library and shell. Verify archive bytes and contents before qualification. SHA-256 from https://lists.busybox.net/pipermail/buildroot/2025-October/789277.html."
+}

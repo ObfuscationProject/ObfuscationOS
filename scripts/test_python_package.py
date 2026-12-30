@@ -2,7 +2,7 @@
 """Install the Python package in a guest and run programs with it (scope=hardware, QEMU).
 
   test_python_package.py --arch A --qemu QEMU --kernel kernel.bin --rootfs rootfs.ext4.img
-                         --packages-build DIR --package python-V.okpkg --out DIR [--timeout T]
+                         --packages-build DIR --package python-V.oap --out DIR [--timeout T]
 
 The rootfs is `rootfs-ext4` built with --packages_build. That build's throw-away
 key signs a repository of the one package, which goes into the image together
@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 
-import okpkg  # noqa: E402
+import oap  # noqa: E402
 from test_durable_ext4 import fsck  # noqa: E402
 from test_packages import Guest  # noqa: E402
 
@@ -57,7 +57,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=600)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
-    version = okpkg.parse(args.package.read_bytes())["version"]
+    version = oap.parse(args.package.read_bytes())["version"]
     summary = {"arch": args.arch, "scope": "hardware", "platform": "qemu", "python": version, "result": "fail"}
     with tempfile.TemporaryDirectory(prefix="ok-python-") as directory:
         disk, repo = Path(directory) / "disk.img", Path(directory) / "repo"
@@ -68,7 +68,7 @@ def main() -> int:
         subprocess.run(["resize2fs", str(disk)], check=True, capture_output=True)
         repo.mkdir()
         shutil.copyfile(args.package, repo / args.package.name)
-        okpkg.write_index(repo, args.arch, 1, okpkg.read_secret(args.packages_build / "key/signing.key"))
+        oap.write_index(repo, args.arch, 1, oap.read_secret(args.packages_build / "key/signing.key"))
         add_files(disk, {**{f"/srv/python/{path.name}": path for path in sorted(repo.iterdir())},
                          "/srv/checks.py": CHECKS})
 

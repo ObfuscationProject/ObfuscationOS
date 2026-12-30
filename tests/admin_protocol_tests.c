@@ -22,9 +22,14 @@ static void lines(void)
 {
     static const char* const good[] = {
         "OKADMIN1 AUTH secret=6869\n",
+        "OKADMIN1 CONTROL secret=6869 OKT1 ZONE -300\n",
+        "OKADMIN1 CONTROL secret=- OKN1 DHCP\n",
+        "OKADMIN1 PASSWD current=00 new=207e\n",
+        "OKADMIN1 RESET name=ann new=61\n",
         "OKADMIN1 RUN tty=0 bytes=1\n",
         "OKADMIN1 RUN tty=9999 bytes=32768\n",
         "OKADMIN1 OK\n",
+        "OKADMIN1 DISKS\n",
         "OKADMIN1 ERROR code=denied\n",
         "OKADMIN1 EXIT status=0\n",
         "OKADMIN1 EXIT status=255\n",
@@ -34,9 +39,21 @@ static void lines(void)
         "\n",
         "OKADMIN1 \n",
         "OKADMIN1 OK",
+        "OKADMIN1 CONTROL secret=1 OKT1 SYNC\n",
+        "OKADMIN1 CONTROL secret=- \n",
+        "OKADMIN1 CONTROL secret=78 OKT1 SYNC\nOKN1 DHCP\n",
         "OKADMIN1 OK \n",
         "OKADMIN2 OK\n",
         "OKADMIN1 NOPE\n",
+        "OKADMIN1 DISKS uid=0\n",
+        "OKADMIN1 PASSWD current= new=41\n",
+        "OKADMIN1 PASSWD current=61 new=\n",
+        "OKADMIN1 PASSWD current=61 new=6X\n",
+        "OKADMIN1 PASSWD current=61 new=62 uid=0\n",
+        "OKADMIN1 PASSWD current=61 name=ann new=62\n",
+        "OKADMIN1 RESET name= new=61\n",
+        "OKADMIN1 RESET name=two words new=61\n",
+        "OKADMIN1 RESET name=abcdefghijklmnopqrstuvwxyz123456 new=61\n",
         "OKADMIN1 AUTH secret=\n",
         "OKADMIN1 AUTH secret=6\n",
         "OKADMIN1 AUTH secret=6G\n",
@@ -92,6 +109,19 @@ static void lines(void)
     memcpy(longer + size - 1, "00\n", 3);
     assert(refused(longer, size + 2));
 
+    m.kind = AD_PASSWD;
+    m.current_size = AD_SECRET;
+    memset(m.current, 'x', AD_SECRET);
+    const size_t both = ad_encode(&m, out);
+    assert(both && both <= AD_LINE && !ad_parse(out, both, &back) && !memcmp(&m, &back, sizeof(m)));
+    memcpy(longer, out, both - 1);
+    memcpy(longer + both - 1, "00\n", 3);
+    assert(refused(longer, both + 2));
+    m.current_size = AD_SECRET + 1;
+    assert(!ad_encode(&m, out));
+    m.current_size = 0;
+    assert(!ad_encode(&m, out));
+    m.kind = AD_AUTH;
     m.secret_size = 0;
     assert(!ad_encode(&m, out));
     m.secret_size = AD_SECRET + 1;

@@ -4,9 +4,10 @@ never execute target code.
 
   build_packages.py --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
                     [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
-                    [--public-key FILE [--next-public-key FILE] --seed DIR --catalogue FILE] --out NEW_DIR
+                    [--public-key FILE [--next-public-key FILE] --seed DIR --catalogue FILE
+                     | --bridge-build DIR --bridge-manifest-sha256 HEX] --out NEW_DIR
 
-`pkg` (apps/pkg/pkg.c over lib/okpkg and the HTTP and DNS client) and the
+`pkg` (apps/pkg/pkg.c over lib/oap and the HTTP and DNS client) and the
 demonstration program `greet` (two versions) are static musl C programs for
 the Linux personality (decision 0001), compiled through tools/musl_cc.py like
 the network programs. The output holds:
@@ -17,6 +18,7 @@ the network programs. The output holds:
   stage/srv/repo2                   serial 2: greet 1.0 and 2.0
   stage/srv/badhash                 repo2 with a modified greet 2.0 (index unchanged)
   stage/srv/badsig                  repo2 with a modified index (signature unchanged)
+  stage/srv/bridge                  optional signed Wayland bridge fixture
   manifest.json                     inputs, commands, ELF identities, file hashes
 
 Product builds take public keys only. Without --public-key this produces
@@ -26,6 +28,7 @@ recovery fixture. No release signer is an image build input.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -35,17 +38,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import okpkg  # noqa: E402
+import oap  # noqa: E402
+import startup_flags  # noqa: E402
 import ports  # noqa: E402
 import package_seed  # noqa: E402
 from static_elf import inspect_static_elf  # noqa: E402
 
-HEADERS = [ROOT / "apps/net/net.h", ROOT / "tests/packages/okpkg_cli.c", ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h"]
+HEADERS = [ROOT / "apps/net/net.h", ROOT / "tests/packages/oap_cli.c", ROOT / "lib/oap/include/oap/oap.h", ROOT / "lib/netproto/include/netproto/netproto.h"]
 PKG = ROOT / "apps/pkg/pkg.c"
 GREET = ROOT / "apps/pkg/greet.c"
+STORE_PEER = ROOT / "tests/store/peer.c"
 GREET_VERSIONS = ("1.0", "2.0")
 CFLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-stack-protector",
-          "-I" + str(ROOT / "lib/okpkg/include"), "-I" + str(ROOT / "lib/netproto/include")]
+          "-I" + str(ROOT / "lib/oap/include"), "-I" + str(ROOT / "lib/netproto/include")]
 REPOSITORIES = ("repo1", "repo2", "badhash", "badsig")
 SCHEMA = 1
 
@@ -77,11 +82,11 @@ def repositories(stage: Path, packages: dict[str, Path], arch: str, secret: byte
     for name in REPOSITORIES:
         (srv / name).mkdir(parents=True)
     shutil.copyfile(packages["1.0"], srv / "repo1" / packages["1.0"].name)
-    okpkg.write_index(srv / "repo1", arch, 1, secret)
+    oap.write_index(srv / "repo1", arch, 1, secret)
     for version in GREET_VERSIONS:
         for name in ("repo2", "badhash", "badsig"):
             shutil.copyfile(packages[version], srv / name / packages[version].name)
-    okpkg.write_index(srv / "repo2", arch, 2, secret)
+    oap.write_index(srv / "repo2", arch, 2, secret)
     for name in ("badhash", "badsig"):
         for item in ("INDEX", "INDEX.sig"):
             shutil.copyfile(srv / "repo2" / item, srv / name / item)
@@ -98,14 +103,51 @@ def repositories(stage: Path, packages: dict[str, Path], arch: str, secret: byte
     srv.chmod(0o755)
 
 
+def bridge_repository(stage: Path, build: Path, pin: str, arch: str, mode: str, secret: bytes) -> dict:
+    """Sign only the pinned store package for this fixture's profile."""
+    import build_compositor as wl
+    path = build / "manifest.json"
+    record = path.read_bytes()
+    if hashlib.sha256(record).hexdigest() != pin:
+        raise ValueError("bridge manifest differs from its pin")
+    manifest = json.loads(record)
+    if (manifest.get("name") != "wayland-bridge" or manifest.get("architecture") != arch
+            or manifest.get("mode") != mode or manifest.get("status") != "built-not-executed"):
+        raise ValueError("expected a completed bridge build for this profile")
+    ports.check_inputs(manifest, wl.bridge_inputs())
+    name = oap.package_filename("wayland-bridge", "1.0")
+    package = build / name
+    blob = package.read_bytes()
+    sha256 = hashlib.sha256(blob).hexdigest()
+    listed = manifest.get("package")
+    if package.is_symlink() or not isinstance(listed, dict) or (listed.get("name"), listed.get("sha256")) != (name, sha256):
+        raise ValueError("bridge package differs from its manifest")
+    oap.check_producer(name, blob, listed.get("producer"))
+    info = oap.parse(blob)
+    files = {entry["path"]: entry for entry in info["entries"] if entry["kind"] == "file"}
+    if (info["name"] != "wayland-bridge" or info["version"] != "1.0" or info["arch"] != arch or info["layout"] != "store"
+            or info["exports"] != ["bin/wayland-bridge"] or set(files) != wl.bridge_files(arch)
+            or any(entry["kind"] == "symlink" for entry in info["entries"])
+            or {f"stage/{key}": entry["sha256"] for key, entry in files.items()} != manifest.get("files")):
+        raise ValueError("inconsistent bridge package inventory")
+    inspect_static_elf(files["bin/wayland-bridge"]["data"], arch)
+    repo = stage / "srv/bridge"
+    repo.mkdir()
+    (repo / name).write_bytes(blob)
+    oap.write_index(repo, arch, 1, secret)
+    oap.verify_repo(repo, oap.public_key(secret))
+    return {"sha256": sha256, "exports": info["exports"], "manifest_sha256": pin}
+
+
 def library_sources() -> list[Path]:
-    return (ports.tree_files(ROOT / "lib/okpkg/src", "*.c") + ports.tree_files(ROOT / "lib/netproto/src", "*.c")
+    return (ports.tree_files(ROOT / "lib/oap/src", "*.c") + ports.tree_files(ROOT / "lib/netproto/src", "*.c")
             + [ROOT / "apps/net/net.c", ROOT / "apps/net/download.c"])
 
 
 def build_inputs(library=None) -> dict:
-    files = [Path(__file__).resolve(), ROOT / "tools/package_seed.py", ROOT / "tools/static_elf.py", *(library or library_sources()), *HEADERS, PKG, GREET]
-    return {**ports.target_inputs(ports.source_hashes(files)), "okpkg_sha256": digest(ROOT / "tools/okpkg.py")}
+    files = [Path(__file__).resolve(), ROOT / "tools/package_seed.py", ROOT / "tools/release_paths.py",
+             ROOT / "tools/static_elf.py", *(library or library_sources()), *HEADERS, *startup_flags.INPUTS, PKG, GREET, STORE_PEER]
+    return {**ports.target_inputs(ports.source_hashes(files)), "startup_trace": startup_flags.enabled(), "oap_sha256": digest(ROOT / "tools/oap.py")}
 
 
 def trust(out: Path, public: Path | None, next_public: Path | None) -> tuple[dict, bytes | None]:
@@ -113,17 +155,21 @@ def trust(out: Path, public: Path | None, next_public: Path | None) -> tuple[dic
         raise ValueError("a rotation key requires a primary public key")
     secret = None
     if public:
-        keys = [okpkg.read_public(path) for path in (public, next_public) if path]
+        keys = [oap.read_public(path) for path in (public, next_public) if path]
+        package_seed.product_keys([key.hex() for key in keys])
     else:
-        keys = [okpkg.keygen(out / "key")]
-        secret = okpkg.read_secret(out / "key/signing.key")
-    for key in keys:
-        path = out / "stage/etc/pkg/keys" / f"{okpkg.key_id(key)}.pub"
-        with path.open("x") as file:
-            file.write(key.hex() + "\n")
-        path.chmod(0o644)
-    return {"id": okpkg.key_id(keys[0]), "public": keys[0].hex(), "source": "public" if public else "generated",
+        keys = [oap.keygen(out / "key")]
+        secret = oap.read_secret(out / "key/signing.key")
+    return {"id": oap.key_id(keys[0]), "public": keys[0].hex(), "source": "public" if public else "generated",
             "trusted": [key.hex() for key in keys]}, secret
+
+
+def stage_keys(out: Path, trusted: list[str]) -> None:
+    for value in trusted:
+        path = out / "stage/etc/pkg/keys" / f"{oap.key_id(bytes.fromhex(value))}.pub"
+        with path.open("x") as file:
+            file.write(value + "\n")
+        path.chmod(0o644)
 
 
 def build(args) -> dict:
@@ -152,20 +198,26 @@ def build(args) -> dict:
         raise ValueError(f"output already exists; choose a new --out directory: {out}")
     validate_build_path(out)
     profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out)
+    if bool(args.public_key) != bool(args.seed) or bool(args.public_key) != bool(args.catalogue):
+        raise ValueError("a product build needs --public-key, --seed and --catalogue together")
+    if bool(args.bridge_build) != bool(args.bridge_manifest_sha256) or (args.bridge_build and args.public_key):
+        raise ValueError("a bridge fixture requires a build and pin without product keys")
+    key, secret = trust(out, args.public_key, args.next_public_key)
+    if not secret:
+        seed = package_seed.stage(args.seed, out / "stage/var/pkg/repo", key["trusted"], args.arch, args.catalogue)
     for directory in ("objects", "programs", "trees", "stage/bin", "stage/etc/pkg/keys"):
         (out / directory).mkdir(parents=True)
+    stage_keys(out, key["trusted"])
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     debug = ["-g"] if args.mode == "debug" else []
-    if bool(args.public_key) != bool(args.seed) or bool(args.public_key) != bool(args.catalogue):
-        raise ValueError("a product build needs --public-key, --seed and --catalogue together")
-    key, secret = trust(out, args.public_key, args.next_public_key)
+    flags = CFLAGS + debug + startup_flags.compile_flags(args.mode == "release")
     commands: list[list[str]] = []
     library = library_sources()
     manifest = {"schema_version": SCHEMA, "name": "packages", "architecture": args.arch, "mode": args.mode,
                 "programs": ["pkg"], "musl_manifest_sha256": digest(musl / "manifest.json"),
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
-                "compiler_runtime_supplement": softfp, "cflags": CFLAGS + debug,
+                "compiler_runtime_supplement": softfp, "cflags": flags,
                 **build_inputs(library),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
                 "key": key,
@@ -182,11 +234,11 @@ def build(args) -> dict:
             objects = []
             for source in library:
                 obj = out / "objects" / (source.relative_to(ROOT).as_posix().replace("/", "_")[:-2] + ".o")
-                run([*driver, *CFLAGS, *debug, "-c", str(source), "-o", str(obj)])
+                run([*driver, *flags, "-c", str(source), "-o", str(obj)])
                 objects.append(str(obj))
             pkg_obj = out / "objects/apps_pkg_pkg.o"
-            run([*driver, *CFLAGS, *debug, f'-DOKPKG_ARCH="{args.arch}"', "-c", str(PKG), "-o", str(pkg_obj)])
-            run([*driver, *objects, str(pkg_obj), "-o", str(out / "programs/pkg")])
+            run([*driver, *flags, f'-DOAP_ARCH="{args.arch}"', "-c", str(PKG), "-o", str(pkg_obj)])
+            run([*driver, *startup_flags.link_flags(args.mode == "release"), *objects, str(pkg_obj), "-o", str(out / "programs/pkg")])
             # The build tree keeps the debug ELF. The recovery image holds two copies of the staged one.
             run([str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-strip"), "-o", str(out / "stage/bin/pkg"),
                  str(out / "programs/pkg")])
@@ -202,16 +254,25 @@ def build(args) -> dict:
                 manifest["elf"][f"greet-{version}"] = inspect_elf(program, args.arch)
                 tree = out / "trees" / f"greet-{version}"
                 exports = package_tree(tree, program, version)
-                blob = okpkg.pack("greet", version, args.arch, "store", tree, exports,
+                blob = oap.pack("greet", version, args.arch, "store", tree, exports,
                                   f"package gate demonstration program {version}")
-                packages[version] = out / "packages" / okpkg.package_filename("greet", version)
+                packages[version] = out / "packages" / oap.package_filename("greet", version)
                 packages[version].write_bytes(blob)
-                manifest["packages"][f"greet-{version}"] = {"sha256": digest(packages[version]), "exports": exports}
+                manifest["packages"][f"greet-{version}"] = {
+                    "sha256": digest(packages[version]), "exports": exports,
+                    "producer": package_seed.producer(packages[version], profile, {"musl": musl_manifest["archive_sha256"]})}
             if secret:
+                peer = out / "programs/store-peer"
+                run([*driver, *CFLAGS, *debug, str(STORE_PEER), "-o", str(peer)])
+                manifest["elf"]["store-peer"] = inspect_static_elf(peer.read_bytes(), args.arch)
+                manifest["store_peer_sha256"] = digest(peer)
                 repositories(out / "stage", packages, args.arch, secret)
+                if args.bridge_build:
+                    manifest["packages"]["wayland-bridge-1.0"] = bridge_repository(
+                        out / "stage", args.bridge_build, args.bridge_manifest_sha256, args.arch, args.mode, secret)
+                    manifest["repositories"].append("bridge")
             else:
-                manifest["seed"] = package_seed.stage(args.seed, out / "stage/var/pkg/repo",
-                                                       key["trusted"], args.arch, args.catalogue)
+                manifest["seed"] = seed
             for directory in ("stage/etc", "stage/etc/pkg", "stage/etc/pkg/keys"):
                 (out / directory).chmod(0o755)
         for path in sorted((out / "stage").rglob("*")):
@@ -219,7 +280,7 @@ def build(args) -> dict:
                 manifest["files"][path.relative_to(out).as_posix()] = digest(path)
         if secret:
             for repo in ("repo1", "repo2"):
-                okpkg.verify_repo(out / "stage/srv" / repo, bytes.fromhex(key["public"]))
+                oap.verify_repo(out / "stage/srv" / repo, bytes.fromhex(key["public"]))
         manifest["status"] = "built-not-executed"
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         manifest["status"] = "build-failed"
@@ -253,22 +314,27 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
             raise ValueError(f"packages artifact mismatch: {name}")
     key = manifest.get("key", {})
     if files.get(f"stage/etc/pkg/keys/{key.get('id')}.pub") is None or \
-            okpkg.key_id(bytes.fromhex(key.get("public", ""))) != key.get("id"):
+            oap.key_id(bytes.fromhex(key.get("public", ""))) != key.get("id"):
         raise ValueError("packages build lacks its trusted key")
     trusted = key.get("trusted", [key["public"]])
     if not 1 <= len(trusted) <= 2 or trusted[0] != key["public"]:
         raise ValueError("bad package trust inventory")
     for item in trusted:
         public = bytes.fromhex(item)
-        relative = f"stage/etc/pkg/keys/{okpkg.key_id(public)}.pub"
+        relative = f"stage/etc/pkg/keys/{oap.key_id(public)}.pub"
         if len(public) != 32 or relative not in files or (build_dir / relative).read_bytes() != public.hex().encode() + b"\n":
             raise ValueError("staged public key mismatch")
     if key["source"] == "public":
         seed = manifest.get("seed", {})
         repo = build_dir / "stage/var/pkg/repo"
-        if not seed or package_seed.inspect(repo, trusted, arch, seed["sources"]["catalogue"]) != seed:
+        if not isinstance(seed.get("build_roots"), dict) or not seed["build_roots"]:
+            raise ValueError("missing seed producer build roots")
+        catalogue = seed["sources"]["catalogue"]
+        packages = {name: {**item, "build_roots": seed["build_roots"].get(name)}
+                    for name, item in catalogue["packages"].items()}
+        if package_seed.inspect(repo, trusted, arch, {**catalogue, "packages": packages}) != seed:
             raise ValueError("invalid seed inventory")
-        required = {"stage/bin/pkg", *[f"stage/etc/pkg/keys/{okpkg.key_id(bytes.fromhex(item))}.pub" for item in trusted]}
+        required = {"stage/bin/pkg", *[f"stage/etc/pkg/keys/{oap.key_id(bytes.fromhex(item))}.pub" for item in trusted]}
         required.update(p.relative_to(build_dir).as_posix() for p in repo.iterdir())
         if set(files) != required or manifest.get("repositories") or (build_dir / "key").exists():
             raise ValueError("unexpected product package inventory")
@@ -289,6 +355,8 @@ def main() -> int:
     parser.add_argument("--ppc-clang", type=Path)
     parser.add_argument("--softfp-build", type=Path)
     parser.add_argument("--softfp-manifest-sha256")
+    parser.add_argument("--bridge-build", type=Path)
+    parser.add_argument("--bridge-manifest-sha256")
     parser.add_argument("--seed", type=Path)
     parser.add_argument("--catalogue", type=Path)
     parser.add_argument("--public-key", type=Path)

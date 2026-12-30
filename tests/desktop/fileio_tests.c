@@ -9,6 +9,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+static size_t largest;
+void* __real_realloc(void*, size_t);
+
+void* __wrap_realloc(void* old, size_t bytes)
+{
+    if (bytes > largest)
+    {
+        largest = bytes;
+    }
+    return __real_realloc(old, bytes);
+}
+
 static void linked_document(void)
 {
     assert(!mkdir("sub", 0700));
@@ -26,6 +38,12 @@ static void linked_document(void)
     assert(!lstat("link", &status) && S_ISLNK(status.st_mode));
     assert(!lstat("sub/document", &status) && S_ISLNK(status.st_mode));
     assert(!gui_read_file("note", 32, &data, &length) && !strcmp(data, "again"));
+    free(data);
+    assert(!gui_document_changed(doc, "link"));
+    assert(!truncate("note", 2) && gui_document_changed(doc, "link"));
+    assert(gui_document_save(doc, "link", "lost", 4) == ESTALE);
+    gui_document_close(doc);
+    assert(!gui_document_open(&doc, "link", 32, &data, &length));
     free(data);
     assert(!link("note", "other"));
     assert(!unlink("link") && !symlink("other", "link"));
@@ -56,6 +74,11 @@ int main(void)
     size_t length;
     char* data;
     assert(!gui_read_file(name, 0, &data, &length) && !length && !data[0]);
+    free(data);
+    largest = 0;
+    assert(!ftruncate(fd, 8192));
+    assert(!gui_read_file(name, limit, &data, &length) && length == 8192);
+    assert(largest >= length && largest <= length + 2);
     free(data);
     assert(!ftruncate(fd, limit));
     assert(!gui_read_file(name, limit, &data, &length) && length == limit && !data[length]);

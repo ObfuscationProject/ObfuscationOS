@@ -1,4 +1,6 @@
 """Private architecture-specific signal evidence; parsers do not execute handlers."""
+from kernel_sdk import MODULE_ABI
+from bisect import bisect_left, bisect_right
 import re
 from native_child_events import normalize_transcript, WAIT as CHILD_WAIT
 from native_child_lifecycle_evidence import native_events as child_events, boot_baseline
@@ -105,7 +107,18 @@ def incidental_events(span, arch, baseline):
             poll_events(span, arch, allow_signal=False) + child_events(span, arch, baseline=baseline))
 
 
+def index_records(rows):
+    """Select inclusive ranges of physical lines without rescanning the transcript."""
+    positions = [row['position'] for row in rows]
+    if any(a > b for a, b in zip(positions, positions[1:])):
+        # Preserve the input order even for deliberately reordered fixtures.
+        return lambda low, high: [row for row in rows if low <= row['position'] <= high]
+    return lambda low, high: rows[bisect_left(positions, low):bisect_right(positions, high)]
+
+
 def validate_command(span, command, success, extra=()):
+    # The collectors have checked order and multiplicity. Only membership remains.
+    extra = frozenset(extra)
     if span.count(b'oksh> ') != 1:
         raise ValueError('dedicated command must contain exactly one final shell prompt')
     output, _, _ = span.rpartition(b'oksh> ')
@@ -346,8 +359,8 @@ def admit_sdk(sdk, expected, arch, mode, compiler, compiler_hash):
     if arch not in ('i386', 'x86_64', 'aarch64', 'arm32', 'rv32', 'rv64', 'loongarch64', 'mips', 'mips64', 'ppc') or mode != 'debug':
         raise ValueError('private delivery requires i386/x86_64/AArch64/ARM32/RV32/RV64/LoongArch64/MIPS o32/MIPS64 n64/PPC32 e500v2 Debug')
     manifest = admit_common_sdk(sdk, expected, arch, mode, compiler, compiler_hash)
-    if manifest.get("abi_version") != 31 or manifest.get("compiler", {}).get("family") != "gcc":
-        raise ValueError("private delivery fixture requires SDK31 GCC ABI")
+    if manifest.get("abi_version") != MODULE_ABI or manifest.get("compiler", {}).get("family") != "gcc":
+        raise ValueError(f"private delivery fixture requires SDK{MODULE_ABI} GCC ABI")
     return manifest
 
 

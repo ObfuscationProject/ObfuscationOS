@@ -19,20 +19,25 @@ import tempfile
 from pathlib import Path
 
 
-def enable_reports(disk: Path) -> None:
+def add_root_file(disk: Path, path: str, content: str) -> None:
     """Only on a disposable, offline copy. debugfs can exit zero after a failed command."""
     with tempfile.TemporaryDirectory() as directory:
-        (Path(directory) / "empty").touch()
-        commands = ("write empty /etc/gui-reports\n"
-                    "set_inode_field /etc/gui-reports uid 0\n"
-                    "set_inode_field /etc/gui-reports gid 0\n"
-                    "set_inode_field /etc/gui-reports mode 0100644\n")
+        (Path(directory) / "content").write_text(content)
+        commands = (f"write content {path}\n"
+                    f"set_inode_field {path} uid 0\n"
+                    f"set_inode_field {path} gid 0\n"
+                    f"set_inode_field {path} mode 0100644\n")
         subprocess.run(["debugfs", "-w", "-f", "-", str(disk.resolve())], cwd=directory, input=commands,
                        check=True, text=True, capture_output=True)
-    status = subprocess.check_output(["debugfs", "-R", "stat /etc/gui-reports", str(disk)], text=True,
+    status = subprocess.check_output(["debugfs", "-R", f"stat {path}", str(disk)], text=True,
                                      env=dict(os.environ, LC_ALL="C"), stderr=subprocess.PIPE)
-    if not re.search(r"Type: regular\s+Mode:\s+0644", status) or not re.search(r"User:\s+0\s+.*Size: 0\b", status):
-        raise RuntimeError("could not enable GUI reports on the test disk")
+    if (not re.search(r"Type: regular\s+Mode:\s+0644", status)
+            or not re.search(rf"User:\s+0\s+.*Size: {len(content.encode())}\b", status)):
+        raise RuntimeError(f"could not add {path} to the test disk")
+
+
+def enable_reports(disk: Path) -> None:
+    add_root_file(disk, "/etc/gui-reports", "")
 
 
 TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\d+)x(\d+) window=(\d+)x(\d+) "
@@ -40,6 +45,7 @@ TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\
 TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=([0-9a-f]*)\n")
 TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
                         r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})(?: warning=(\d))?\n")
+TERM_FIND = re.compile(r"OK_TERM find=([^\n]+)\n")
 TERM_PREEDIT = re.compile(r"OK_TERM preedit=([0-9a-f]+|-) caret=(-?\d+),(-?\d+)\n")
 TERM_ROW = re.compile(r"OK_TERM row=(\d+) text=([0-9a-f]*) wide=([0-9,]+|-)\n")
 EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) "
@@ -47,7 +53,8 @@ EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9
 # One input event of an application, after its marker word. A paste longer
 # than the application reports has the data "-" and cannot be replayed.
 EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?P<down>\d)"
-              r"|(?P<action>cancel|blur|close|complete)"
+              r"|progress=(?P<progress>\d+)"
+              r"|(?P<action>cancel|blur|close|complete|refresh)"
               r"|button=(?P<button>\d+) pressed=(?P<clicks>\d) x=(?P<bx>-?\d+) y=(?P<by>-?\d+)"
               r"|wheel=(?P<wheel>-?\d+) x=(?P<wx>-?\d+) y=(?P<wy>-?\d+)"
               r"|motion x=(?P<mx>-?\d+) y=(?P<my>-?\d+)"
@@ -155,6 +162,7 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
     """The reference script of one terminal session's markers, and a summary:
     frames (number, consumed, digest), the PTY byte count and the screen rows
     as the guest last reported them."""
+    text = text.replace("\r\n", "\n")
     ready = TERM_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_TERM ready line")
@@ -162,6 +170,7 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
     total = 0
     events = sorted([(m.start(), "pty", m) for m in TERM_PTY.finditer(text)] +
                     [(m.start(), "preedit", m) for m in TERM_PREEDIT.finditer(text)] +
+                    [(m.start(), "find", m) for m in TERM_FIND.finditer(text)] +
                     [(m.start(), "frame", m) for m in TERM_FRAME.finditer(text)], key=lambda item: item[0])
     frames = []
     for _, kind, match in events:
@@ -170,6 +179,8 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
                 raise RuntimeError(f"PTY report gap: offset {match.group(1)}, expected {total}")
             total += len(match.group(2)) // 2
             lines.append(f"pty {match.group(2)}")
+        elif kind == "find":
+            lines.append(f"find {match.group(1)}")
         elif kind == "preedit":
             lines.append(f"preedit {match.group(1)} {match.group(2)} {match.group(3)}")
         else:
@@ -217,6 +228,8 @@ def cell_point(summary: dict, row: int, column: int) -> tuple[int, int]:
 
 def event_line(match: re.Match) -> str:
     """The reference script's line for one EVENT_BODY match."""
+    if match["progress"] is not None:
+        return f"progress {match['progress']}"
     if match["key"] is not None:
         return f"key {match['key']} {match['mods']} {match['down']}"
     if match["action"] is not None:
@@ -242,6 +255,7 @@ def event_line(match: re.Match) -> str:
 
 
 def editor_script(text: str) -> tuple[list[str], dict]:
+    text = text.replace("\r\n", "\n")
     ready = EDIT_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_EDIT ready line")
@@ -252,6 +266,8 @@ def editor_script(text: str) -> tuple[list[str], dict]:
     events, frames, io = 0, [], []
     if re.search(r"^OK_EDIT async\r?$", text[ready.end():], re.M):
         lines.append("async")
+    for position, path in re.findall(r"^OK_EDIT recent=(\d+) path=([0-9a-f]+)$", text[ready.end():], re.M):
+        lines.append(f"recent {position} {path}")
     for match in EDIT_LINE.finditer(text, ready.end()):
         if match["load"] is not None:
             result, size, data = int(match["load"]), int(match["loaded"]), match["data"]
@@ -299,7 +315,7 @@ def run_reference(tool: Path, fonts: Path, script: list[str], work: Path, name: 
             "ppm": ppm if ppm.is_file() else None, "output": run.stdout[-2000:]}
 
 
-CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS|TASKS) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
+CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS|TASKS|SHOT|CALC|VIEWER|PACKAGES) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
 
 
 def client_digests(text: str) -> set[str]:
@@ -354,7 +370,7 @@ EVDEV = {"1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10
          "grave_accent": 41, "shift": 42, "backslash": 43, "z": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49,
          "m": 50, "comma": 51, "dot": 52, "slash": 53, "spc": 57, "esc": 1, "f10": 68, "pgup": 104, "pgdn": 109,
          "f2": 60, "f5": 63, "f7": 65, "delete": 111, "end": 107, "home": 102, "up": 103, "down": 108,
-         "left": 105, "right": 106}
+         "left": 105, "right": 106, "alt": 56, "super": 125, "f4": 62, "f8": 66, "print": 99}
 
 
 def key_strokes(text: str) -> list[tuple[str, bool]]:
@@ -375,7 +391,8 @@ def key_strokes(text: str) -> list[tuple[str, bool]]:
 # ---- files and logs ----------------------------------------------------------
 
 EVENT = re.compile(EVENT_BODY + "$")
-APP_KINDS = {"OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings", "OK_TASKS": "tasks"}
+APP_KINDS = {"OK_PACKAGES": "packages", "OK_SHOT": "screenshot", "OK_CALC": "calc", "OK_VIEWER": "viewer",
+             "OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings", "OK_TASKS": "tasks"}
 
 
 def caught_up(text: str, marker: str, shown: int, event: int) -> bool:
@@ -414,9 +431,8 @@ def task_records(text: str, *, live: bool = False):
 
 
 def app_script(text: str, marker: str) -> tuple[list[str], dict]:
-    """The reference script of a wlfiles (marker OK_FILES) or wllogs (OK_LOGS)
-    session: io results in order, events, frames. Only complete lines count:
-    a live view may end inside a line the client is still writing."""
+    """Build the application reference script from complete reports. A live
+    view may end inside a line the client is still writing."""
     text = text[:text.rfind("\n") + 1]
     lines: list[str] = []
     events, frames, io = 0, [], []
@@ -427,7 +443,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
         body = raw[len(marker) + 1:].strip()
         if body.startswith("ready "):
             ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)|"
-                             r"interval=\d+)(?: language=(?P<language>\d))? title=(?P<title>[0-9a-f]+)"
+                             r"interval=\d+|chooser=1|mode=math|catalog=1)(?: language=(?P<language>\d))? title=(?P<title>[0-9a-f]+)"
                              r"(?: titles=(?P<fun>[0-9a-f]+),(?P<plain>[0-9a-f]+))?$", body)
             if not ready or started:
                 raise RuntimeError(f"bad or repeated {marker} ready line: {body}")
@@ -448,6 +464,21 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             continue
         if body == "async":
             lines.append("async")
+        elif marker == "OK_FILES" and body.startswith(("reveal=", "preview=", "member=", "batch=", "owner=")):
+            fields = re.fullmatch(r"reveal=([0-9a-f]+)|preview=(\d+)|member=([01]) size=(\d+) name=([0-9a-f]+)"
+                                  r"|batch=(\d+) done=(\d+) kept=(\d+) gone=(\d+) left=(\d+) name=([0-9a-f]+|-)"
+                                  r"|owner=(\d+) mode=(\d+) bytes=(\d+)", body)
+            if not fields:
+                raise RuntimeError(f"bad Files result: {body}")
+            lines.append(" ".join([body.split("=")[0], *filter(None, fields.groups())]))
+        elif marker == "OK_FILES" and body.startswith("place="):
+            match = re.fullmatch(r"place=(\d+) path=([0-9a-f]+)", body)
+            if match:
+                lines.append(f"place {match[1]} {match[2]}")
+        elif marker == "OK_FILES" and body.startswith("cwd="):
+            match = re.fullmatch(r"cwd=([0-9a-f]+)", body)
+            if match:
+                lines.append(f"cwd {match[1]}")
         elif body.startswith("io=list "):
             m = re.match(r"io=list path=[0-9a-f]* result=(\d+) count=(\d+) data=([0-9a-f]*|-)$", body)
             if int(m.group(1)) == 0 and m.group(3) == "-" and int(m.group(2)):
@@ -455,8 +486,8 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             lines.append(f"list {m.group(1)} {m.group(3) if m.group(1) == '0' else '-'}")
             io.append({"op": "list", "result": int(m.group(1)), "count": int(m.group(2))})
         elif body.startswith("io=size "):
-            m = re.match(r"io=size path=[0-9a-f]* result=(\d+) size=(\d+)$", body)
-            lines.append(f"size {m.group(1)} {m.group(2)}")
+            m = re.match(r"io=size path=[0-9a-f]* result=(\d+) size=(\d+)(?: stamp=(\d+,\d+,\d+,-?\d+,\d+))?$", body)
+            lines.append(" ".join(["size", *filter(None, m.groups())]))
         elif body.startswith("io=read "):
             m = re.match(r"io=read path=([0-9a-f]*) result=(\d+) bytes=(\d+) data=([0-9a-f]*|-)$", body)
             lines.append(f"read {m.group(2)} {m.group(4)}")
@@ -470,7 +501,10 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             io.append({"op": "kill", "pid": int(m.group(1)), "signal": int(m.group(2)), "result": int(m.group(3))})
         elif body.startswith("io="):
             m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(-?\d+)$", body)
-            lines.append(f"op {m.group(4)}")
+            result = int(m.group(4))
+            if marker == "OK_FILES" and not result:
+                result = {"view": -1, "logs": -5}.get(m.group(1), 0)
+            lines.append(f"op {result}")
             io.append({"op": m.group(1), "path": bytes.fromhex(m.group(2)).decode(errors="replace"),
                        "to": "" if m.group(3) == "-" else bytes.fromhex(m.group(3)).decode(errors="replace"),
                        "result": int(m.group(4))})
@@ -488,3 +522,12 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
     if not started:
         raise RuntimeError(f"no {marker} ready line")
     return lines, {"events": events, "frames": frames, "io": io}
+
+
+def viewer_script(text: str, picture: bytes) -> tuple[list[str], dict]:
+    """The check supplies the fixture so reports need no picture bytes."""
+    lines, summary = app_script(text, "OK_VIEWER")
+    if lines.count("tick") != 1:
+        raise RuntimeError("expected one completed picture")
+    lines[lines.index("tick")] = "sample " + picture.hex()
+    return lines, summary

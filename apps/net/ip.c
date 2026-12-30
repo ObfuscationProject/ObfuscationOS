@@ -4,6 +4,7 @@
  *   ip [-4|-6] {addr|address|a} [show]
  *   ip [-4|-6] {route|r} [show]
  *   ip {link|l} [show]
+ *   ip [-4|-6] probe ADDRESS PORT
  *   ip addr {add|del} A.B.C.D/N [dev NAME]    ip addr flush dev NAME
  *   ip route {add|del} {default|A.B.C.D/N} [via G] [dev NAME] [metric M]
  *   ip link set [dev] NAME {up|down}
@@ -11,16 +12,13 @@
  * IPv4 state is the kernel's own, through the Linux interface ioctls
  * (netcfg.h): flags, MTU, hardware address, address and prefix; changes need
  * root. The kernel has one address per interface, so `addr add` replaces it
- * (and, as on Linux, flushes the IPv4 routes). The kernel has no route
- * listing call (Linux has rtnetlink and /proc/net/route): `ip route` shows
- * the connected route of the address and, when the kernel routes a
- * non-local destination, the default route with netd's gateway. IPv6
- * addresses are the source addresses the kernel selects for a link-local and
- * a global destination. */
+ * (and, as on Linux, flushes the IPv4 routes). IPv6 uses route socket
+ * dumps with source selection as the fallback on older kernels. */
 #include "net.h"
 #include "netcfg.h"
 
 #include <errno.h>
+#include <unistd.h>
 
 #include <string.h>
 
@@ -39,6 +37,7 @@ static void usage(void)
     net_print(2, NULL, "usage: ip [-4|-6] {addr|route|link} [show]");
     net_print(2, NULL, "       ip addr {add|del} A.B.C.D/N [dev NAME] | ip addr flush dev NAME");
     net_print(2, NULL, "       ip route {add|del} {default|A.B.C.D/N} [via G] [dev NAME] [metric M]");
+    net_print(2, NULL, "       ip [-4|-6] probe ADDRESS PORT");
     net_print(2, NULL, "       ip link set [dev] NAME {up|down}");
 }
 
@@ -47,6 +46,8 @@ struct view
     char interface[16];
     struct netcfg_view kernel;
     int kernel_error;
+    struct net6_snapshot addresses, routes, servers;
+    int dumped_addr, dumped_routes;
     struct np_address link6, global6;
     int have_v4, have_link6, have_global6, default_route;
     uint8_t gateway[4];
@@ -74,7 +75,26 @@ static void gather(struct view* v)
     }
     v->kernel_error = netcfg_read(v->interface, &v->kernel) < 0 ? errno : 0;
     v->have_v4 = !v->kernel_error && v->kernel.have_address;
-    v->default_route = v->have_v4 && netcfg_default_route();
+    uint8_t address[4];
+    unsigned prefix;
+    if (!v->have_v4 || !value("address", 0, text, sizeof(text))
+        || np_ipv4_prefix_parse(text, strlen(text), address, &prefix) || prefix != v->kernel.prefix
+        || memcmp(address, v->kernel.address, 4))
+    {
+        have_state = v->have_gateway = 0;
+        v->method[0] = 0;
+    }
+    /* A specific DHCP route can cover the default-route probe destination. */
+    v->default_route =
+        v->have_v4 && (v->have_gateway || !value("route", 0, text, sizeof(text))) && netcfg_default_route();
+    unsigned index = (unsigned)v->kernel.index;
+    v->dumped_addr = !net_dump6(NET6_ADDR, index, &v->addresses);
+    v->dumped_routes = !net_dump6(NET6_ROUTE, index, &v->routes);
+    net_dump6(NET6_RDNSS, index, &v->servers);
+    if (v->dumped_addr && v->dumped_routes)
+    {
+        return;
+    }
     /* IPv6 views: a connected UDP socket transmits nothing. */
     struct np_address link = {6, {0xfe, 0x80, [15] = 1}};
     v->have_link6 = net_source_address(&link, &v->link6) == 0 && v->link6.family == 6;
@@ -99,9 +119,14 @@ static void link_lines(const struct view* v)
         net_line_end(&line, 1);
         return;
     }
-    np_text_str(&line.text, v->kernel.up ? ": <BROADCAST,MULTICAST,UP,LOWER_UP> mtu " : ": <BROADCAST,MULTICAST> mtu ");
+    np_text_str(
+        &line.text,
+        v->kernel.running ? ": <BROADCAST,MULTICAST,UP,LOWER_UP> mtu "
+        : v->kernel.up    ? ": <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu "
+                          : ": <BROADCAST,MULTICAST> mtu "
+    );
     np_text_u64(&line.text, v->kernel.mtu);
-    np_text_str(&line.text, v->kernel.up ? " state UP" : " state DOWN");
+    np_text_str(&line.text, v->kernel.running ? " state UP" : " state DOWN");
     net_line_end(&line, 1);
     net_line_begin(&line, NULL);
     np_text_str(&line.text, "    link/ether ");
@@ -115,6 +140,16 @@ static void link_lines(const struct view* v)
     }
     np_text_str(&line.text, " brd ff:ff:ff:ff:ff:ff");
     net_line_end(&line, 1);
+}
+
+static void lifetime(struct np_text* line, const struct net6_record* record)
+{
+    if (record->lifetime != UINT32_MAX)
+    {
+        np_text_str(line, " expires ");
+        np_text_u64(line, record->lifetime);
+        np_text_char(line, 's');
+    }
 }
 
 static void show_addresses(const struct view* v, unsigned family)
@@ -143,6 +178,30 @@ static void show_addresses(const struct view* v, unsigned family)
         }
         net_line_end(&line, 1);
     }
+    if (family != 4 && v->dumped_addr)
+    {
+        for (size_t i = 0; i < v->addresses.count; i++)
+        {
+            const struct net6_record* a = &v->addresses.records[i];
+            net_line_begin(&line, NULL);
+            np_text_str(&line.text, "    inet6 ");
+            np_text_ipv6(&line.text, a->address);
+            np_text_char(&line.text, '/');
+            np_text_u64(&line.text, a->prefix);
+            np_text_str(&line.text, a->scope == 253 ? " scope link" : " scope global");
+            if (a->flags & 1)
+            {
+                np_text_str(&line.text, " temporary");
+            }
+            if (a->flags & 32)
+            {
+                np_text_str(&line.text, " deprecated");
+            }
+            lifetime(&line.text, a);
+            net_line_end(&line, 1);
+        }
+        return;
+    }
     if (family != 4 && v->have_global6)
     {
         net_line_begin(&line, NULL);
@@ -166,7 +225,22 @@ static void show_routes(const struct view* v, unsigned family)
     struct net_line line;
     if (family != 6 && v->have_v4)
     {
-        if (v->default_route)
+        char route[64];
+        int has_default = 0;
+        for (size_t i = 0; value("route", i, route, sizeof(route)); i++)
+        {
+            net_line_begin(&line, NULL);
+            np_text_str(&line.text, route);
+            np_text_str(&line.text, " dev ");
+            np_text_str(&line.text, v->interface);
+            np_text_str(&line.text, " proto dhcp");
+            net_line_end(&line, 1);
+            if (!strcmp(route, "default") || !strncmp(route, "default via ", 12))
+            {
+                has_default = 1;
+            }
+        }
+        if (v->default_route && !has_default)
         {
             net_line_begin(&line, NULL);
             np_text_str(&line.text, "default ");
@@ -200,6 +274,47 @@ static void show_routes(const struct view* v, unsigned family)
     }
     if (family != 4)
     {
+        if (v->dumped_routes)
+        {
+            for (size_t i = 0; i < v->routes.count; i++)
+            {
+                const struct net6_record* r = &v->routes.records[i];
+                net_line_begin(&line, NULL);
+                if (r->prefix)
+                {
+                    np_text_ipv6(&line.text, r->address);
+                    np_text_char(&line.text, '/');
+                    np_text_u64(&line.text, r->prefix);
+                }
+                else
+                {
+                    np_text_str(&line.text, "default");
+                }
+                if (memcmp(r->via, (uint8_t[16]){0}, 16))
+                {
+                    np_text_str(&line.text, " via ");
+                    np_text_ipv6(&line.text, r->via);
+                }
+                np_text_str(&line.text, " dev ");
+                np_text_str(&line.text, v->interface);
+                np_text_str(&line.text, r->protocol == 9 ? " proto ra metric " : " proto kernel metric ");
+                np_text_u64(&line.text, r->metric);
+                lifetime(&line.text, r);
+                net_line_end(&line, 1);
+            }
+            for (size_t i = 0; i < v->servers.count; i++)
+            {
+                const struct net6_record* r = &v->servers.records[i];
+                net_line_begin(&line, NULL);
+                np_text_str(&line.text, "rdnss ");
+                np_text_ipv6(&line.text, r->address);
+                np_text_str(&line.text, " from ");
+                np_text_ipv6(&line.text, r->via);
+                lifetime(&line.text, r);
+                net_line_end(&line, 1);
+            }
+            return;
+        }
         if (v->have_global6)
         {
             uint8_t prefix[16] = {0};
@@ -211,7 +326,7 @@ static void show_routes(const struct view* v, unsigned family)
             np_text_str(&line.text, " proto ra");
             net_line_end(&line, 1);
         }
-        if (v->have_link6)
+        if (!v->dumped_routes && v->have_link6)
         {
             net_line_begin(&line, NULL);
             np_text_str(&line.text, "fe80::/64 dev ");
@@ -263,6 +378,36 @@ int main(int argc, char** argv)
         return 2;
     }
     const char* object = argv[at++];
+    if (!strcmp(object, "probe"))
+    {
+        struct net_resolution target = {.count = 1};
+        uint64_t port;
+        if (argc - at != 2 || net_address_parse(argv[at], target.addresses)
+            || (family && family != target.addresses[0].family)
+            || np_u64_parse(argv[at + 1], strlen(argv[at + 1]), 65535, &port) || !port)
+        {
+            usage();
+            return 2;
+        }
+        size_t chosen;
+        uint64_t start = net_now_ms();
+        int fd = net_connect(&target, (uint16_t)port, start + 3000, &chosen);
+        if (fd < 0)
+        {
+            net_print(2, program, net_errno_name(errno));
+            return 1;
+        }
+        close(fd);
+        struct net_line line;
+        net_line_begin(&line, program);
+        np_text_str(&line.text, "TCP connected to ");
+        net_address_text(&line.text, target.addresses);
+        np_text_str(&line.text, " in ");
+        np_text_u64(&line.text, net_now_ms() - start);
+        np_text_str(&line.text, " ms");
+        net_line_end(&line, 1);
+        return 0;
+    }
     int is_addr = matches(object, "address", 1), is_route = matches(object, "route", 1),
         is_link = matches(object, "link", 1);
     if (!is_addr && !is_route && !is_link)

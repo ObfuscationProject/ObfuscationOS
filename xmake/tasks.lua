@@ -57,8 +57,14 @@ local function task_configure_args(config, mode, arch)
     -- reconfiguring that same architecture and mode.
     if config.get("userland_build") and arch == task_normalize_arch(config.get("arch")) and
             mode == (config.get("mode") or "release") then
-        table.insert(args, "--userland_build=" .. path.absolute(config.get("userland_build")))
-        table.insert(args, "--userland_manifest_sha256=" .. (config.get("userland_manifest_sha256") or ""))
+        -- Functions of this file have neither assert nor raise. Without Vim the
+        -- staging refuses the userland and says so.
+        for _, name in ipairs({"userland", "vim"}) do
+            if config.get(name .. "_build") then
+                table.insert(args, "--" .. name .. "_build=" .. path.absolute(config.get(name .. "_build")))
+                table.insert(args, "--" .. name .. "_manifest_sha256=" .. (config.get(name .. "_manifest_sha256") or ""))
+            end
+        end
     end
     if config.get("shared_musl_build") and arch == task_normalize_arch(config.get("arch")) and
             mode == (config.get("mode") or "release") then
@@ -266,6 +272,7 @@ task("qemu-distro")
             {nil, "qemu", "kv", nil, "Explicit QEMU executable override"},
             {nil, "timeout", "kv", "20", "QEMU timeout in seconds"},
             {nil, "display", "kv", "none", "QEMU display backend: none or sdl"},
+            {nil, "storage", "kv", "virtio", "Root disk controller (virtio, nvme, ahci)"},
             {nil, "sound", "kv", nil, "Virtio sound backend on QEMU 8.2+ (none, sdl, ...)"},
             {nil, "sound-wav", "kv", nil, "Capture Virtio sound in a WAV file"},
             {nil, "smp", "kv", "1", "QEMU vCPUs; above 1 requires the kernel's OK_SMP hardware report to fit them"},
@@ -354,7 +361,7 @@ task("qemu-distro")
             "--timeout", option.get("timeout") or "20",
             "--display", option.get("display") or "none",
         }
-        for _, name in ipairs({"sound", "sound-wav"}) do
+        for _, name in ipairs({"storage", "sound", "sound-wav"}) do
             if option.get(name) then
                 table.insert(args, "--" .. name)
                 table.insert(args, option.get(name))
@@ -458,7 +465,7 @@ task("musl-shell-test")
         local arch, spec = task_require_arch(config.get("arch") or "x86_64")
         local mode = config.get("mode") or "release"
         if not config.get("userland_build") then
-            raise("musl-shell-test needs an image staged with --userland_build and --userland_manifest_sha256")
+            raise("musl-shell-test needs an image staged with BusyBox, Vim and their manifest pins")
         end
         if config.get("native_console_login") == true then
             raise("native_console_login=y makes getty the console service of every image; the gate needs the maintenance oksh console")
@@ -588,6 +595,7 @@ task("qemu-desktop")
             {nil, "disk", "kv", nil, "The machine's disk (default build/<arch>/<mode>/desktop-disk.img)"},
             {nil, "qemu", "kv", nil, "Explicit QEMU executable, such as one with user networking"},
             {nil, "display", "kv", "sdl", "QEMU display backend"},
+            {nil, "storage", "kv", "virtio", "Root disk controller (virtio, nvme, ahci)"},
             {nil, "sound", "kv", nil, "Virtio sound backend on QEMU 8.2+ (none, sdl, ...)"},
             {nil, "sound-wav", "kv", nil, "Capture Virtio sound in a WAV file"},
             {nil, "no-network", "k", nil, "No network card"},
@@ -600,7 +608,7 @@ task("qemu-desktop")
         import("core.project.project")
         config.load()
         local arch, spec = task_require_arch(config.get("arch") or "x86_64")
-        for _, name in ipairs({"compositor_build", "desktop_build", "userland_build", "systoolchain_dir"}) do
+        for _, name in ipairs({"compositor_build", "desktop_build", "userland_build", "vim_build", "systoolchain_dir"}) do
             if not config.get(name) then
                 raise("this configuration has no desktop: --%s is not set (docs/RUNNING_THE_DESKTOP.md)", name)
             end
@@ -620,7 +628,7 @@ task("qemu-desktop")
             table.insert(args, "--memory")
             table.insert(args, option.get("memory"))
         end
-        for _, name in ipairs({"sound", "sound-wav"}) do
+        for _, name in ipairs({"storage", "sound", "sound-wav"}) do
             if option.get(name) then
                 table.insert(args, "--" .. name)
                 table.insert(args, option.get(name))

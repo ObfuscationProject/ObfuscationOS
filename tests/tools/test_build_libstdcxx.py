@@ -1,5 +1,4 @@
-"""Host checks of the hosted libstdc++ recipe: archive pin, member selection and
-the compiler adapter. No compiler or target code runs except a fake driver."""
+"""Host checks of the hosted libstdc++ recipe. No target code runs."""
 import io
 import json
 import os
@@ -25,6 +24,23 @@ def tarball(path: Path, members: dict) -> None:
 
 
 class LibstdcxxRecipeTests(unittest.TestCase):
+    def test_debug_and_file_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools, shared, output = root / 'tools', root / 'shared', root / 'output'
+            output.mkdir()
+            for path in (tools, shared):
+                path.mkdir()
+                (path / 'header.h').write_text(f'const char *{path.name} = __FILE__;\n')
+            source = output / 'file.cc'
+            source.write_text(f'#include "{tools}/header.h"\n#include "{shared}/header.h"\nconst char *file = __FILE__;\n')
+            flags = build_libstdcxx.compiler_flags(['-ffile-prefix-map=/old=/unused'], tools, shared, output)
+            subprocess.run(['g++', *flags, '-g', '-c', source], cwd=output, check=True)
+            data = (output / 'file.o').read_bytes()
+            self.assertNotIn(os.fsencode(root), data)
+            for suffix in (b'toolchain/header.h', b'shared-musl/header.h', b'libstdcxx/file.cc'):
+                self.assertIn(b'/usr/src/' + suffix, data)
+
     def test_port_pin_and_every_profile_has_a_host(self):
         port = json.loads(build_libstdcxx.PORT.read_text())
         self.assertEqual((port['version'], port['archive']), ('14.2.0', 'gcc-14.2.0.tar.xz'))

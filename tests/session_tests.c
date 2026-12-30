@@ -14,6 +14,7 @@ static void protocol(void)
     static const char* good[] = {
         "OKSESS1 CREATE tty=console\n",
         "OKSESS1 LIST\n",
+        "OKSESS1 FAULT app=files signal=11\n",
         "OKSESS1 ACTIVATE id=1\n",
         "OKSESS1 TERMINATE id=4294967295\n",
         "OKSESS1 CREATED id=7\n",
@@ -21,6 +22,8 @@ static void protocol(void)
         "OKSESS1 ERROR code=no-seat-client\n",
         "OKSESS1 STATE\n",
         "OKSESS1 USERS\n",
+        "OKSESS1 APPEARANCE id=4294967295 look=112\n",
+        "OKSESS1 APPEARANCE id=1 look=000\n",
         "OKSESS1 LOCK id=1\n",
         "OKSESS1 LOGOUT id=1\n",
         "OKSESS1 SHUTDOWN\n",
@@ -33,7 +36,20 @@ static void protocol(void)
         "OKSESS1 CREATE tty=../x\n",
         "OKSESS1 CREATE tty=0123456789abcdef\n",
         "OKSESS1 LIST \n",
+        "OKSESS1 FAULT app=/bin/wledit signal=11\n",
+        "OKSESS1 FAULT app=editor private signal=11\n",
+        "OKSESS1 FAULT app=editor signal=11 title=private\n",
+        "OKSESS1 FAULT app=editor signal=012\n",
         "OKSESS1 LISTX\n",
+        "OKSESS1 APPEARANCE id=0 look=111\n",
+        "OKSESS1 APPEARANCE id=1\n",
+        "OKSESS1 APPEARANCE id=1 look=211\n",
+        "OKSESS1 APPEARANCE id=1 look=121\n",
+        "OKSESS1 APPEARANCE id=1 look=113\n",
+        "OKSESS1 APPEARANCE id=1 look=11\n",
+        "OKSESS1 APPEARANCE id=1 look=1111\n",
+        "OKSESS1 APPEARANCE id=1 look=111 look=000\n",
+        "OKSESS1 LOCK id=1 look=111\n",
         "OKSESS1 ACTIVATE id=0\n",
         "OKSESS1 ACTIVATE id=01\n",
         "OKSESS1 ACTIVATE id=4294967296\n",
@@ -193,7 +209,10 @@ static void graphical(void)
     assert(!ss_create_graphical(&t, ss_reserve(&t), 1001, 1001, 60, "bob") && errno == EBUSY);
     assert(!ss_create_graphical(&t, 1, 1001, 1001, 60, "bob") && errno == EINVAL);
     assert(!ss_create(&t, 1000, 1000, 50, 50, "pts0") && errno == EEXIST);
+    strcpy(g->look, "111");
     assert(ss_remove(&t, g) == 1 && !ss_find_graphical(&t));
+    g = ss_create_graphical(&t, 8, 1001, 1001, 60, "bob");
+    assert(g && !g->look[0]);
     assert(!ss_create_graphical(&t, 9, 1001, 1001, 60, "Bob") && errno == EINVAL);
 }
 
@@ -209,15 +228,18 @@ static void table(void)
     struct ss_session* b = ss_create(&t, 1000, 1000, 60, 60, "pts1");
     struct ss_session* c = ss_create(&t, 0, 0, 70, 70, "console");
     assert(b && c && ss_count(&t) == 3 && ss_find_sid(&t, 60) == b && ss_find(&t, c->id) == c);
+    assert(!ss_create(&t, 1000, 1000, 61, 61, "pts2") && errno == EBUSY);
     /* The uid's runtime directory goes only with its last session. */
     assert(ss_remove(&t, b) == 0 && !ss_find(&t, 2));
     assert(ss_remove(&t, a) == 1);
     assert(ss_create(&t, 5, 5, 80, 80, "x") && ss_create(&t, 6, 6, 81, 81, "y") && ss_create(&t, 7, 7, 82, 82, "z"));
-    for (int32_t sid = 90; ss_count(&t) < SS_SESSIONS; ++sid)
+    for (int32_t sid = 90; ss_count(&t) < SS_SESSIONS - 1; ++sid)
     {
-        assert(ss_create(&t, 9, 9, sid, sid, "f"));
+        assert(ss_create(&t, sid, sid, sid, sid, "f"));
     }
     assert(!ss_create(&t, 8, 8, 83, 83, "w") && errno == EBUSY);
+    assert(ss_create_graphical(&t, ss_reserve(&t), 1000, 1000, 120, "ada"));
+    assert(ss_count(&t) == SS_SESSIONS);
     assert(ss_find(&t, 0) == 0 && ss_find_sid(&t, 0) == 0);
 }
 

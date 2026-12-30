@@ -46,6 +46,17 @@
 #define OK_THEME_MOUNTAIN_NEAR 0x222a3cu
 #define OK_THEME_WATERMARK 0x2e374cu /* wallpaper seal watermark */
 
+/* Syntax on paper. */
+#define OK_THEME_CODE_KEYWORD 0x833820u
+#define OK_THEME_CODE_STRING 0x366448u
+#define OK_THEME_CODE_NUMBER 0x67447fu
+#define OK_THEME_CODE_PROPERTY 0x265477u
+
+#define OK_THEME_ANSI_NORMAL                                                                                           \
+    OK_THEME_INK, OK_THEME_CINNABAR, 0x6f9a5bu, OK_THEME_GAMBOGE, 0x5b7fb0u, 0x9d6b9eu, 0x5f9ea0u, OK_THEME_NOTE_TEXT
+#define OK_THEME_ANSI_BRIGHT                                                                                           \
+    OK_THEME_SMOKE, 0xe0614au, 0x8fbf77u, 0xf2c46au, 0x7fa2d4u, 0xbf8fbfu, 0x84c2c4u, OK_THEME_PAPER_HI
+
 /* ---- metrics ------------------------------------------------------------- */
 
 #define OK_THEME_UNIT 4 /* spacing grid; usually 8, 16 or 24 */

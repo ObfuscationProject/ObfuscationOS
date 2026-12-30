@@ -1,0 +1,23 @@
+{
+  "name": "git",
+  "version": "2.50.1",
+  "archive": "git-2.50.1.tar.xz",
+  "url": "https://www.kernel.org/pub/software/scm/git/git-2.50.1.tar.xz",
+  "sha256": "7e3e6c36decbd8f1eedd14d42db6674be03671c2204864befa2a41756c5c8fc4",
+  "license": "GPL-2.0-only",
+  "depends": [
+    "musl",
+    "curl",
+    "zlib"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py",
+    "skip_symlinks": [
+      "git-2.50.1/RelNotes"
+    ]
+  },
+  "notes": "Git and its HTTP transport with static libcurl. No Perl, Python or Tcl/Tk. Pin from ports4 SHA256SUMS. Verify against upstream before qualification."
+}

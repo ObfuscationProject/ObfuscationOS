@@ -3,10 +3,10 @@
 `feat/compositor` and `feat/compositor-2`: a Wayland compositor process on
 seat0, built from pinned libwayland, pixman, libxkbcommon and FreeType, with two test
 clients and a guest gate that checks presented frames, input round trips,
-growing wl_shm pools and the window-system features below. It is the
-distribution's display server: PID1 starts it in the graphical session
-(docs/plans/DESKTOP_SESSION.md), and no distribution image has the former
-prelinked desktop (docs/GUI.md). Results: docs/qualification/COMPOSITOR.md.
+growing wl_shm pools and the window-system features below. PID 1 starts this display server
+when the image selects `--desktop_backend=wayland`. The default image uses
+[the native window compositor](WINDOW_COMPOSITOR.md). See the
+[Wayland results](qualification/COMPOSITOR.md).
 
 Increments:
 
@@ -175,7 +175,8 @@ must also wait for its focus. Options:
 (seconds, 60) and `--trace`. Input, frame and content tracing requires
 both this option and the [root-owned report marker](DESKTOP_APPS.md#markers-and-the-reference-renderer).
 Without the marker the compositor hides client titles and application IDs.
-It never traces keys typed into the greeter.
+It hides key codes, symbols and modifiers for the greeter, Settings and
+Terminal, including releases after focus moves.
 
 - `session.c`: a session is one socket and everything its clients own:
   windows, layers, the focus, the task list, the clipboard. The peer's
@@ -416,13 +417,13 @@ growth), AF_UNIX `bind`/`connect` with the address length excluding the NUL,
 that are created without sealing, resized and mapped unsealed, and
 `faccessat2` with `AT_EACCESS` (libxkbcommon's include check). Clients add
 `timerfd` (key repeat), `poll`, and `MAP_PRIVATE` mappings of the keymap
-memfd (a snapshot in the kernel). These are kernel `feat/linux-desktop-abi`
-and `feat/linux-desktop-abi-2` (module ABI 90, UAPI 0.17.0; validated at
-88 before the restack); against a kernel without them the compositor stops at
-`OK_COMPOSITOR fail=acquire` (no seat0 for the Linux personality). No
-fallback is kept: the OS branches merge with the kernel branches.
+memfd (a snapshot in the kernel). The original gate used the kernel
+`feat/linux-desktop-abi` and `feat/linux-desktop-abi-2` work (module ABI 90,
+UAPI 0.17.0, validated at 88 before the restack). Without seat0 for the
+Linux personality the compositor stopped at `OK_COMPOSITOR fail=acquire`.
+For current builds use the [matching SDK](ARCHITECTURE.md#how-the-two-userlands-and-the-boot-image-are-built).
 
-Kernel limits the stack lives with (`desktop-abi.md`, "Not implemented"):
+Kernel limits recorded for that gate (`desktop-abi.md`, "Not implemented"):
 Linux `stat`/`fstat` of boot-archive nodes is `EOPNOTSUPP` (hence the
 libxkbcommon patch and configuration), signalfd readiness is re-checked
 every 10 ms, a memfd shrink that would drop a mapped page is refused, and
@@ -483,7 +484,7 @@ python3 tools/build_compositor.py scanner --archives ARCHIVES --out SCANNER
 xmake compositor-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC --kernel-sdk=SDK \
     [--ppc-clang=/usr/lib/llvm-18/bin/clang] [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] \
     --scanner=SCANNER --archives=ARCHIVES --out=BUILD
-xmake f -c -y -m debug -a A --systoolchain_dir=STC --kernel_sdk=SDK \
+xmake f -c -y -m debug -a A --desktop_backend=wayland --systoolchain_dir=STC --kernel_sdk=SDK \
     --compositor_build=BUILD --compositor_manifest_sha256=$(sha256sum BUILD/manifest.json | cut -d' ' -f1)
 xmake -y -b compositor-fixture-image && xmake -y -b rootfs-simplefs
 python3 scripts/test_compositor.py --arch A --qemu QEMU \
@@ -511,14 +512,19 @@ xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
   `wl_keyboard.enter`, and when it changes. An offer dies when its source is
   replaced or gone, or its client loses the focus; receiving from a dead
   offer, or a type the source did not offer, gives end of file.
-- `receive` passes the client's descriptor to the source and closes the
-  compositor's copy. The compositor never reads or writes the data, so a
-  source that stalls or dies delays only the client waiting for it; clients
-  need their own deadline (okgui: 5 s without data).
+- While the owner lives, `receive` passes the client's descriptor to it.
+  The compositor also requests the first supported plain text or PNG type
+  on copy. It keeps up to 1 MiB for the session and offers that type again
+  when the owner exits. The compositor accepts EOF only while the owner's
+  Wayland connection is open, so a disconnect during copying discards the
+  partial item. Empty, timed-out and oversized copies also have no fallback.
+  Up to eight pastes share the saved bytes. Each has its own offset and
+  a further request at the limit receives EOF. The snapshot and each paste
+  use nonblocking pipes with independent five-second deadlines. Replacing
+  or clearing the selection ends all transfers and drops the old bytes.
 - `comp_selection_withhold()` hides it while the session is locked: existing
   offers die, none is made, and a client cannot set a new one.
 - `start_drag` cancels its source at once: an aborted drag for the client.
-- Not kept after its owner exits: there is no clipboard manager yet.
 
 An input region change updates focus under a stationary pointer. An
 ungrabbed press checks focus again. A transparent interior passes through
@@ -566,24 +572,19 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   previous picture. Only a fresh buffer can map the popup again.
 - Markers carry sizes and positions, never text.
 
-## Next increments
+## Scope of the Wayland measurements
 
-1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
-   pixman and libxkbcommon as shared objects.
-2. The measured session used an SDK with 64 descriptors per process and
-   64 process slots. Both limits depend on the SDK. The
-   compositor uses 22 itself on a machine with 6 input devices (one per
-   device), keeps eight free for what clients pass, and a client takes one
-   (`ports/wayland` patch 0002; upstream takes two), so 34 clients fit there;
-   one more is refused. With real programs the kernel's eight PTYs (one per
-   terminal), the process limit and the memory of the buffers bound it sooner:
-   thirty editors, file managers and terminals with 768 MiB gave 28 windows,
-   the last two terminals had no PTY. The kernel queues up to 16 connections,
-   and a client that connects meanwhile waits for its turn in `connect`, as on
-   Linux. The `closed` event is not used: there is one output and it does not
-   go away.
-3. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
-   displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
-   GPU path appears.
-4. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
-   for signalfd, and a memfd shrink while mapped (with a file-fault path).
+The Wayland desktop programs still link statically. The separate shared
+musl build does not turn their libraries into shared objects.
+
+The measured session used an SDK with 64 descriptors per process and
+64 process slots. The compositor used 22 descriptors on a machine with
+six input devices and kept eight free for passing descriptors. Each
+client took one (`ports/wayland` patch 0002), leaving room for 34 clients.
+The next connection was refused. In a mixed run with 768 MiB and thirty
+editors, file managers and terminals, 28 windows opened. The last two
+terminals could not get a PTY. These counts depend on the SDK and workload.
+
+The compositor exposes one `wl_output`. Selecting a different display
+mode does not add an output. See the [native compositor](WINDOW_COMPOSITOR.md)
+for mirroring.

@@ -6,13 +6,11 @@ extension that draws the greeter, dock and windows itself. Decision
 links, stages or starts it. It is kept as the subject of the renderer tests and
 screenshots below, in the image `system-gui-fixture-image`.
 
-The desktop that ships: [RUNNING_THE_DESKTOP](RUNNING_THE_DESKTOP.md) to start
-it, [DESKTOP_SESSION](plans/DESKTOP_SESSION.md) for its parts,
-[COMPOSITOR](COMPOSITOR.md), [DESKTOP_SHELL](DESKTOP_SHELL.md) and
-[DESKTOP_APPS](DESKTOP_APPS.md) for each of them. What every distribution image
-has beneath it is the kernel's text console on the display (what
-`modules/boot/distribution.cpp` writes there at boot, and the rescue console the
-seat falls back to) and a login on the serial console.
+For the shipping desktop, see [Running the desktop](RUNNING_THE_DESKTOP.md),
+[the system map](ARCHITECTURE.md), [the native compositor](WINDOW_COMPOSITOR.md),
+[the shell](DESKTOP_SHELL.md) and [the applications](DESKTOP_APPS.md).
+The desktop images also provide a serial login. Maintenance images can
+start a shell directly.
 
 The fixture uses the kernel's basic compositor, window services and platform
 presentation. OS builds consume
@@ -34,9 +32,9 @@ controls the standalone kernel diagnostic GUI, not this desktop.
 marker) and adds the desktop.
 
 The package `modules/system-gui/system-gui.okmod` configures it; no image stages
-it, and the runtime's built-in copy is the fallback. `OK_SYS_LOAD_MODULE` parses
-metadata and dispatches it to this extension; it does not relocate or execute
-newly compiled native code. The C++ extension interface requires the matching
+it, and the runtime's built-in copy is the fallback. This fixture's package is metadata
+for an already linked extension. [Native driver modules](DRIVER_MODULES.md)
+use a separate ELF loading path. The C++ extension interface requires the matching
 Kernel SDK, compiler version and ABI flags.
 
 The desktop provides root/user selection, Enter/Space or mouse login, a status
@@ -47,7 +45,8 @@ Terminal provides a small set of filesystem commands; Settings changes the
 application accent; Tasks reads live scheduler records; Files navigates directories
 and previews text; Notes supports editing and Ctrl+S.
 
-GUI notes are saved as `/tmp/notes-root.txt` or `/tmp/notes-user.txt` with mode 0600.
+New scratchpad saves use `/tmp/notes-root/note.txt` or
+`/tmp/notes-user/note.txt` with mode 0600. The old flat names are a read fallback.
 Reopening a window reloads its file, but `/tmp` does not persist across reboot.
 The native `notes` CLI has a separate default path, `/home/notes.txt`, and accepts
 an explicit path. It saves through an exclusive temporary file in the same
@@ -64,7 +63,8 @@ selected-user scheduler records while the prelinked OS extension renders and han
 the windows in kernel service context. This GUI path does not execute those ELF
 instructions in an isolated address space, and the Terminal window is not the native
 `oksh` process. Native console user execution through `/init` is a separate runtime
-path. A user GUI drawing ABI and loadable executable GUI extensions remain future work.
+path. The current desktop uses the [native window interface](WINDOW_COMPOSITOR.md)
+or [Wayland](COMPOSITOR.md). Neither backend uses these fixture launch records.
 
 ## Build
 

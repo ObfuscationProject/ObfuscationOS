@@ -2,6 +2,7 @@
 """Exercise ordered-data prepublication and actual Virtio error controls."""
 from __future__ import annotations
 
+from kernel_sdk import MODULE_ABI
 import argparse
 import json
 from pathlib import Path
@@ -43,8 +44,8 @@ def main() -> None:
     build, out = args.build.resolve(), args.output.resolve()
     require(sha(build / 'result.json') == args.build_result_sha256, 'exact SDK build receipt pin mismatch')
     built = json.loads((build / 'result.json').read_text())
-    require(built.get('status') == 'prepared-not-executed' and built.get('sdk_abi') == 38 and
-            built.get('kernel_source_compiled') is False, 'fault campaign requires SDK38 artifact consumer')
+    require(built.get('status') == 'prepared-not-executed' and built.get('sdk_abi') == MODULE_ABI and
+            built.get('kernel_source_compiled') is False, f'fault campaign requires SDK{MODULE_ABI} artifact consumer')
     require(sha(build / 'initial-guarded.img') == built['initial_disk_sha256'], 'initial disk changed')
     facts = json.loads((build / 'facts.json').read_text())
     initial = extract_volume((build / 'initial-guarded.img').read_bytes())

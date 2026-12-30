@@ -59,9 +59,14 @@ struct pr_launch
     uint32_t session; /* the session's id: a session's own, or the locked one */
     const char* mode; /* the greeter's: "login" or "lock"; 0 for a session */
     const char* user; /* the greeter's: whose session is locked, or 0 */
+    const char* look; /* the locked session's appearance, or 0 */
     /* Native windows: `display` is the number of a desktop. */
     char* const* arguments; /* 0: the program alone */
+    int audio_fd;           /* sealed login capability, never for a greeter */
+    int shot_fd;            /* private compositor grant, zero for other programs */
     const char* channel;    /* the variable that names the inherited channel; 0: it closes at exec */
+    const char* wayland;    /* optional socket name on a native desktop */
+    int listen_fd;          /* only the bridge inherits the listener */
 };
 
 /* Sessiond owns these independently of the program it starts in each. */

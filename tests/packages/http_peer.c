@@ -1,11 +1,22 @@
 /* A file per scripted HTTP response. No socket or external server. */
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static time_t elapsed;
+
+int __wrap_clock_gettime(clockid_t id, struct timespec* now)
+{
+    (void)id;
+    *now = (struct timespec){.tv_sec = elapsed};
+    return 0;
+}
 
 int __wrap_socket(int domain, int type, int protocol)
 {
@@ -56,5 +67,16 @@ ssize_t __wrap_send(int fd, const void* bytes, size_t size, int flags)
 ssize_t __wrap_recv(int fd, void* data, size_t size, int flags)
 {
     (void)flags;
-    return read(fd, data, size > 29 ? 29 : size);
+    const char* delay = getenv("HTTP_DELAY");
+    if (delay)
+    {
+        elapsed += atoi(delay);
+        if (elapsed >= 60 && getenv("HTTP_STALL"))
+        {
+            errno = EAGAIN;
+            return -1;
+        }
+    }
+    size_t chunk = getenv("HTTP_KIB") ? 1024 : 29;
+    return read(fd, data, size > chunk ? chunk : size);
 }

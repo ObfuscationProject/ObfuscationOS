@@ -22,12 +22,15 @@
  *                                  root and the first user (greeter); the language
  *                                  becomes the system's, unless it has one
  *   OKSESS1 ENROLL_LOGIN user=NAME secret=HEX [locale=en|zh]
- *                                  the same and the user's session (greeter)
+ *                                  also starts the user's session, or finishes
+ *                                  root-only setup with root's password
  *   OKSESS1 AUTHENTICATE user=NAME secret=HEX   start a graphical session (greeter)
+ *   OKSESS1 APPEARANCE id=N look=LSW   lock screen choices (graphical leader)
  *   OKSESS1 LOCK id=N              (the session's user, root)
  *   OKSESS1 UNLOCK id=N secret=HEX (greeter)
  *   OKSESS1 LOGOUT id=N            (the graphical leader, root)
  *   OKSESS1 SHUTDOWN | REBOOT      (root, login greeter, graphical leader)
+ *   OKSESS1 FAULT app=ID signal=N (Wayland graphical leader)
  *   OKSESS1 WATCH                  OK, then EVENT lines until either side closes
  * sessiond to client:
  *   OKSESS1 CREATED id=N
@@ -38,8 +41,11 @@
  *   OKSESS1 STATE accounts=unconfigured|ready greeter=0|1 active=N
  *   USER uid=U name=NAME
  *   OKSESS1 EVENT created|locked|unlocked|ended id=N | shutdown
+ *     locked may include look=LSW for the greeter only
  *   END
  */
+
+#include "appearance.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -54,6 +60,7 @@ enum
 {
     SS_QUERY_MS = 5000,
     SS_SESSIONS = 8,
+    SS_CONSOLES_PER_USER = 2,
     SS_TTY = 16,
     SS_NAME = 32,
     SS_SECRET = 128
@@ -71,12 +78,14 @@ enum ss_kind
     SS_ENROLL,
     SS_ENROLL_LOGIN,
     SS_AUTHENTICATE,
+    SS_APPEARANCE,
     SS_LOCK,
     SS_UNLOCK,
     SS_LOGOUT,
     SS_SHUTDOWN,
     SS_REBOOT,
     SS_WATCH,
+    SS_FAULT,
     SS_CREATED,
     SS_OK,
     SS_ERROR
@@ -86,7 +95,8 @@ struct ss_message
 {
     enum ss_kind kind;
     uint64_t id;
-    char text[SS_NAME]; /* tty name, account name, or the error code */
+    unsigned signal;
+    char text[SS_NAME]; /* tty, account, launcher ID, appearance or error code */
     /* Raw bytes decoded from the line's hex. Whoever parsed the message clears
      * it (and the line) after use. */
     size_t secret_size;
@@ -111,7 +121,8 @@ struct ss_session
     int32_t leader, sid;
     enum ss_phase phase;
     char tty[SS_TTY];
-    char name[SS_NAME]; /* a graphical session's account */
+    char name[SS_NAME];      /* a graphical session's account */
+    char look[SS_LOOK_SIZE]; /* empty until the leader reports */
 };
 
 static inline int ss_can_end(const struct ss_session* graphical, uint32_t uid, int32_t pid, int login)
@@ -146,7 +157,7 @@ void ss_init(struct ss_table* table);
 /* Reserve the next session number: a graphical session's socket is named by
  * it before its leader exists. */
 uint32_t ss_reserve(struct ss_table* table);
-/* Returns the new session or 0 (EBUSY full, EEXIST the kernel session is already registered). */
+/* Returns the new session or 0 (EBUSY at a console limit, EEXIST for a registered sid). */
 struct ss_session* ss_create(
     struct ss_table* table,
     uint32_t uid,

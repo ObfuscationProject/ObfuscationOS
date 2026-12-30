@@ -418,7 +418,13 @@ def validate_cases(raw,arch,linux=False):
  require([key(r) for r in begins]==expected==[key(r) for r in parents],'exact case matrix');require([key(r) for r in skips]==[k for k in matrix if k not in expected],'explicit reference exclusions')
  require((end['cases'],end['excluded'],end['semantic_cases'])==(len(expected),len(skips),49),'command completion counts')
  result=[];previous=start['position'];assigned={start['position'],end['position'],*(r['position'] for r in skips)}
+ # Physical positions include interleaved diagnostics omitted by parse().
+ offsets={row['position']:i for i,row in enumerate(rows)}
  for begin,parent in zip(begins,parents):
-  require(previous<begin['position']<parent['position']<end['position'] and begin['parent']==start['pid'],'serial parent/child boundary');previous=parent['position'];result.append(_case(rows,begin,parent,arch,linux));assigned.update(r['position'] for r in rows if begin['position']<=r['position']<=parent['position'])
+  require(previous<begin['position']<parent['position']<end['position'] and begin['parent']==start['pid'],'serial parent/child boundary')
+  previous=parent['position']
+  part=rows[offsets[begin['position']]:offsets[parent['position']]+1]
+  result.append(_case(part,begin,parent,arch,linux))
+  assigned.update(r['position'] for r in part)
  require(assigned=={r['position'] for r in rows},'record outside owned case')
  return {'cases':len(result),'excluded':len(skips),'semantic_cases':49,'invocations':sum(r['invocations'] for r in result),'handlers':sum(r['handlers'] for r in result),'sends':sum(r['sends'] for r in result),'exec_images':sum(r['exec'] for r in result),'results':result}

@@ -159,6 +159,13 @@ enum
 #define NP_DHCP_LIST_MAX 4u
 #define NP_DHCP_DOMAIN_MAX 64u
 
+#define NP_DHCP_ROUTES_MAX 15u
+
+struct np_dhcp_route
+{
+    uint8_t prefix, destination[4], gateway[4];
+};
+
 struct np_dhcp_message
 {
     uint8_t op, type;
@@ -172,6 +179,8 @@ struct np_dhcp_message
     uint32_t lease_s, t1_s, t2_s;
     uint8_t routers[NP_DHCP_LIST_MAX][4], dns[NP_DHCP_LIST_MAX][4], ntp[NP_DHCP_LIST_MAX][4];
     size_t router_count, dns_count, ntp_count;
+    struct np_dhcp_route routes[NP_DHCP_ROUTES_MAX];
+    size_t route_count;
     char domain[NP_DHCP_DOMAIN_MAX + 1];
     uint8_t parameters[32];
     size_t parameter_count;
@@ -195,6 +204,7 @@ enum np_dhcp_state
     NP_DHCP_BOUND,
     NP_DHCP_RENEWING,
     NP_DHCP_REBINDING,
+    NP_DHCP_REBOOTING, /* confirming a held lease (RFC 2131 section 3.2) */
     NP_DHCP_FAILED,
 };
 
@@ -204,6 +214,8 @@ struct np_dhcp_lease
     unsigned prefix;
     uint8_t routers[NP_DHCP_LIST_MAX][4], dns[NP_DHCP_LIST_MAX][4], ntp[NP_DHCP_LIST_MAX][4];
     size_t router_count, dns_count, ntp_count;
+    struct np_dhcp_route routes[NP_DHCP_ROUTES_MAX];
+    size_t route_count;
     char domain[NP_DHCP_DOMAIN_MAX + 1];
     uint32_t lease_s, t1_s, t2_s;
     uint64_t acquired_ms; /* monotonic time of the ACK's request */
@@ -218,9 +230,10 @@ struct np_dhcp_client
     unsigned attempt;
     /* Retransmission: base doubling up to 64 s with +-1 s jitter (RFC 2131
      * section 4.1); `base_ms` 4000 by default. SELECTING and REQUESTING
-     * give up after `max_attempts` transmissions (0: never). */
+     * give up after `max_attempts` transmissions (0: never), and so does an
+     * acquisition whose REQUEST was refused or ignored that many times. */
     uint64_t base_ms;
-    unsigned max_attempts;
+    unsigned max_attempts, refused;
     struct np_dhcp_lease offer, lease;
 };
 
@@ -245,8 +258,12 @@ void np_dhcp_client_init(struct np_dhcp_client* client, const uint8_t mac[6], ui
 /* Advance timers. Returns SEND with `out` filled when a message is due,
  * EXPIRED at the end of a lease, FAILED when the attempts are exhausted. */
 enum np_dhcp_event np_dhcp_client_poll(struct np_dhcp_client* client, uint64_t now_ms, struct np_dhcp_output* out);
+/* Asks whether the held lease still holds, after the link was away: BOUND,
+ * NAK or FAILED follows. Returns -1 without a lease. */
+int np_dhcp_client_confirm(struct np_dhcp_client* client, uint64_t now_ms);
 /* Feed one received datagram. May return SEND (REQUEST after an OFFER),
- * BOUND or NAK; foreign or malformed datagrams return NONE. */
+ * BOUND, NAK or FAILED (refused too often); foreign or malformed datagrams
+ * return NONE. */
 enum np_dhcp_event np_dhcp_client_receive(
     struct np_dhcp_client* client,
     uint64_t now_ms,
@@ -255,6 +272,8 @@ enum np_dhcp_event np_dhcp_client_receive(
     struct np_dhcp_output* out
 );
 /* Milliseconds until the next poll is useful. */
+/* A conflict after ACK restarts discovery no earlier than ten seconds later. */
+int np_dhcp_decline(struct np_dhcp_client* client, uint64_t now, struct np_dhcp_output* out);
 uint64_t np_dhcp_client_wait_ms(const struct np_dhcp_client* client, uint64_t now_ms);
 const char* np_dhcp_state_name(enum np_dhcp_state state);
 

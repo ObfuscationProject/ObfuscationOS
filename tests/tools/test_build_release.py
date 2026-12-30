@@ -16,7 +16,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
-from test_package_seed import product_input  # noqa: E402
+from test_package_seed import BUILD_ROOT, approved_keys, producer, product_input  # noqa: E402
 import stage_rootfs  # noqa: E402
 import build_release as release  # noqa: E402
 import release_records as records  # noqa: E402
@@ -25,6 +25,28 @@ KERNEL, SYSTEM = "a" * 40, "b" * 40
 
 
 class SourceTests(unittest.TestCase):
+    def test_neovim_vendored_notices(self):
+        from build_neovim import NOTICES
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "neovim.tar.gz"
+            expected = {}
+            with tarfile.open(path, "w:gz") as archive:
+                for key, source in NOTICES.items():
+                    if not key.startswith("neovim/"):
+                        continue
+                    data = expected[key] = f"notice {key}".encode()
+                    if source.endswith(".c"):
+                        expected[key] = b"/* Permission is hereby granted " + data + b" */\n"
+                        data = expected[key] + b"int omitted;\n"
+                    entry = tarfile.TarInfo("neovim-1/" + source)
+                    entry.size = len(data)
+                    archive.addfile(entry, io.BytesIO(data))
+            pin = {"archive": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            notices = release.licences(path.parent, {"neovim": pin})
+            for key, data in expected.items():
+                self.assertEqual(notices[key], data)
+
     @unittest.skipUnless(shutil.which("git") and (ROOT / ".git").exists(), "needs a Git checkout")
     def test_snapshot_exports_head_without_local_edits(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -71,6 +93,7 @@ class ReleaseTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name)
+        approved_keys(self, self.base)
         self.mapped = f"/builder/{self.base.name}"
         self.archives = self.base / "archives"
         self.archives.mkdir()
@@ -79,6 +102,8 @@ class ReleaseTests(unittest.TestCase):
             data = io.BytesIO()
             with tarfile.open(fileobj=data, mode="w") as archive:
                 files = {"COPYING": f"licence of {name}".encode()}
+                if name == "vim":
+                    files = {"LICENSE": b"VIM LICENSE"}
                 if name == "freetype":
                     files["docs/FTL.TXT"] = b"FTL"
                 if name == release.SOFTFP:
@@ -129,7 +154,7 @@ class ReleaseTests(unittest.TestCase):
     def build_record(self, arch="x86_64", *, packages=True, changed=False, versions=None, compositor="compositor",
                      desktop="wayland", services=None):
         inputs = []
-        programs = ["busybox", "desktop-apps", compositor, "net-services"]
+        programs = ["busybox", "vim", "desktop-apps", compositor, "net-services"]
         (self.base / "rootfs-product/etc/services.conf").write_bytes(stage_rootfs.desktop_service_config(
             (ROOT / "config/services-desktop.conf").read_bytes(), True, services or desktop))
         if packages:
@@ -197,8 +222,14 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({name for name, mode in modes.items() if mode != 0o644}, {"start.sh"})
         self.assertEqual({name.split("/")[1] for name in files if "/" in name},
                          {"ObfuscationOS", "wlroots", "packages", *self.records})
-        self.assertIn(b"greet-2.0.okpkg", files["SOURCES.txt"])
-        self.assertEqual(files["LICENSES/packages/greet-1.0.okpkg.txt"], (ROOT / "LICENSE").read_bytes())
+        self.assertIn(b"greet-2.0.oap", files["SOURCES.txt"])
+        self.assertIn((ROOT / "LICENSE").read_bytes(), files["LICENSES/packages/greet-1.0.oap.txt"])
+        self.assertIn(BUILD_ROOT, json.loads(self.record.read_bytes())["local"]["paths"])
+        self.assertNotIn(b"build_roots", files["BUILD.json"])
+        self.assertNotIn(BUILD_ROOT.encode(), files["BUILD.json"])
+        self.assertIn("vim", json.loads(files["BUILD.json"])["inputs"])
+        self.assertEqual(files["LICENSES/vim/LICENSE"], b"VIM LICENSE")
+        self.assertEqual(files["LICENSES/ncurses/COPYING"], b"licence of ncurses")
         self.assertEqual(files["LICENSES/musl/COPYING"], b"licence of musl")
         self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.RUNTIME"], b"exception")
         self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.LIB"], b"LGPL2.1")
@@ -253,6 +284,7 @@ class ReleaseTests(unittest.TestCase):
         with tarfile.open(self.base / f"out/{release.PREFIX}-sources.tar") as archive:
             members = {name.split("/")[-1] for name in archive.getnames()}
         self.assertFalse({self.records[name]["archive"] for name in unused} & members)
+        self.assertTrue({"vim-9.2.1617.tar.gz", "ncurses-6.5.tar.gz"} <= members)
 
     def test_one_backend_in_an_image(self):
         for change, message in (
@@ -309,6 +341,15 @@ class ReleaseTests(unittest.TestCase):
             path.write_bytes(original)
             self.build_record()
 
+    def test_vim_examples_only_in_the_disk(self):
+        for literal in (b"/home/wiki/Configuration#%E5%8C%85%E5%90%AB\n", b"C:/bar directory,", br"g:\)\=\h\w*"):
+            release.check_paths("disk.img", b" " + literal)
+            with self.assertRaisesRegex(SystemExit, "kernel.bin"):
+                release.check_paths("kernel.bin", b" " + literal)
+        for path in (b"/home/wiki/build", b"C:/bar/build", br"g:\build"):
+            with self.assertRaisesRegex(SystemExit, "disk.img"):
+                release.check_paths("disk.img", path)
+
     def test_guest_literals_do_not_admit_host_paths(self):
         release.check_paths("kernel.bin", b"/home/user\0")
         release.check_paths("disk.img", b"/home/\0" b"/home/notes.txt\0")
@@ -324,12 +365,13 @@ class ReleaseTests(unittest.TestCase):
             release.check_paths("README", os.fsencode(ROOT))
 
     def test_package_checks_generated_files_and_archive_bytes(self):
-        with self.assertRaisesRegex(SystemExit, "BUILD.json"):
+        with self.assertRaisesRegex(SystemExit, "QEMU version"):
             self.package("x86_64", "out", "--qemu-version", f"10.2 at {self.mapped}/qemu")
         with patch.object(release, "start_sh", return_value="/Users/" + "builder/src"), \
                 self.assertRaisesRegex(SystemExit, "start.sh"):
             self.package()
-        with patch.object(release, "licences", return_value={"upstream": b"/media/" + b"worker/file"}), \
+        notices = release.licences(self.archives, self.records)
+        with patch.object(release, "licences", return_value={**notices, "upstream": b"/media/" + b"worker/file"}), \
                 self.assertRaisesRegex(SystemExit, "LICENSES/upstream"):
             self.package()
         self.assertEqual(list((self.base / "out").iterdir()), [])
@@ -385,6 +427,72 @@ class ReleaseTests(unittest.TestCase):
             release.sums(made.parent, ROOT, self.archives, ["x86_64"])
         self.assertFalse((made.parent / "SHA256SUMS").exists())
 
+    @unittest.skipUnless(os.environ.get("RELEASE_ARCHIVES"), "needs pinned Python and zlib archives")
+    def test_python_sources_and_notices(self):
+        from test_package_manager import build_repo
+        import package_seed
+        import ports
+        descriptors = ports.load()
+        for name in ("python", "zlib"):
+            self.records[name] = descriptors[name]
+            archive = self.records[name]["archive"]
+            (self.archives / archive).symlink_to(Path(os.environ["RELEASE_ARCHIVES"]).resolve() / archive)
+        notices = release.licences(self.archives, {name: self.records[name] for name in ("python", "zlib")})
+        files = {"share/licenses/python/" + leaf: notices[name] for name, leaf in package_seed.PYTHON_NOTICES.items()}
+        version = descriptors["python"]["version"]
+        repo = build_repo(self.base / "python", bytes(range(32)), 1, {version: {"files": files}}, "python")
+        package = repo / f"python-{version}.oap"
+        item = producer(package, "python", "zlib")
+        record = json.loads(self.record.read_bytes())
+        seed = record["seed"]
+        catalogue = seed["sources"]["catalogue"]
+        catalogue["packages"] = {package.name: item}
+        seed.update(package_seed.inspect(repo, [package_seed.oap.public_key(bytes(range(32))).hex()],
+                                         "x86_64", catalogue))
+        seed.pop("build_roots")
+        seed["catalogue_sha256"] = release.sha(release.encoded(seed["sources"]["catalogue"]))
+        record["pins"] = release.pins(seed["sources"]["ports"])
+        self.record.write_text(json.dumps(record))
+        made = self.package()
+        with zipfile.ZipFile(made) as archive:
+            combined = archive.read(f"{made.stem}/LICENSES/packages/{package.name}.txt")
+            for name in package_seed.PYTHON_NOTICES:
+                self.assertIn(notices[name], combined)
+        with patch.object(release, "git_archive", return_value=b"export"):
+            self.sources()
+        source = made.parent / f"{release.PREFIX}-sources.tar"
+        with tarfile.open(source) as archive:
+            for name in ("python", "zlib"):
+                pin = descriptors[name]
+                data = archive.extractfile(f"{source.stem}/ports/{pin['archive']}").read()
+                self.assertEqual(release.sha(data), pin["sha256"])
+        notices = release.licences(self.archives, record["pins"])
+        notices["zlib/LICENSE"] = b"unrelated"
+        with self.assertRaisesRegex(SystemExit, "package notice"):
+            release.package_notices(seed["sources"]["catalogue"], notices)
+
+    def test_pace_release_needs_vendored_notices_and_root_policy(self):
+        import package_seed
+        import ports
+        records = {name: ports.load()[name] for name in ("pace", "cacert")}
+        for name, pin in records.items():
+            path = self.archives / pin["archive"]
+            if name == "cacert":
+                path.write_bytes(b"root bundle")
+            else:
+                with tarfile.open(path, "w:gz") as tar:
+                    for leaf in ("LICENSE", "src/crypto/vendor/bearssl/LICENSE.txt",
+                                 "src/crypto/vendor/blake3/LICENSE-CC0", "src/gateway/content_hash.hpp"):
+                        info = tarfile.TarInfo("PACE-1.3.11/" + leaf)
+                        info.size = len(leaf)
+                        tar.addfile(info, io.BytesIO(leaf.encode()))
+            pin["sha256"] = release.digest(path)
+        notices = release.licences(self.archives, records)
+        self.assertEqual(notices["cacert/NOTICE"], (ROOT / "ports/cacert/NOTICE").read_bytes())
+        for name in package_seed.PACE_NOTICES:
+            if name.startswith("pace/"):
+                self.assertTrue(notices[name].endswith(Path(name).name.encode()))
+
     def test_package_source_closure_and_record_mismatch(self):
         record = json.loads(self.record.read_bytes())
         extra = {"name": "library", "archive": "library.tar", "sha256": hashlib.sha256(b"lib").hexdigest()}
@@ -403,7 +511,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_catalogue_cannot_drop_a_package_with_shared_sources(self):
         record = json.loads(self.record.read_bytes())
-        del record["seed"]["sources"]["catalogue"]["packages"]["greet-1.0.okpkg"]
+        del record["seed"]["sources"]["catalogue"]["packages"]["greet-1.0.oap"]
         self.record.write_text(json.dumps(record))
         with self.assertRaisesRegex(SystemExit, "source inventory"):
             self.package()
@@ -456,6 +564,48 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "export"):
             self.package()
 
+    def test_protocol_references_require_their_own_port_and_notice(self):
+        record = json.loads(self.record.read_bytes())
+        record["qemu_version"] = "10.2.0"
+        for name in release.PROTOCOLS:
+            record["pins"] = release.pins([name], backend="native")
+            notices = release.licences(self.archives, record["pins"])
+            files = release.package_files(record, notices)
+            for port, paths in release.PROTOCOLS.items():
+                for path in paths:
+                    reference = f"LICENSES/{port}/{Path(path).name}.txt"
+                    self.assertEqual(reference.encode() in files["SOURCES.txt"], port == name)
+                    self.assertEqual(reference in files, port == name)
+            del notices[f"{name}/{Path(release.PROTOCOLS[name][0]).name}.txt"]
+            with self.assertRaisesRegex(SystemExit, "missing licence reference"):
+                release.package_files(record, notices)
+
+    def test_minimum_qemu_at_package_and_sums(self):
+        for arch in release.ARCHES:
+            major, minor = {"ppc": (10, 2), "loongarch64": (9, 1)}.get(arch, (8, 2))
+            with self.subTest(arch=arch):
+                release.check_qemu_version(arch, f"{major}.{minor}")
+                release.check_qemu_version(arch, f"{major + 1}.0.0")
+                with self.assertRaisesRegex(SystemExit, "QEMU version"):
+                    release.check_qemu_version(arch, f"{major}.{minor - 1}.99")
+        self.build_record("ppc")
+        for version in ("8.2.2", "10.1.99", "10", "10.2.0rc1", "unknown"):
+            with self.subTest(version=version), self.assertRaisesRegex(SystemExit, "QEMU version"):
+                self.package("ppc", "out", "--qemu-version", version)
+        made = self.package("ppc")
+        (made.parent / f"{release.PREFIX}-sources.tar").touch()
+        with zipfile.ZipFile(made) as archive:
+            members = {entry: archive.read(entry) for entry in archive.infolist()}
+        with zipfile.ZipFile(made, "w") as archive:
+            for entry, data in members.items():
+                if entry.filename.endswith(("/BUILD.json", "/README.txt")):
+                    data = data.replace(b"10.2.0", b"8.2.2")
+                archive.writestr(entry, data)
+        with patch.object(release, "source_files"), patch.object(release, "verify_sources"), \
+                self.assertRaisesRegex(SystemExit, "QEMU version"):
+            release.sums(made.parent, ROOT, self.archives, ["ppc"])
+        self.assertFalse((made.parent / "SHA256SUMS").exists())
+
     def test_package_requires_a_qualified_version(self):
         with self.assertRaisesRegex(SystemExit, "QEMU version"):
             self.package("x86_64", "out", "--qemu-version", " ")
@@ -490,7 +640,13 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(f"requires QEMU {minimum} or newer", text)
                 self.assertIn("Windows PowerShell   .\\start.cmd", text)
                 self.assertIn("Command Prompt       start.cmd", text)
-                self.assertIn("root, display and greeter are reserved", text)
+                reserved = re.findall(r'OK_FIXED_USER\(\w+, "(\w+)"', (ROOT / "apps/login/system_users.def").read_text())
+                self.assertIn(f"{', '.join(reserved[:-1])} and {reserved[-1]} are reserved", text)
+                names = {row.split("\t")[0]: row.split("\t")[-1]
+                         for row in (ROOT / "apps/gui/names/names.tsv").read_text().splitlines() if "\t" in row}
+                for entry in (ROOT / "apps/gui/entries").glob("*.desktop"):
+                    key = re.search(r"^NAME_KEY=(\w+)$", entry.read_text(), re.M)[1]
+                    self.assertIn(names[key], " ".join(text.split()))
                 ram = "2 GiB" if arch == "loongarch64" else "256 MiB" if arch in ("mips", "mips64", "ppc") else "512 MiB"
                 for word in (ram, "sh ./start.sh", ".\\start.cmd", "sntp SERVER", "redacted", "several minutes"):
                     self.assertIn(word, text)
@@ -641,6 +797,7 @@ exit 37
             names = {Path(name).name for name in archive.getnames()}
         self.assertEqual(names, {f"ObfuscationKernel-{head[:12]}.tar", f"ObfuscationOS-{head[:12]}.tar",
                                  *(record["archive"] for record in self.records.values())})
+        self.assertTrue({"vim-9.2.1617.tar.gz", "ncurses-6.5.tar.gz"} <= names)
         self.assertEqual(len((out / "SHA256SUMS").read_text().splitlines()), 2)
         subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=out, check=True)
         for arch in release.ARCHES:

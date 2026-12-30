@@ -10,6 +10,13 @@ corresponding BusyBox source.
 | `ObfuscationOS-VERSION-sources.tar` | Git archives of both recorded commits and the pinned upstream archives under `ports/` |
 | `SHA256SUMS` | SHA-256 of the source tar and each selected ZIP |
 
+Each ZIP starts the desktop directly in QEMU. The 256 MiB `disk.img`
+is a writable journalled ext4 system disk. The kernel is separate.
+Keep the pair together. The launchers require graphical QEMU 8.2 or
+later, 9.1 or later on loongarch64 and 10.2 or later on ppc. See the
+[first start guide](USER_GUIDE.md#start-the-release). The
+[live installer](INSTALLING.md) is a separate build.
+
 ## Make the images
 
 Use clean committed trees. Export a release Kernel SDK in the kernel project
@@ -42,7 +49,7 @@ clean and source directories must also be free of untracked inputs,
 including ignored headers. Keep build products outside those directories.
 
 Follow [Running the desktop](RUNNING_THE_DESKTOP.md) with release mode
-throughout. Rebuild musl, the MIPS64 supplement on mips64, BusyBox, font subsets, window compositor,
+throughout. Rebuild musl, the MIPS64 supplement on mips64, BusyBox, Vim with ncurses, font subsets, window compositor,
 desktop, network programs, pkg and the offline seed using the matching SDK,
 compiler ABI and pins. Each builder records its current inputs. Admission
 recomputes the complete inventory, including recipes, linker script, driver,
@@ -61,12 +68,35 @@ requires an executable pkg, signed store seed, matching serial and the
 admitted public keys. Image admission re-inspects the pkg ELF for the
 requested architecture, static layout and Linux personality, and checks
 its recorded ELF description. The release record rechecks their staged hashes.
+Before a product build, add the reviewed SHA-256 fingerprints of the raw
+public keys to [config/package-keys.json](../config/package-keys.json),
+under `primary` and, if used, `rotation`. Both lists start empty. Use the
+tagged host files from `oap.py keygen`. Keep the secret on the signing host.
 Disposable fixture builds cannot supply product trust. All profiles in one
 release set use the same source closure and track. Include the archives for
-all package ports and their dependencies in `$A`. BUILD.json records the
+all package ports and their dependencies in `$A`. Include the pinned Vim and
+ncurses archives even when the seed has no editors. Both enter the source tar
+and both licences enter the ZIP. The disk also carries the Vim patch. BUILD.json records the
 per-package inventory, source pins, recipes, notices and minimum ABI.
-The product record pins the complete catalogue by SHA-256. Repackaging
+Build the private catalogue from each package builder's producer record.
+Pass the same catalogue to `oap.py sign` and `xmake packages-build`.
+Both check the package bytes against the producer's build roots. The roots
+remain in local build records and join the final image path checks.
+The product record pins the public catalogue by SHA-256. Repackaging
 checks this digest even when several versions share all source inputs.
+The source tar includes the pinned archives with their notices and the OS
+export with its reviewed notices. Python's licence, third-party notices and
+zlib licence must match the package copies.
+For the [optional store](STORE.md), keep every input listed by
+`tools/ports.py order NAME...` for the selected recipes in `$A`. The seed
+determines which enter the common source tar. Release packaging checks
+embedded notices against the pinned archives and local recipe inputs,
+including static dependencies. The CA bundle is a PEM file with a
+separate notice in `ports/cacert/NOTICE`. Keep the TLS licence selection
+with each consumer, including the GPL-2.0 option used for Git.
+The arm32 TinyCC package redistributes the compiler's soft-float runtime.
+Retain the corresponding GCC source for the exact toolchain version,
+GPLv3 and the GCC runtime exception with it.
 SOURCES.txt lists the packages and LICENSES/packages holds their notices.
 Use the real desktop session without fixtures or
 startup acceptance. Keep `--journal_root=durable --net_probe=n --virtio_polling=n`.
@@ -109,7 +139,9 @@ Keep the original images pristine.
 ## Package and verify
 
 Run from the matching OS checkout. Set the QEMU version to the one used in
-qualification. Repeat the first command per architecture, then make the common
+qualification, in `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` form. Both `package`
+and `sums` require at least 10.2 on ppc, 9.1 on loongarch64 and 8.2 on
+each other profile. Repeat the first command per architecture, then make the common
 source tar from one of the records.
 
 ```sh
@@ -133,7 +165,9 @@ For relocated files use `--sdk`,
 assert expected revisions. Run `sources` and `sums` from the OS Git checkout
 with both Git histories available. The ZIP records the qualified QEMU version
 in `BUILD.json`. It includes the GCC runtime exception, the selected FreeType
-License (FTL), Wayland and wlroots protocol notices and file-level notices.
+License (FTL), applicable protocol notices and file-level notices.
+Each Wayland protocol reference follows its own port. Packaging checks
+every `LICENSES/` path in `SOURCES.txt` against the ZIP contents.
 
 Each `ports/COMPONENT/NOTICES` groups identical blocks by upstream path and
 inclusive line range. On a pin, configuration or source list change, review
@@ -174,6 +208,8 @@ allocation can still affect the result.
 
 - Run `scripts/test_desktop_workflow.py` on the extracted pristine images for
   i386, x86_64, aarch64, arm32, rv64, rv32, loongarch64, mips, mips64 and ppc.
+  Check the initial offset clock on all ten. On ppc and loongarch64 the
+  workflow also checks the clock after `admin sntp`.
   Match both hashes to `BUILD.json`. The workflow enables private diagnostic
   records only on its disposable copy. Keep logs and screenshots private.
 - Also try the actual launchers on Linux, macOS and Windows with fresh copies.

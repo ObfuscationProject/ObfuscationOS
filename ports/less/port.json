@@ -1,0 +1,19 @@
+{
+  "name": "less",
+  "version": "679",
+  "archive": "less-679.tar.gz",
+  "url": "https://www.greenwoodsoftware.com/less/less-679.tar.gz",
+  "sha256": "9b68820c34fa8a0af6b0e01b74f0298bcdd40a0489c61649b47058908a153d78",
+  "license": "LicenseRef-Less",
+  "depends": [
+    "musl",
+    "ncurses"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Static pager with the private ncursesw terminal database. Pin from ports4 SHA256SUMS. Verify against upstream before qualification."
+}

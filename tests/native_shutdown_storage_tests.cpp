@@ -5,6 +5,8 @@
 #include "hosted/native_shutdown_storage_seams.hpp"
 
 #include <cassert>
+#include <cstring>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -21,11 +23,14 @@ public:
 };
 } // namespace ok::user
 
+#include "../modules/boot/setup.hpp"
 #include "../modules/boot/storage.cpp"
 
 namespace
 {
-class Disk final : public ok::driver::BlockDevice
+class Disk final
+    : public ok::driver::BlockDevice
+    , public ok::driver::BlockQueue
 {
 public:
     ok::driver::BlockGeometry geometry_value{2048, 512, true};
@@ -42,11 +47,48 @@ public:
         return storage_seam::flush_status;
     }
 
-    ok::u64 last_read{}, last_write{};
-
-    ok::Status read_blocks(ok::u64 first, std::span<std::byte>) override
+    ok::driver::BlockQueue* block_queue() override
     {
+        return this;
+    }
+
+    ok::driver::BlockLimits limits() const override
+    {
+        return {4, 4096, true};
+    }
+
+    ok::Result<ok::u64> submit(ok::driver::BlockTransfer transfer) override
+    {
+        last_write = transfer.first_block;
+        return transfer.fua ? 9 : 10;
+    }
+
+    ok::Result<bool> poll_tag(ok::u64 tag) override
+    {
+        return tag == 9;
+    }
+
+    ok::u64 last_read{}, last_write{};
+    ok::u64 refuse_sector{~ok::u64{}};
+    std::vector<char> contents{};
+
+    ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override
+    {
+        if (first == refuse_sector)
+        {
+            refuse_sector = ~ok::u64{};
+            return ok::Status::would_block();
+        }
         last_read = first;
+        std::memset(out.data(), 0, out.size());
+        if (!contents.empty())
+        {
+            if (first > contents.size() / 512 || out.size() > contents.size() - first * 512)
+            {
+                return ok::Status::io_error();
+            }
+            std::memcpy(out.data(), contents.data() + first * 512, out.size());
+        }
         return {};
     }
 
@@ -755,6 +797,7 @@ void raw_controls()
     reset();
     journal_constructed = false;
     assert(!storage_capability(vfs, action));
+    static_assert(std::size(more_raw) + 1 == disks.entries.size());
     assert(publish_raw_disk(vfs, disk));
     assert(!raw_disk.attach(other_disk) && raw_disk.device() == &disk);
     auto* node = raw_disk.root().lookup("vda");
@@ -785,8 +828,130 @@ void raw_controls()
     assert(seal(ticket(action)) && storage_seam::flushes == 4 && storage_seam::stops == 1);
 }
 
-int main()
+void selection(const char* file, unsigned sector)
 {
+    reset();
+    std::ifstream input(file, std::ios::binary);
+    other_disk.contents.assign(std::istreambuf_iterator<char>(input), {});
+    assert(!other_disk.contents.empty());
+    other_disk.geometry_value.block_count = other_disk.contents.size() / 512;
+    disks = {};
+    assert(disks.append({&disk, "vda", "virtio", 512}));
+    assert(!disks.append({&other_disk, "vda", "nvme", sector}));
+    assert(!disks.append({&disk, "alias", "ahci", 512}));
+    assert(disks.append({&other_disk, "nvme40n7", "nvme", sector}));
+    Super super{};
+    bool fat{};
+    other_disk.refuse_sector = 4098;
+    assert(select_root(super, fat) && !fat && disks.selected == 1 && partition_number == 2);
+    assert(disks.root->geometry().block_count == 8 && disks.root->read_blocks(2, super));
+    assert(super[56] == std::byte{0x53} && super[57] == std::byte{0xef});
+    assert(disks.root->write_blocks(6, super) && other_disk.last_write == 4096 + 6);
+    assert(!disks.root->write_blocks(7, super) && !disks.root->read_blocks(~ok::u64{}, super));
+    assert(other_disk.last_write == 4096 + 6 && disks.root->flush());
+    auto* queue = disks.root->block_queue();
+    assert(queue && queue->limits().depth == 4 && queue->limits().fua);
+    using Kind = ok::driver::BlockTransfer::Kind;
+    auto tag = queue->submit({Kind::write, 5, {}, super, true});
+    assert(tag && other_disk.last_write == 4101 && queue->poll_tag(tag.value()).value());
+    assert(!queue->submit({Kind::read, 7, super}) && !queue->submit({Kind::write, ~ok::u64{}, {}, super}));
+    assert(queue->submit({Kind::flush}) && other_disk.last_write == 0);
+    os::boot::media::collect();
+    os::boot::media::publish(vfs, {});
+    const auto& facts = os::boot::media::snapshots[1];
+    assert(vfs.files_data.size() == sizeof(media_info) && facts.count == 2 && facts.number[1] == 2);
+    assert(facts.start[1] == 4096 && facts.fs[1] == FS_EXT4 && (facts.flags & DISK_SYSTEM));
+    assert(publish_inventory(vfs, {}) && vfs.files_path == "/run/disks");
+    const std::string text(reinterpret_cast<const char*>(vfs.files_data.data()), vfs.files_data.size());
+    assert(text == "vda 512 2048 0 0\nnvme40n7 " + std::to_string(sector) + " 8192 1 2\n");
+    setup_disk inventory{};
+    assert(os::boot::setup::describe(disks.entries[1], false, inventory));
+    assert(
+        inventory.logical == sector && inventory.count == 2 && inventory.writable && inventory.parts[1].first == 4096
+    );
+    assert(os::boot::setup::describe(disks.entries[1], true, inventory));
+    assert(!inventory.writable && inventory.mounted && !inventory.count);
+    auto* first = other_disk.contents.data() + 2048 * 512;
+    auto* second = other_disk.contents.data() + 4096 * 512;
+    std::memcpy(first + 1080, "\x53\xef", 2);
+    std::memcpy(second, SETUP_SYSTEM, sizeof(SETUP_SYSTEM));
+    assert(select_root(super, fat) && partition_number == 2);
+    std::memcpy(first, SETUP_SYSTEM, sizeof(SETUP_SYSTEM));
+    std::memcpy(first + 512, SETUP_ORDER, 8);
+    first[520] = 1;
+    assert(select_root(super, fat) && partition_number == 1);
+    std::memcpy(second + 512, SETUP_ORDER, 8);
+    second[520] = 2;
+    other_disk.refuse_sector = 4097;
+    assert(select_root(super, fat) && partition_number == 2);
+    std::memcpy(second, SETUP_PENDING, sizeof(SETUP_PENDING));
+    assert(select_root(super, fat) && partition_number == 1);
+    std::memset(first + 1080, 0, 2);
+    std::memset(second, 0, sizeof(SETUP_PENDING));
+    if (sector == 4096)
+    {
+        for (const auto offset : {sector + 16, sector * 2 + 80})
+        {
+            other_disk.contents[offset] ^= 1;
+            super = {};
+            assert(select_root(super, fat) && partition_number == 2);
+            assert(os::boot::setup::describe(disks.entries[1], false, inventory) && inventory.count == 2);
+            auto& backup = other_disk.contents[other_disk.contents.size() - sector + 16];
+            backup ^= 1;
+            assert(select_root(super, fat) && disks.selected == 0 && !raw_candidates[1]);
+            backup ^= 1;
+            other_disk.contents[offset] ^= 1;
+        }
+    }
+    else
+    {
+        std::memcpy(other_disk.contents.data() + 446 + 16 + 8, other_disk.contents.data() + 446 + 8, 4);
+        super = {};
+        assert(select_root(super, fat) && disks.selected == 0 && !raw_candidates[1]);
+    }
+    other_disk.contents.assign(4096, 0);
+    other_disk.contents[1080] = 0x53;
+    other_disk.contents[1081] = static_cast<char>(0xef);
+    assert(select_root(super, fat) && disks.root == &other_disk && !partition_number);
+    disk.contents = other_disk.contents;
+    assert(select_root(super, fat) && disks.root == &disk);
+    std::memcpy(disk.contents.data(), SETUP_PENDING, sizeof(SETUP_PENDING));
+    assert(select_root(super, fat) && disks.root == &other_disk);
+    assert(!os::boot::setup::select(super));
+    std::memcpy(other_disk.contents.data(), SETUP_LIVE, sizeof(SETUP_LIVE));
+    other_disk.contents[1116] = 4;
+    assert(os::boot::setup::select(super) && disks.root == &other_disk);
+    std::memcpy(disk.contents.data(), SETUP_LIVE, sizeof(SETUP_LIVE));
+    assert(!os::boot::setup::select(super));
+    disk.contents.clear();
+    other_disk.contents.clear();
+    disks = {};
+}
+
+void recovery_names()
+{
+    os::boot::RawDiskFileSystem a, b;
+    assert(!a.attach(disk, "../bad"));
+    assert(a.attach(disk, "nvme40n1") && b.attach(other_disk, "sata32p2", 3));
+    a.next = &b;
+    assert(!a.root().lookup("vda"));
+    auto* first = a.root().lookup("nvme40n1");
+    auto* second = a.root().lookup("sata32p2");
+    assert(first && second && first != second);
+    assert(first->metadata().attributes.inode != second->metadata().attributes.inode);
+    auto listing = a.root().list({});
+    assert(listing && listing.value().count == 2);
+    std::array<std::byte, 512> sector{};
+    assert(second->write(512, sector) && b.dirty() && !a.dirty() && other_disk.last_write == 1);
+}
+
+int main(int argc, char** argv)
+{
+    assert(argc == 3);
+    selection(argv[1], 512);
+    selection(argv[2], 4096);
+    recovery_names();
+    storage_seam::flushes = 0;
     raw_size_limit();
     raw_controls();
     action_policy();

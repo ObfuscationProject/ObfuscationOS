@@ -1,11 +1,10 @@
 # Bounded ordinary-account registry
 
-This candidate supplies ordinary-account metadata persistence for the serialized
-native console-login leader. It preserves the existing first-administrator
-`accounts.db` version 1 bytes, enrollment and password-rotation policy. It does
-not itself authenticate, create home directories, change process credentials or
-start a session. Hosted controls are separate from native execution and disk
-durability evidence.
+The [login code](../apps/login), [session service](SEAT_SESSION.md) and
+[administrator service](ADMIN.md) share the ordinary-account registry.
+The registry stores metadata separately from the administrator's
+`accounts.db`. Authentication, home creation and process credentials
+are separate operations.
 
 The independent `/etc/users.db` version 1 registry contains at most sixteen
 ordinary users in at most 4096 file bytes. Each record has a canonical existing
@@ -39,7 +38,8 @@ staging fail. `recovery_kind` and `change_index` identify the pending operation.
 Opening never publishes or removes staging. Before `recover`, the caller must
 authenticate the administrator for an addition, or the selected staged user with
 the new credentials for a rotation. Before `add`/`stage_add`/`rotate`, the caller
-must authenticate the administrator/administrator/current selected user respectively.
+must authenticate the administrator for additions and the current selected
+user for self-service rotation. A named reset requires a root peer in `admind`.
 
 The console workflow uses `stage_add`, which synchronizes the complete successor
 and selects it in memory without renaming `users.db`. The caller checks that the
@@ -84,8 +84,8 @@ workspace and salts/verifiers. The caller owns hidden password input, trusted
 entropy, plaintext clearing, home publication and final credential readback.
 Three programs open these stores: the console login, `sessiond`, which
 enrolls and authenticates for the graphical login, and `admind`
-([ADMIN](ADMIN.md)), which only reads. The writer lock of
-`apps/login/lock.h` serializes them. A process holds it to open the stores and
+([ADMIN](ADMIN.md)), which checks administrator commands and changes
+passwords. The writer lock of `apps/login/lock.h` serializes them. A process holds it to open the stores and
 from the first staging of a transaction to its last publication, never while a
 person types; a store opened before a prompt compares its observed bytes again
 inside the transaction and refuses when they changed, so a first administrator
@@ -101,20 +101,79 @@ no file lock call: the lock is one claim file per process in
 holder never leaves the store locked. Other root writers stay outside this
 API's contract.
 
-`apps/login/system_users.h` names the system users: `display` (71) runs the
-compositor and `greeter` (72) the login screen. They are in `/etc/passwd` and
-in neither registry. Ordinary UIDs start at 1000, so the allocator cannot
-return them and a registry record cannot name them; both names are refused for
-new accounts.
+Rootfs staging and login read the same fixed accounts from
+`apps/login/system_users.def`. The list includes `root` and three service
+accounts. The compositor runs as `display` (71), the login screen as
+`greeter` (72) and the playback mixer as `audio` (73). These services have
+no records in either registry. Their names are reserved and their IDs are
+below the first ordinary UID of 1000.
+
+After publishing or confirming `users.db`, the lock holder refreshes
+`/etc/passwd` and `/etc/group` for libc and programs such as `ls`, `id`,
+`ps` and Python's `pwd`. Only the committed registry contributes ordinary
+names. Each has its own primary group, `/home/NAME` and `/bin/sh`. The
+password field is always `x`. All fixed names keep their system identities
+even on older disks with a conflicting name.
+
+Each changed file is written separately, synced and renamed at mode 0644.
+Readers may see different generations across the two files during an
+addition. A failed refresh leaves authentication and the committed change
+intact. A later ordinary login retries both files. Edits to these derived
+files are overwritten and never grant login or change credentials.
+
+## Desktop password changes
+
+Settings and `passwd` send the current and new passwords to `admind` after
+checking the repeat entry locally. The service uses the UID from
+`SO_PEERCRED` to select the account. An unknown ordinary UID still costs one
+verification. A failed match incurs login's one-second monotonic delay.
+Only a UID 0 peer may instead select an existing account by its canonical
+name and reset it. This includes the actual administrator name chosen during
+console enrollment.
+
+The worker opens both stores under the writer lock and requires an active
+administrator and no staging. It releases the lock for verification and
+derivation. A new password must contain 1–128 printable ASCII bytes.
+The worker takes fresh salt from `getrandom` and uses login's 600000-round
+derivation. Under the lock again it reopens the stores, checks the selected
+name, IDs, salt and verifier, then confirms the database and calls
+`ok_users_store_rotate` or `ok_account_store_rotate`. No settings file or
+session record receives a password.
+
+A failed or unanswered request can leave the new password selected. Sign
+in with it to finish a staged rotation. An interrupted addition needs the
+administrator's login. The worker never discards or publishes an existing
+staging file. The console's `:passwd` remains available independently.
+
+## Hosted checks
 
 Run `python3 tools/test_native_users.py` for actual-source hosted parser and
 store controls, including independent wire fixtures, sixteen-user preservation,
 strict recovery successors and syscall-failure boundaries. The test namespace
 and ownership/sync seams are substitutes and establish no guest execution.
 
+With `OK_TEST_KERNEL_SDK` set, `python3 tests/tools/test_passwd.py` also checks
+the desktop clients and the worker, including a concurrent change and
+interruption after staging.
+
+## Login and session entry
+
 The first start at the graphical login makes the administrator `root` and one
 ordinary user with one password; the console's own enrollment ("Create the
 first administrator") makes the administrator alone, under a name of choice.
+If the machine stops after publishing `root` but before staging the first user,
+the greeter offers **Create account** alongside root login. The current root
+password authorizes that first addition and becomes the new user's initial
+password. A published registry or a pending change prevents a new addition
+through this path. Log in as root to complete an already staged ADD.
+On a [freshly installed desktop](INSTALLING.md) the first-user form also
+resumes the original staged ADD. This requires the first-start marker,
+no prior registry, exactly one staged user with the requested name and
+the same salt and verifier as root, and authentication against the current
+root password. Sessiond checks the store again under the account lock.
+Publishing `/etc/users.db` ends first start and disables preference writes
+through the setup helper.
+
 The login interface exposes `:useradd` for administrator-authenticated creation
 and `:passwd` for the selected account's password rotation. Ordinary sessions
 remain unavailable during administrator activation/recovery or a staged ADD.
@@ -122,7 +181,11 @@ A staged ROTATE can be published only by authenticating its selected new
 credentials; unrelated successful logins leave it pending. The UID allocator
 starts at 1000 and skips all registry and configured service UID/GID values.
 The home helper keeps `/home` root-owned, upgrades a legacy 0700 parent to 0755,
-and creates private 0700 children. Session entry closes private stores and parent
+and creates private 0700 children. On subsequent console and graphical logins
+the named home must still be a real directory matching the opened inode and
+the account's UID and GID. Modes such as 0755 are retained. If group or others
+can write, login restores 0700 on the open directory and verifies it again
+before dropping privileges. Session entry closes private stores and parent
 directory descriptors before setting all three GIDs, then all three UIDs. It
 verifies all six values, enters the retained checked home descriptor, sets umask
 0077 and executes `/bin/oksh` with fixed HOME/PATH/USER/LOGNAME and console epoch.

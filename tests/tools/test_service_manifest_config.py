@@ -192,15 +192,21 @@ class ServiceManifestConfigTests(unittest.TestCase):
         index = {record['name']: number for number, record in enumerate(records)}
         self.assertEqual(list(index)[:2], ['console', 'devd'])
         self.assertEqual(set(index), {'console', 'logd', 'timed', 'resolved', 'netd', 'devd', 'seatd', 'sessiond', 'compositor',
-                                      'admind'})
+                                      'audiod', 'admind'})
         needs = {record['name']: {name for name in index if record['dependencies'] >> index[name] & 1} for record in records}
         # The console never waits for the desktop; the display follows the device policy.
         self.assertEqual(needs, {'console': set(), 'logd': set(), 'timed': set(), 'resolved': set(), 'netd': set(),
-                                 'devd': set(), 'seatd': {'devd'}, 'sessiond': {'seatd'}, 'compositor': {'sessiond'},
-                                 'admind': set()})
+                                 'devd': set(), 'seatd': set(), 'sessiond': {'devd', 'seatd'}, 'compositor': {'sessiond'},
+                                 'audiod': {'sessiond'}, 'admind': set()})
         self.assertEqual({record['name']: (record['uid'], record['gid']) for record in records if record['uid']},
-                         {'compositor': (71, 71)})
+                         {'compositor': (71, 71), 'audiod': (73, 73)})
         policy = [line.split() for line in (root / 'config/devd-desktop.conf').read_text().splitlines() if line.startswith('node ')]
+        staged = stage_rootfs.desktop_service_config((root / 'config/services-desktop.conf').read_bytes(), False, 'native')
+        native = parse(staged)
+        mixer = next(service for service in native if service['name'] == 'audiod')
+        self.assertEqual((mixer['executable'], mixer['uid'], mixer['gid']), ('/bin/audiod', 73, 73))
+        self.assertEqual(mixer['dependencies'], 1 << [s['name'] for s in native].index('sessiond'))
+        policy.remove(['node', '/dev/audio0', '73', '73', '0600'])
         self.assertTrue(all(line[2:] == ['71', '71', '0600'] for line in policy))
         self.assertEqual({line[1] for line in policy}, {'/dev/seat0', *(f'/dev/display{n}' for n in range(4)),
                                                         *(f'/dev/input/event{n}' for n in range(8))})

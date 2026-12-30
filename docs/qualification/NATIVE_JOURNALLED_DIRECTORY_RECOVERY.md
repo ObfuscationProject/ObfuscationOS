@@ -1,12 +1,16 @@
 # Ordinary-directory chmod cuts and native recovery
 
+The SDK30 results below predate the current durable root.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 These private fixtures qualify the bounded maintained ext4 side mount. They do
 not select it as the distribution root or provide general namespace/allocation
 mutation. The normal directory probe's first chmod changes existing directory
-inode14 (`/child`) from0755 to02750 as UID1000, preserving its type and namespace.
+inode 14 (`/child`) from 0755 to 02750 as UID 1000, preserving its type and namespace.
 
-`tools/test_journalled_directory_mode_cut.py` builds a separate SDK30 fixture with
-an explicit `--cut-after` value from1 through20. Its user program is the normal
+The SDK30 version of `tools/test_journalled_directory_mode_cut.py` built a
+separate fixture with an explicit `--cut-after` value from 1 through 20. Its user program is the normal
 `tests/musl/journalled_directory_mode.c`; its cut instrumentation is separate from
 the normal native fixture. It stops immediately after the selected real completed
 write/flush and never returns to userland. It issues no additional device I/O.
@@ -35,13 +39,13 @@ The collector validates the exact old/new snapshots for the chosen cut, full
 loader grammar and framing, recovery/public-call order, counters, and complete
 guarded final bytes. Each recovery requires a further clean successor boot.
 
-Builders require explicit architecture/mode/compiler-matched SDK30 manifests,
+The original builders required matching architecture, mode and compiler SDK30 manifests,
 musl ELF/source build receipts, and fixture facts/disk hashes. They snapshot and
 revalidate those inputs and do not compile Kernel source. Build-only output and
 synthetic collector tests are not execution evidence. Native campaign qualification
 must separately bind QEMU invocations, every failure, logs and whole disk hashes.
-The bounded cut/recovery matrix uses x86_64/i386/MIPS; it does not narrow the ten
-Kernel profiles or change the four supported distribution architectures.
+This cut and recovery test covered x86_64, i386 and MIPS. The current
+distribution supports all ten profiles.
 
 These are software completed-call boundaries, not physical power cuts. No volatile
 cache loss, torn/reordered writes or SMP behavior is established. Checksummed

@@ -7,8 +7,13 @@
 #include <ok/core/module_loader.hpp>
 #include <ok/display/seat.hpp>
 #include <ok/smp/bringup.hpp>
+#include "../../drivers/net/wired/cards.hpp"
+#if defined(OS_WIRED_NICS)
+#include "../../drivers/pci/pci.hpp"
+#endif
 #include "../../drivers/pci/window.hpp"
 #include "../../drivers/usb/usb.hpp"
+#include "raw_device.hpp"
 
 extern "C" void ok_platform_console_write_char(char);
 
@@ -64,9 +69,254 @@ struct DriverSlot
 };
 
 DriverSlot<drivers::BlockDriver> block_slot;
+#ifdef OS_SETUP_TARGET
+ok::driver::BlockDevice* second_virtio{};
+#endif
+constexpr std::array<std::string_view, 2> storage_modules{"nvme", "ahci"};
+DriverSlot<drivers::DiskDriver> storage_slots[storage_modules.size()];
+
+// The pin stays stable across all attempts, including while a pulled
+// disk is still referenced. Only a drained slot may acquire another pin.
+class UsbDisk final
+    : public ok::driver::BlockDevice
+    , public drivers::Medium
+{
+public:
+    drivers::BlockDriver* driver{};
+    drivers::usb::Host* host{};
+    ok::usize slot{};
+    char model[40]{};
+
+    // Only boot and a drained removable slot may change the pin. The host
+    // reference outlives this adapter, including while the slot is empty.
+    void connect()
+    {
+        (void)drivers::wait_for_slot([&] { return pin(); });
+    }
+
+    ok::Status pin()
+    {
+        drivers::usb::Guard guard(*host);
+        if (!guard)
+        {
+            return ok::Status::busy();
+        }
+        driver = host->storage(slot);
+        __builtin_memset(model, 0, sizeof(model));
+        if (driver)
+        {
+            const auto label = driver->model();
+            if (!label.empty())
+            {
+                __builtin_memcpy(model, label.data(), label.size() < sizeof(model) ? label.size() : sizeof(model));
+            }
+        }
+        return {};
+    }
+
+    ok::driver::BlockGeometry geometry() const override
+    {
+        // Keep the slot pollable even when the first card uses a sector
+        // size that this bridge cannot expose.
+        if (driver)
+        {
+            const auto g = driver->device().geometry();
+            if (g.block_size == 512)
+            {
+                return g;
+            }
+        }
+        return {0, 512, false};
+    }
+
+    ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override
+    {
+        return driver ? raw::Device{driver->device()}.read_blocks(first, out) : ok::Status::no_device();
+    }
+
+    ok::Status write_blocks(ok::u64 first, std::span<const std::byte> in) override
+    {
+        return driver ? raw::Device{driver->device()}.write_blocks(first, in) : ok::Status::no_device();
+    }
+
+    ok::Status flush() override
+    {
+        return driver ? raw::Device{driver->device()}.flush() : ok::Status::no_device();
+    }
+
+    ok::Status check() override
+    {
+        return driver ? drivers::wait_for_slot([&] { return driver->medium()->check(); }) : ok::Status::no_device();
+    }
+
+    ok::Status reopen() override
+    {
+        connect();
+        return driver ? drivers::wait_for_slot([&] { return driver->medium()->reopen(); }) : ok::Status::no_device();
+    }
+};
+
+DriverSlot<drivers::usb::Host> usb_host_slot;
+constexpr std::string_view usb_names[]{
+    "usb0",
+    "usb1",
+    "usb2",
+    "usb3",
+    "usb4",
+    "usb5",
+    "usb6",
+    "usb7",
+    "usb8",
+    "usb9",
+    "usb10",
+    "usb11",
+    "usb12",
+    "usb13",
+    "usb14",
+    "usb15"
+};
+static_assert(std::size(usb_names) == drivers::usb::disk_slots);
+constinit std::array<UsbDisk, drivers::usb::disk_slots> usb_disks{};
+
+void append_usb_disks(DiskCatalog& catalog)
+{
+    if (!usb_host_slot.retained())
+    {
+        return;
+    }
+    const auto append = [&](UsbDisk& disk)
+    {
+        static_cast<void>(
+            catalog.append({&disk, usb_names[disk.slot], "usb", 512, {disk.model, sizeof(disk.model)}, true, &disk})
+        );
+    };
+    for (ok::usize i = 0; i < usb_disks.size(); ++i)
+    {
+        auto& disk = usb_disks[i];
+        disk.host = usb_host_slot.driver;
+        disk.slot = i;
+        disk.connect();
+        if (disk.geometry().block_count)
+        {
+            append(disk);
+        }
+    }
+#if !defined(OS_SETUP_TARGET) && !defined(OS_RECOVERY_TARGET)
+    // Reserve empty slots only after a possible root, including earlier
+    // empty LUNs when booting from a reader.
+    for (auto& disk : usb_disks)
+    {
+        if (catalog.count && !disk.geometry().block_count)
+        {
+            append(disk);
+        }
+    }
+#endif
+}
+
+class BlockDevices final : public drivers::BlockDriver
+{
+public:
+    ok::driver::BlockDevice& device() override
+    {
+        return *disks.root;
+    }
+
+    ok::Status shutdown_capability() const override
+    {
+        return visit([](auto& owner) { return owner.shutdown_capability(); }, false);
+    }
+
+    ok::Status preflight_shutdown() const override
+    {
+        return visit([](auto& owner) { return owner.preflight_shutdown(); }, false);
+    }
+
+    // The root is sealed before this. A failure only spoils the verdict.
+    ok::Status stop_shutdown() override
+    {
+        return visit([](auto& owner) { return owner.stop_shutdown(); }, true);
+    }
+
+private:
+    static bool holds_root(const drivers::BlockDriver& driver)
+    {
+        const auto* root = disks.entries[disks.selected].device;
+#ifdef OS_SETUP_TARGET
+        if (second_virtio && second_virtio == root)
+        {
+            return true;
+        }
+#endif
+        return &const_cast<drivers::BlockDriver&>(driver).device() == root;
+    }
+
+    static bool holds_root(const drivers::DiskDriver& driver)
+    {
+        for (const auto& disk : driver.disks())
+        {
+            if (disk.device == disks.entries[disks.selected].device)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Only the root's own driver can refuse a shutdown: another disk may be
+    // broken or gone, and the root still needs its seal. The stop reaches all.
+    template <class Action>
+    static ok::Status visit(Action action, bool all)
+    {
+        ok::Status result{};
+        const auto keep = [&](ok::Status status)
+        {
+            if (result)
+            {
+                result = status;
+            }
+        };
+        if (block_slot.driver && (all || holds_root(*block_slot.driver)))
+        {
+            keep(action(*block_slot.driver));
+        }
+        for (auto& slot : storage_slots)
+        {
+            if (slot.driver && (all || holds_root(*slot.driver)))
+            {
+                keep(action(*slot.driver));
+            }
+        }
+        for (auto& disk : usb_disks)
+        {
+            const bool selected = disks.entries[disks.selected].device == &disk;
+            if ((!all && !selected) || !disk.driver)
+            {
+                continue;
+            }
+            if (selected)
+            {
+                keep(action(*disk.driver));
+            }
+            else if (all)
+            {
+                // The host's own stop has ejected this one. Ask how that went.
+                keep(disk.driver->shutdown_capability());
+            }
+        }
+        return result;
+    }
+};
+
+constinit BlockDevices block_devices;
 DriverSlot<drivers::EntropyDriver> entropy_slot;
 DriverSlot<drivers::EthernetDriver> ethernet_slot;
-DriverSlot<drivers::usb::Host> usb_host_slot;
+constexpr drivers::wired::Names fallback{drivers::ethernet_module, drivers::ethernet_device};
+#if defined(OS_WIRED_NICS)
+constinit auto network = fallback;
+#else
+constexpr auto network = fallback;
+#endif
 DriverSlot<drivers::usb::ClassDriver> usb_hid_slot;
 
 // A sound output the kernel's playback service refused. Nobody uses it, but
@@ -144,23 +394,20 @@ void report(std::string_view text)
 }
 
 #if defined(OK_ENABLE_TEST_POINTS)
-// The module lifecycle on a real device: unload (exit resets the Virtio RNG
-// and the module's frames are released), then load again (a fresh probe in
-// fresh memory). The unload refusal is checked once the glue holds the device
-// (modules/boot/entropy.cpp).
-ok::Status cycle_entropy_module()
+// Check frame release and a fresh probe before retaining a device reference.
+ok::Status cycle_module(std::string_view module)
 {
     auto& loader = ok::native_module_loader();
     const auto pages = loader.pages_in_use();
-    if (auto status = loader.unload(drivers::entropy_module); !status)
+    if (auto status = loader.unload(module); !status)
     {
         return status;
     }
-    if (loader.info(drivers::entropy_module) || loader.pages_in_use() >= pages)
+    if (loader.info(module) || loader.pages_in_use() >= pages)
     {
         return ok::Status::fault("unloaded driver module kept its table slot or frames");
     }
-    return load_driver_module(drivers::entropy_module);
+    return load_driver_module(module);
 }
 #endif
 } // namespace
@@ -211,23 +458,43 @@ static void report_load(std::string_view module, ok::Status status)
     report("\n");
 }
 
-static void attach_playback()
+static void attach_playback(bool hda = false)
 {
     auto status = load_driver_module(drivers::sound_module);
     report_load(drivers::sound_module, status);
-    if (!status)
+    std::string_view name = hda ? "intel-hda0" : status ? "virtio-snd0" : "";
+    if (usb_host_slot.driver)
+    {
+        ok::audio::PlaybackDevice* fallback = nullptr;
+        if (!name.empty())
+        {
+            auto device = ok::native_module_loader()
+                              .acquire_device(ok::ModuleDeviceClass::audio, name, ok::audio::playback_interface);
+            if (device)
+            {
+                fallback = static_cast<ok::audio::PlaybackDevice*>(device.value().object);
+            }
+        }
+        if (usb_host_slot.driver->bind_sound(fallback))
+        {
+            name = "pc-sound0";
+        }
+    }
+    if (name.empty())
     {
         return;
     }
-    // The kernel registers the node after the distribution boot hooks.
-    status = ok::audio::attach_module_playback("virtio-snd0");
-    report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
+    status = ok::audio::attach_module_playback(name);
     if (status)
     {
+        report("OK_AUDIO device=");
+        report(name);
+        report(" attached=pass\n");
         return;
     }
-    auto device = ok::native_module_loader()
-                      .acquire_device(ok::ModuleDeviceClass::audio, "virtio-snd0", ok::audio::playback_interface);
+    report("OK_AUDIO unavailable\n");
+    auto device =
+        ok::native_module_loader().acquire_device(ok::ModuleDeviceClass::audio, name, ok::audio::playback_interface);
     if (device)
     {
         unused_playback = static_cast<ok::audio::PlaybackDevice*>(device.value().object);
@@ -257,17 +524,50 @@ ok::Status unused_playback_status()
 
 ok::Status preload_driver_modules()
 {
-    for (const auto module : {drivers::block_module, drivers::entropy_module, drivers::ethernet_module})
+#if defined(OS_WIRED_NICS)
+    drivers::pci::Function pci;
+    if (auto card = drivers::wired::select(pci, OS_WIRED_NICS))
+    {
+        network = drivers::wired::names(card->family);
+    }
+#endif
+    for (auto module : {drivers::block_module, drivers::entropy_module, network.module})
     {
         auto status = load_driver_module(module);
-#if defined(OK_ENABLE_TEST_POINTS)
-        if (status && module == drivers::entropy_module)
+#if defined(OS_WIRED_NICS)
+        if (module == network.module && module != drivers::ethernet_module)
         {
-            status = cycle_entropy_module();
+            if (!status && status.code() == ok::StatusCode::unsupported && !ok::native_module_loader().info(module))
+            {
+                report_load(module, status);
+                network = fallback;
+                module = network.module;
+                status = load_driver_module(module);
+            }
+            else if (!status)
+            {
+                report("OK_DRIVER_MODULE name=");
+                report(module);
+                report(" state=failed\n");
+                return status;
+            }
+        }
+#endif
+#if defined(OK_ENABLE_TEST_POINTS)
+        if (status
+            && (module == drivers::entropy_module || (module == network.module && module != drivers::ethernet_module)))
+        {
+            status = cycle_module(module);
             if (!status)
             {
-                report("OK_DRIVER_MODULE name=virtio-rng cycle=fail\n");
+                report("OK_DRIVER_MODULE name=");
+                report(module);
+                report(" cycle=fail\n");
                 return status;
+            }
+            if (module == network.module)
+            {
+                report("OK_WIRED unload=pass reload=pass\n");
             }
         }
 #endif
@@ -283,13 +583,27 @@ ok::Status preload_driver_modules()
             {
                 entropy_slot.remember_absence(status);
             }
-            else if (module == drivers::ethernet_module)
+            else if (module == network.module)
             {
                 ethernet_slot.remember_absence(status);
             }
             else
             {
                 block_slot.remember_absence(status);
+            }
+        }
+    }
+    for (ok::usize i = 0; i < storage_modules.size(); ++i)
+    {
+        const auto module = storage_modules[i];
+        const auto status = load_driver_module(module);
+        report_load(module, status);
+        if (!status)
+        {
+            storage_slots[i].remember_absence(status);
+            if (!absent(status))
+            {
+                return status;
             }
         }
     }
@@ -307,7 +621,9 @@ ok::Status preload_driver_modules()
     {
         return status;
     }
-    attach_playback();
+    const auto hda = load_driver_module("intel-hda");
+    report_load("intel-hda", hda);
+    attach_playback(hda.ok());
 #if defined(OS_MODULE_FILES_FIXTURE)
     // The module-files fixture image only (xmake/module_files_fixture.lua):
     // the test module whose character device scripts/test_module_files.py
@@ -422,13 +738,76 @@ ok::Status attach_seat_devices()
 
 ok::Result<drivers::BlockDriver*> acquire_block_driver()
 {
-    return acquire(
+    if (disks.root)
+    {
+        return block_driver() ? ok::Result<drivers::BlockDriver*>(&block_devices) : ok::Status::fault();
+    }
+    DiskCatalog catalog{};
+    auto virtio = acquire(
         block_slot,
         drivers::block_module,
         ok::ModuleDeviceClass::block,
         drivers::block_device,
         drivers::block_interface
     );
+    if (virtio)
+    {
+        if (auto status = catalog.append({&virtio.value()->device(), "vda", "virtio", 512}); !status)
+        {
+            return status;
+        }
+#ifdef OS_SETUP_TARGET
+        auto peer = virtio.value()->installation_peer();
+        if (peer)
+        {
+            second_virtio = peer.value();
+            if (auto status = catalog.append({second_virtio, "vdb", "virtio", 512}); !status)
+            {
+                return status;
+            }
+        }
+        else if (peer.status().code() != ok::StatusCode::not_found)
+        {
+            return peer.status();
+        }
+#endif
+    }
+    else if (block_slot.loaded || !absent(virtio.status()))
+    {
+        return virtio.status();
+    }
+    for (ok::usize i = 0; i < storage_modules.size(); ++i)
+    {
+        const auto module = storage_modules[i];
+        auto owner = acquire(storage_slots[i], module, ok::ModuleDeviceClass::block, module, drivers::disks_interface);
+        if (!owner)
+        {
+            if (storage_slots[i].loaded || !absent(owner.status()))
+            {
+                return owner.status();
+            }
+            continue;
+        }
+        if (auto status = owner.value()->activate(ok::smp::online_mask()); !status)
+        {
+            return status;
+        }
+        for (auto disk : owner.value()->disks())
+        {
+            if (auto status = catalog.append(disk); !status)
+            {
+                return status;
+            }
+        }
+    }
+    append_usb_disks(catalog);
+    if (!catalog.count)
+    {
+        return ok::Status::not_found("no supported disk");
+    }
+    catalog.root = catalog.entries[0].device;
+    disks = catalog;
+    return static_cast<drivers::BlockDriver*>(&block_devices);
 }
 
 ok::Result<drivers::EntropyDriver*> acquire_entropy_driver()
@@ -446,9 +825,9 @@ ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver()
 {
     return acquire(
         ethernet_slot,
-        drivers::ethernet_module,
+        network.module,
         ok::ModuleDeviceClass::network,
-        drivers::ethernet_device,
+        network.device,
         drivers::ethernet_interface
     );
 }
@@ -456,16 +835,27 @@ ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver()
 ok::Status shutdown_driver_inventory()
 {
     auto& loader = ok::native_module_loader();
-    if (auto status = block_slot.check(drivers::block_module, loader.info(drivers::block_module), false); !status)
+    if (auto status = block_slot.check(drivers::block_module, loader.info(drivers::block_module), true); !status)
     {
         return status;
+    }
+    for (ok::usize i = 0; i < storage_modules.size(); ++i)
+    {
+        const auto name = storage_modules[i];
+        if (auto status = storage_slots[i].check(name, loader.info(name), true); !status)
+        {
+            return status;
+        }
+    }
+    if (!block_driver())
+    {
+        return ok::Status::unsupported("missing boot disk owner");
     }
     if (auto status = entropy_slot.check(drivers::entropy_module, loader.info(drivers::entropy_module), true); !status)
     {
         return status;
     }
-    if (auto status = ethernet_slot.check(drivers::ethernet_module, loader.info(drivers::ethernet_module), true);
-        !status)
+    if (auto status = ethernet_slot.check(network.module, loader.info(network.module), true); !status)
     {
         return status;
     }
@@ -480,7 +870,34 @@ ok::Status shutdown_driver_inventory()
 
 drivers::BlockDriver* block_driver()
 {
-    return block_slot.retained() ? block_slot.driver : nullptr;
+    if (!disks.root || disks.selected >= disks.count || (block_slot.loaded && !block_slot.retained()))
+    {
+        return nullptr;
+    }
+    const auto& selected = disks.entries[disks.selected];
+    bool found = block_slot.retained() && &block_slot.driver->device() == selected.device;
+#ifdef OS_SETUP_TARGET
+    found |= block_slot.retained() && second_virtio && second_virtio == selected.device;
+#endif
+    for (auto& slot : storage_slots)
+    {
+        if (slot.loaded && !slot.retained())
+        {
+            return nullptr;
+        }
+        if (slot.retained())
+        {
+            for (const auto& item : slot.driver->disks())
+            {
+                found |= item.device == selected.device && item.name == selected.name;
+            }
+        }
+    }
+    for (const auto& disk : usb_disks)
+    {
+        found |= &disk == selected.device && disk.driver;
+    }
+    return found ? &block_devices : nullptr;
 }
 
 drivers::EntropyDriver* entropy_driver()

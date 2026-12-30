@@ -1,8 +1,11 @@
 #include <ok/syscall.h>
+#include "../../lib/audio/protocol.h"
+#include "../gui/session/shot.h"
 #include "../login/home.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
+#include "../time/zone.h"
 #include "launch.h"
 
 #include <errno.h>
@@ -17,15 +20,36 @@
 #define SIGPIPE 13
 #endif
 
+static void close_except(int keep, int other, int audio)
+{
+    /* A child has a private table. Close the gaps between the inherited
+     * channels, including the usually empty tail, before changing identity. */
+    const int inherited[] = {keep, other, audio};
+    for (int first = 3; first < OK_SDK_MAX_PROCESS_FDS;)
+    {
+        int next = OK_SDK_MAX_PROCESS_FDS;
+        for (unsigned i = 0; i < sizeof(inherited) / sizeof(inherited[0]); ++i)
+        {
+            if (inherited[i] >= first && inherited[i] < next)
+            {
+                next = inherited[i];
+            }
+        }
+        if (first < next && ok_syscall6(OK_SYS_CLOSE_RANGE, first, next - 1, 0, 0, 0, 0) != 0)
+        {
+            /* Even a partial failure must leave no extra descriptor open. */
+            for (int fd = first; fd < next; ++fd)
+            {
+                close(fd);
+            }
+        }
+        first = next + 1;
+    }
+}
+
 void pr_close_from(int keep, int other)
 {
-    for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
-    {
-        if (fd != keep && fd != other)
-        {
-            close(fd);
-        }
-    }
+    close_except(keep, other, -1);
 }
 
 /* Children */
@@ -74,15 +98,15 @@ static int become(uint32_t uid, uint32_t gid)
 
 struct environment
 {
-    char text[12][160];
-    char* list[13];
+    char text[18][160];
+    char* list[19];
     unsigned count;
 };
 
 static void set(struct environment* e, const char* key, const char* value)
 {
     size_t k = strlen(key), v = strlen(value);
-    if (e->count == 12 || k + v + 2 > sizeof(e->text[0]))
+    if (e->count == sizeof(e->text) / sizeof(e->text[0]) || k + v + 2 > sizeof(e->text[0]))
     {
         errno = E2BIG;
         child_failed(key, "environment");
@@ -175,7 +199,8 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     {
         child_failed(l->program, "stdin");
     }
-    pr_close_from(launch_pipe, -1);
+    /* No program has both. */
+    close_except(launch_pipe, l->listen_fd ? l->listen_fd : l->shot_fd, l->audio_fd);
     if (l->uid >= OK_USER_FIRST_UID)
     {
         /* Admits the home, drops the credentials and enters it, umask 0077. */
@@ -208,9 +233,37 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     set(&e, "PATH", "/bin:/usr/pkg/bin");
     set(&e, "SHELL", "/bin/sh");
     set(&e, "LANG", "C.UTF-8");
+    int settings = open("/etc/okgui/settings.conf", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (settings >= 0)
+    {
+        char line[15];
+        if (read(settings, line, sizeof(line)) == sizeof(line) && ts_checkpoint_zone(line, sizeof(line)) >= 0
+            && line[10] == '1')
+        {
+            set(&e, "OK_KEYBOARD", "gb");
+        }
+        close(settings);
+    }
     set(&e, "XDG_RUNTIME_DIR", runtime);
 #ifdef SESSIOND_NATIVE
     set(&e, "OK_DESKTOP", l->display);
+    if (l->audio_fd >= 3 && !l->mode)
+    {
+        if (fcntl(l->audio_fd, F_SETFD, 0) < 0)
+        {
+            child_failed(l->program, "audio");
+        }
+        number(digits, (uint32_t)l->audio_fd);
+        set(&e, AUDIO_CHANNEL, digits);
+    }
+    if (l->wayland)
+    {
+        set(&e, "WAYLAND_DISPLAY", l->wayland);
+    }
+    if (l->listen_fd >= 3 && fcntl(l->listen_fd, F_SETFD, 0) < 0)
+    {
+        child_failed(l->program, "listener");
+    }
 #else
     set(&e, "WAYLAND_DISPLAY", l->display);
     set(&e, "XDG_SESSION_TYPE", "wayland");
@@ -229,6 +282,15 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
         number(digits, (uint32_t)launch_pipe);
         set(&e, l->channel, digits);
     }
+    if (l->shot_fd >= 3)
+    {
+        if (fcntl(l->shot_fd, F_SETFD, 0) < 0)
+        {
+            child_failed(l->program, "screenshot");
+        }
+        number(digits, (uint32_t)l->shot_fd);
+        set(&e, SHOT_CHANNEL, digits);
+    }
     if (l->mode)
     {
         set(&e, "OK_GREETER_MODE", l->mode);
@@ -236,6 +298,10 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     if (l->user)
     {
         set(&e, "OK_GREETER_USER", l->user);
+    }
+    if (l->user && ss_look_valid(l->look))
+    {
+        set(&e, "OK_GREETER_LOOK", l->look);
     }
     char* alone[] = {(char*)l->program, 0};
     execve(l->program, l->arguments ? l->arguments : alone, e.list);

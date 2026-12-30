@@ -6,21 +6,54 @@ archive and loaded at boot through the kernel's module loader
 (`ObfuscationKernel/docs/modules/native-module-loader.md`). No driver is linked
 into `distro_image` or the fixture images.
 
+## Traffic counters
+
+The Virtio block and network modules optionally publish /dev/blk-traffic
+and /dev/net-traffic through the SDK module file interface. Each read-only
+node returns one native-endian unsigned 64-bit byte count per open. Block
+counts each successful read or write when its tag is collected. Plain
+requests use the same path. Flushes and failed requests add no bytes. Network counts submitted and received
+Ethernet frames without Virtio headers. The two Virtio disks share a counter lock and
+bounded reads retry a changing sequence on all ten profiles. The counters
+have no process attribution. Failure to register telemetry leaves the
+device usable.
+
 ## Build
 
 | Module | Sources | Device | Interface |
 | --- | --- | --- | --- |
-| `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v2` |
+| `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v4` |
+| `nvme` | `drivers/storage/nvme.cpp` | `nvme` (block inventory) | `os.driver.disks.v4` |
+| `ahci` | `drivers/storage/ahci.cpp` | `ahci` (block inventory) | `os.driver.disks.v4` |
 | `virtio-rng` | `drivers/virtio/rng.cpp`, `rng_module.cpp` | `virtio-rng0` (entropy) | `os.driver.entropy.v2` |
 | `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v4` |
+| `e1000` | `drivers/net/wired/e1000.cpp` | `e1000-0` (network) | `os.driver.ethernet.v4` |
+| `e1000e` | `drivers/net/wired/e1000e.cpp` | `e1000e-0` (network) | `os.driver.ethernet.v4` |
+| `igb` | `drivers/net/wired/igb.cpp` | `igb0` (network) | `os.driver.ethernet.v4` |
+| `rtl8168` | `drivers/net/wired/rtl8168.cpp` | `rtl8168-0` (network) | `os.driver.ethernet.v4` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
+| `intel-hda` | `drivers/audio/intel_hda.cpp` | `intel-hda0` (audio), `hda-controls` (generic) | `ok.audio.playback.v1`, `os.audio.controls.v1` |
 | `virtio-snd` | `drivers/audio/virtio_sound.cpp` | `virtio-snd0` (audio) | `ok.audio.playback.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v2` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v2` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v8` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v8`; `ok.input.device.v2` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0`, `usb-block0` through `usb-block3`, `pc-sound0`, `usb-audio` | `os.usb.host.v10`, `os.driver.block.v4`, `ok.audio.playback.v1`, `os.audio.controls.v1` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v10`; `ok.input.device.v2` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
+
+The v10 USB host interface pins logical units under the host gate.
+The boot storage adapter uses the retained host reference for all 16 slots.
+The first four also have block aliases when the SDK device table has room.
+Rebuild xHCI, USB HID and the boot extension together.
+
+The v4 interfaces add the medium of a card reader and the model of a USB disk.
+The disk inventory has carried an explicit removable flag since v3.
+AHCI sets it when ATA IDENTIFY word 0 reports removable media with the
+fixed-device bit clear. Boot also marks the retained 512-byte USB disks
+as removable. Disks excludes the root and its parent from changes.
+NVMe and Virtio disks stay fixed. Both the inventory modules and their
+boot consumer use the same OS interface declaration.
+This change leaves the Kernel SDK module ABI unchanged.
 
 `module-<name>` object targets compile the sources with the SDK manifest's
 `cxxflags`, `module_cxxflags` and `defines` (and `OS_VIRTIO_POLLING` when
@@ -30,7 +63,7 @@ strips debug information, and refuses the module unless its `.ok_module`
 descriptor carries the expected name and the SDK's ABI and every undefined
 symbol is in the SDK's `module/exports.txt`. A driver that needs a kernel
 function the kernel does not export fails here, at build time, not at boot.
-The SMP desktop requires a matching ABI 105, UAPI 0.23.0 SDK. Admission
+The SMP desktop requires a matching ABI 108, UAPI 0.24.0 SDK. Admission
 checks the hashed PCI, display, interrupt and extension headers. Input v2
 uses `InputSample` with poll or interrupt origin and retains `report_loss()`.
 The extension must provide storage capability, preflight and seal, producer
@@ -114,7 +147,7 @@ file can refuse writable mappings (`ModuleMapping::read_only`), and the display
 seat asks its input taker whether to blank the screens; both layouts change.
 Modules need only the rebuild.
 
-Module ABI 105, with public UAPI 0.23.0, window interface version 3 and
+Module ABI 108, with public UAPI 0.24.0, window interface version 3 and
 playback UAPI v1, changes the input device, display seat, scheduler and
 process layouts. Rebuild all modules against the matching SDK. The TCP
 profile has 192 streams, 160 connections, 32 listeners, a backlog of 64,
@@ -136,16 +169,28 @@ directories in `boot.product.okar`. The development rescue tree and its
 fixture archives carry the same drivers alongside the rescue programs.
 SimpleFS images omit the modules.
 
+`--wired_nics=none` (default) omits the four wired modules and their PCI
+scan. Select one by module name or use `--wired_nics=all`. Only the first
+matching Ethernet function gets a module and a DMA pool. See the
+[PCI identity table and qualification procedure](qualification/WIRED_NICS.md).
+
 ## Interfaces
 
 `drivers/module_interfaces.hpp` declares the interfaces the modules publish and
-the boot glue consumes (`EntropyDriver`, `BlockDriver`, `EthernetDriver`).
+the boot glue consumes (`EntropyDriver`, `BlockDriver`, `DiskDriver`, `EthernetDriver`).
 The display and input modules implement the kernel's own driver interfaces
 (`ok/display/device.hpp`, WT2.6) because the kernel, not the boot glue, calls
 them; the glue only attaches their devices to seat0.
 Both sides compile against the same SDK and these declarations; the kernel only
 transports the object pointer and checks the interface name. They are virtual:
 this is a runtime device boundary.
+
+The block v4 interface lets the installation kernel request a second
+unclaimed Virtio transport (`vdb`). Its queue is independent. The same
+module owns both devices through shutdown. The disks v4 inventory carries
+the model from NVMe Identify Controller or ATA IDENTIFY DEVICE. These
+interfaces are local to the distribution. Rebuild the modules and boot
+glue together with the same exported SDK.
 
 ## Boot
 
@@ -158,14 +203,16 @@ provisional charge. A coherent queue carries its own charge until release.
 Only the kernel walks the registered callbacks.
 
 1. The kernel mounts the boot archive as the root.
-2. `ok_boot_filesystem` first calls `os::boot::preload_driver_modules()`: each
-   module is loaded from `/lib/modules/<name>.okmod` and reported as
+2. `ok_boot_filesystem` first calls `os::boot::preload_driver_modules()`. Each
+   selected module is loaded from `/lib/modules/<name>.okmod` and reported as
    `OK_DRIVER_MODULE name=<name> state=loaded|absent|failed`. Only live
    modules satisfy a repeated load. Sound reports `absent` only for a
    discovery miss (`no_device`), logged as `discovery=absent`. A missing
    sound module, incompatible device or defunct owner reports `failed`.
+   When a wired card matches, a missing module or a failed rollback is fatal.
+   A clean unsupported probe falls back to Virtio, as does an empty scan.
    Other drivers treat `not_found` and `unsupported` as absence. Other
-   failures of the three required driver probes stop boot. Display, input,
+   failures of storage, entropy and network probes stop boot. Display, input,
    USB and sound failures are diagnostic. Preload then
    waits (bounded) until every online CPU has synchronized with the new module
    code (`arch::published_code_pending()`; on x86_64, aarch64 and rv64 the
@@ -177,7 +224,9 @@ Only the kernel walks the registered callbacks.
    is therefore acquired at boot under the lock, and the seams the free paths
    call (`block_driver()`, `entropy_driver()`, `ethernet_driver()`,
    `acquire_ethernet_driver()` after boot) only read the cached slot.
-3. Storage mounts the root on the cached block device. The entropy glue
+3. Storage retains the Virtio device and each PCI inventory, activates
+   queues with the boot CPU mask and selects the [root volume](STORAGE.md).
+   The storage owner checks all retained controllers at shutdown. The entropy glue
    publishes the original source to POSIX after a successful probe.
    `DistributionRuntime` starts networking on the cached Ethernet device.
    The loader retains these references through seal. Only a known absence
@@ -188,11 +237,41 @@ Only the kernel walks the registered callbacks.
    memory), and after the entropy glue holds the device, require the unload to
    be refused. The result is
    `OK_DRIVER_MODULE name=virtio-rng load=pass unload=pass reload=pass unload_refusal=pass`.
+   A selected wired module also unloads and probes again before acquisition.
+   `OK_WIRED unload=pass reload=pass` covers register reset, DMA allocation,
+   release of the first instance and a second publication. Network traffic
+   starts on the retained second instance.
 
 `scripts/qemu_distro.py --require-native` (`xmake qemu-distro --require-native`)
-requires `virtio-blk` and `virtio-net` loaded, `virtio-rng` loaded or absent,
+requires the selected storage module (default `virtio-blk`) and one Ethernet module loaded, `virtio-rng` loaded or absent,
 and on a debug kernel the virtio-rng cycle line; any `state=failed` or `=fail`
 field fails the run.
+
+## PC sound
+
+After seat binding, boot probes Intel HD Audio and Virtio sound. With xHCI,
+`pc-sound0` chooses the newest supported USB stream on prepare, then HDA
+or Virtio as the internal output. A change does not redirect submitted PCM.
+The optional `usb-audio` control accepts `auto`, `usb` or `internal` between
+streams. Without xHCI the service binds the internal output directly.
+The SDK attaches a single output during boot. If there was no playback
+candidate then, hotplug cannot create the first user node later.
+
+The HDA module uses polled CORB/RIRB verbs, bounded connection lists,
+cycle-safe route search and two independent DMA stream descriptors.
+It checks converter PCM capabilities, configures S16LE stereo at 48 kHz
+and periodically senses pins while streaming. Present headphones take
+priority over speakers and line out. The control interface provides
+amplifier level and mute and explicit microphone start, read and stop.
+A stream position older than a buffer lap cannot prove consumption.
+
+USB Audio 1 and 2 use Type I PCM alternate settings and isochronous
+rings. The service accepts stereo S16LE at 48 kHz. Mono devices use
+the left playback channel and duplicate input to stereo. UAC2 requires a
+direct terminal clock. Capture for both drivers is a distribution interface
+(`drivers/audio/controls.hpp`). ABI 108 has no user capture node.
+See [PC device qualification](qualification/PC_DEVICES.md) for bounds,
+remaining integration and guest steps.
 
 ## Virtio sound
 
@@ -201,8 +280,7 @@ the matching hashed playback, PCI and IRQ headers. The module joins the
 rescue and product boot archives and stays out of SimpleFS. Sound hardware
 is optional. The normal QEMU launcher adds it only on request.
 
-After the seat devices, before the code synchronization check, boot tries
-`virtio-snd`. A counted attachment prints
+When Virtio is attached directly the boot report includes
 `OK_AUDIO device=virtio-snd0 attached=pass`. The kernel registers
 `/dev/audio0` after the boot hooks. The user probe checks that it opens.
 A missing device, failed probe or unavailable node leaves boot running.
@@ -362,8 +440,7 @@ The probe retries both with the bounded delays used by
   retained handle can still retry activation.
   On `GET_INFO` the seat also polls the virtio display event. It clears
   bit 0 through checked configuration registers before asking again for
-  the size of scanout 0, retrying failed queries. ABI 102 has no
-  preferred-mode field. The optional read-only
+  the size of scanout 0, retrying failed queries. The driver publishes its size suggestion separately. The optional read-only
   `/dev/virtio-gpu-size` returns one native-endian uint32 per open, the
   latest suggested mode index starting with the initial query, zero for no usable hint. A reader gets an
   atomic snapshot and never touches the control queue. Only the lease
@@ -455,9 +532,9 @@ The probe retries both with the bounded delays used by
   Neither counter measures events lost inside hardware.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
-  descriptors, SET_CONFIGURATION; root-hub devices only; publishes
-  `os.usb.host.v8` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
-  helper. All Virtio PCI transports and xHCI access configuration space
+  descriptors, SET_CONFIGURATION and downstream hub discovery. It publishes
+  `os.usb.host.v10` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  helper, also used by the wired drivers. Virtio PCI, wired Ethernet and xHCI access configuration space
   through `drivers/pci/config.hpp`. The kernel serializes each access across
   modules, including IRQ retries. Command changes use one masked update
   that preserves latched status. Bus mastering starts only after the module
@@ -480,7 +557,8 @@ The probe retries both with the bounded delays used by
   HID bounds synchronous setup on both moving and frozen clocks and
   withdraws earlier nodes when publication fails. Boot skips HID attachment
   on a failed bind.
-- `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
+- `usb-hid` reads report descriptors for keyboards, mice and tablets. Boot
+  keyboard and mouse layouts remain a fallback. It binds to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device
   that is neither but whose report descriptor describes a pointer with
@@ -509,7 +587,7 @@ again, which empties its own queue, and it keeps its place meanwhile.
   out instead: its reports are dropped until eight polls and 50 ms passed
   without one, or 32 were dropped. The state they leave is what the next report
   is compared with.
-- Event Ring Full. The xHCI ring has 64 entries; when nobody polls for long the
+- Event Ring Full. The xHCI ring has 256 entries; when nobody polls for long the
   controller drops events, also completions that carry a buffer. Every device
   with a running interrupt endpoint is reset.
 
@@ -526,39 +604,23 @@ duplicate that waits for the node get them only if the first device
 disconnects, or if its Disable Slot, reset or setup fails.
 
 Seat0 polls during service while a lease is held and on reads. With no
-lease, changes wait for acquisition. Boot alone drives setup synchronously.
-At runtime the host and HID share one outstanding setup or retirement
-request. Each service call submits at most one port reset, command or
-EP0 transfer and returns without waiting. A later call checks for
-completion or the one-second deadline. A port event requests a scan,
-as does the 10 ms timer. Scans resume at the next port. A latched
-connection change retires the old attachment even if the port already
-reads connected.
+lease, changes wait for acquisition. Root setup advances one request
+at a time. The event budget is 16 and a root scan visits eight ports per
+pass. Hub queries, downstream reset and disk discovery do bounded
+synchronous work on the same gate. Port scans continue on later polls.
+Connection change invalidates the old identity even after a fast reconnect.
+Enumeration stops after three failures until a connection change.
 
-One runtime HID service call, including the host, has the following upper
-bounds. They count work under the kernel lock, independent of device latency.
+The host admits eight physical slots, twelve interface records, five
+downstream route nibbles and 64 downstream port records. It validates
+configurations up to 2048 bytes and HID layouts up to 1024 bytes.
+HID interfaces of a composite share EP0 and a generation. Storage uses
+the bulk endpoints of the selected SCSI interface and prefers UAS.
+Each published block object belongs to its original generation. A pull
+makes later I/O fail and a retained reference prevents reuse of that
+publication. The storage service owns device nodes and partition names.
 
-- At most 56 32-bit xHCI register accesses. Up to 16 events cost at most
-  one port read and one interrupt doorbell each, plus two writes for the
-  event dequeue pointer. Four live ports can be checked. A scan reads and
-  acknowledges at most eight ports, with at most one recheck and one
-  submission. A recheck requires a free device slot, so at most three
-  live ports were checked in that case. A class submission uses up to two
-  accesses. Advancing an outstanding request skips the scan. There are
-  at most two monotonic clock samples, and one more while a tablet is read out.
-- Interrupt completions queue buffer indices without copying payloads.
-  Class setup copies at most one 256-byte descriptor or eight slot words.
-  A descriptor request clears at most 256 bytes before DMA.
-  Addressing can clear two 2,112-byte contexts and one 512-byte ring.
-  A setup step writes at most four new TRBs in addition to interrupt
-  replenishment and ring links.
-- The enclosing input poll can then make 13 more port reads and four
-  replenishment writes (73 accesses total), copy up to twelve 64-byte
-  reports and return at most 128 eight-byte input records, limited by the
-  caller's span. A kernel seat pass can call several input polls.
-
-The host supports four configured root devices, one interrupt IN endpoint
-per device and no downstream hubs. Its indices are sparse. Each enumeration
+Its indices are sparse. Each enumeration
 gets a new generation when probing starts. On removal or failed setup the
 host stops reposting transfers, drops buffered reports and issues Disable Slot. The
 completion on the single event ring fences outstanding transfers before the
@@ -873,8 +935,8 @@ and acknowledgement of any rescue write owed by the module. HID stops
 resubmission independently of xHCI, which must acknowledge halt and reset.
 Device waits also time out on a frozen
 clock. DMA storage stays allocated. Any failed
-stop prevents seal. The block module keeps the original disk available
-through the final storage operations and leaves its reset to storage.
+stop prevents seal. The block modules keep all disks available
+through the final storage operations. Storage stops the controllers after seal.
 
 PREPARE tries the network service gate on the calling CPU. A single
 hold covers the TCP owner check and live capability callbacks under the
@@ -967,13 +1029,13 @@ read-only disks and legacy MMIO where clean shutdown is unavailable.
 
 - Display and input modules are never unloaded at run time: seat0 holds
   their devices (and the glue the USB host and class driver) for the rest of
-  the boot. xhci drives root-hub devices only (no hubs, no bulk or
-  isochronous endpoints) and is polled, as are Malta's i8042 and virtio-gpu;
-  virtio-input binds its own handle and PC PS/2 shares both rescue lines.
+  the boot. xHCI is polled, as are Malta's i8042 and virtio-gpu.
+  Virtio input binds its own handle and PC PS/2 shares both rescue lines.
 
-- `virtio-blk` has no exit (the root lives on it); `virtio-net`'s exit refuses
+- `virtio-blk`, `nvme` and `ahci` have no exit because they can own the root.
+  The `virtio-net` exit refuses
   while its link is active or still owns rings after a fault or failed
-  reset. Neither module is unloaded at run time.
+  reset. These modules stay loaded for the boot.
 - An entropy driver that bound its interrupt line can no longer be unloaded:
   the kernel refuses an unload while a bound handler lies in module memory.
 - There is no user-space unload request. `kmodload` issues the

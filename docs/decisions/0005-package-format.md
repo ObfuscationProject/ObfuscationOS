@@ -1,10 +1,12 @@
-# 0005: OKPKG packages, a signed index and symlink generations
+# 0005: OAP packages, a signed index and symlink generations
 
-Date: 2026-12-15. Status: accepted.
+Date: 2026-12-15. Status: accepted. The format was called OKPKG (`.okpkg`)
+until 2026-12-30. It got its present name before the first published
+package, so no tool reads the old one.
 
 ## Decision
 
-- ObfuscationOS has its own package format, `OKPKG 1`: a text manifest
+- ObfuscationOS has its own package format, `OAP 1`: a text manifest
   (identity, layout, every directory, file and relative symlink with its
   mode, size and SHA-256, and the exported commands) followed by the file
   payloads in manifest order. No compression and no archive library.
@@ -23,8 +25,8 @@ Date: 2026-12-15. Status: accepted.
   rename of `cur`) or forward (after it).
 - System packages (the base system) are laid down at their own paths only
   by `pkg bootstrap` on a fresh root: the installer path.
-- The guest tool `pkg` and `lib/okpkg` are static musl C (decision 0001), like
-  the network programs; the host tool `tools/okpkg.py` is the reference
+- The guest tool `pkg` and `lib/oap` are static musl C (decision 0001), like
+  the network programs; the host tool `tools/oap.py` is the reference
   implementation and signs with pure-Python Ed25519.
 
 ## Why
@@ -39,13 +41,13 @@ Date: 2026-12-15. Status: accepted.
   compression and a database library in the guest and imply maintainer
   scripts; the guest has none of these and runs static musl programs. Nix and
   OSTree have the right model (immutable trees, generation switch) but carry
-  a large runtime. OKPKG keeps the generation model with a parser small
+  a large runtime. OAP keeps the generation model with a parser small
   enough to check exhaustively in hosted tests.
 - Signing the index instead of every package (the apt model) keeps one
   signature verification per operation; the per-file hashes in the manifest
   catch a damaged payload, and `pkg verify` rechecks an installed tree.
 - Ed25519 verification is a few hundred lines of C (public-domain TweetNaCl
-  design, written fresh in `lib/okpkg/src/crypto.c`); RSA or ECDSA would need
+  design, written fresh in `lib/oap/src/crypto.c`); RSA or ECDSA would need
   a bignum library.
 - The tools avoid stdio: musl's printf family pulls in long double
   conversions, which MIPS64 N64 cannot link without the binary128 runtime
@@ -53,7 +55,7 @@ Date: 2026-12-15. Status: accepted.
 
 ## Limits and consequences
 
-- OKPKG 1 limits names and exports to 24 bytes, versions to 23, path
+- OAP 1 limits names and exports to 24 bytes, versions to 23, path
   components and archive filenames to 31 and paths to 200. Packages allow
   up to 256 entries, a 64 KiB manifest and a 32 MiB payload (16 MiB before alpha 2, whose `pkg`
   Python needs on LoongArch). The only
@@ -62,6 +64,9 @@ Date: 2026-12-15. Status: accepted.
 - Store packages cannot place files outside their tree (no `/etc` drop-ins);
   configuration ownership and package dependencies are later work.
 - Product images take public keys and signed snapshots for a compatible
-  release track. Disposable keys are confined to qualification fixtures.
+  release track. Host public files carry an explicit tag. The OS repository
+  pins primary and rotation fingerprints separately. Disposable keys are
+  confined to qualification fixtures. The producer catalogue stays private
+  and the guest formats remain unchanged.
 - The installer needs an empty journalled volume. Use `rootfs-blank` on
   the host or `pkg format` on the recovery image with guest e2fsprogs.

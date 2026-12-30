@@ -16,12 +16,16 @@
 
 enum
 {
-    DT_POLLS = 6
+    DT_POLLS = 7
 };
 
 /* Become the manager. Desktops of an earlier sessiond are closed: its
  * sessions ended with it. Returns -1 when the kernel refuses. */
 int dt_open(void);
+
+/* After the runtime directory is ready, before the first shell. */
+void dt_listen(void);
+const char* dt_wayland(void);
 
 /* One request of the session machine. 1: `answer` is complete. 0: not yet,
  * ask again. An answer's display is the desktop's number. */
@@ -41,7 +45,9 @@ int dt_step(uint64_t now, const struct pr_launch* session);
 unsigned dt_poll(struct pollfd out[DT_POLLS]);
 int dt_timeout(int timeout, uint64_t now);
 /* 1: it was one of these programs. */
-int dt_exited(pid_t pid, uint64_t now);
+int dt_exited(pid_t pid, int status, uint64_t now);
+/* The shell has said hello and is not being stopped. */
+int dt_serving(void);
 /* The shell now running, 0 between two. */
 pid_t dt_shell(void);
 /* The session's desktop, 0 without one. */

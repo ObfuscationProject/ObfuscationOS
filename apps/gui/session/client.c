@@ -13,6 +13,13 @@
 #include <stdio.h>
 #include <string.h>
 
+_Static_assert(GUI_LOCALE_EN == 0 && GUI_LOCALE_ZH == 1, "OKSESS1 language");
+_Static_assert(GUI_NAMES_PLAIN == 0 && GUI_NAMES_FUN == 1, "OKSESS1 name style");
+_Static_assert(
+    GUI_WALLPAPER_MOUNTAINS == 0 && GUI_WALLPAPER_PAPER == 1 && GUI_WALLPAPER_PLAIN == 2,
+    "OKSESS1 wallpaper"
+);
+
 int sc_name_valid(const char* name)
 {
     size_t length = strlen(name);
@@ -25,7 +32,7 @@ int sc_name_valid(const char* name)
 
 size_t sc_encode(
     enum sc_request request,
-    const char* user,
+    const char* value,
     unsigned id,
     const void* secret,
     size_t secret_length,
@@ -33,19 +40,49 @@ size_t sc_encode(
     size_t capacity
 )
 {
-    static const char* const verbs[] =
-        {"STATE", "USERS", "ENROLL_LOGIN", "AUTHENTICATE", "LOCK", "UNLOCK", "LOGOUT", "SHUTDOWN", "REBOOT", "WATCH"};
+    if (request == SC_APPEARANCE)
+    {
+        if (!id || !ss_look_valid(value))
+        {
+            return 0;
+        }
+        int size = snprintf(out, capacity, "OKSESS1 APPEARANCE id=%u look=%s\n", id, value);
+        return size > 0 && (size_t)size < capacity ? (size_t)size : 0;
+    }
+    static const char* const verbs[] = {
+        "STATE",
+        "USERS",
+        "ENROLL_LOGIN",
+        "AUTHENTICATE",
+        "LOCK",
+        "UNLOCK",
+        "LOGOUT",
+        "SHUTDOWN",
+        "REBOOT",
+        "WATCH",
+        "APPEARANCE",
+        "FAULT"
+    };
     const int named = request == SC_ENROLL_LOGIN || request == SC_AUTHENTICATE;
     const int numbered = request == SC_LOCK || request == SC_UNLOCK || request == SC_LOGOUT;
     const int secretive = named || request == SC_UNLOCK;
-    if ((named && !sc_name_valid(user)) || (numbered && !id) || (secretive && !secret_length))
+    if ((named && !sc_name_valid(value)) || (numbered && !id) || (secretive && !secret_length))
     {
         return 0;
     }
     size_t used = (size_t)snprintf(out, capacity, "OKSESS1 %s", verbs[request]);
+    if (request == SC_FAULT && used < capacity)
+    {
+        if (!value || !*value || strlen(value) >= SC_NAME
+            || value[strspn(value, "abcdefghijklmnopqrstuvwxyz0123456789-")] || !id || id > 127)
+        {
+            return 0;
+        }
+        used += (size_t)snprintf(out + used, capacity - used, " app=%s signal=%u", value, id);
+    }
     if (named && used < capacity)
     {
-        used += (size_t)snprintf(out + used, capacity - used, " user=%s", user);
+        used += (size_t)snprintf(out + used, capacity - used, " user=%s", value);
     }
     if (numbered && used < capacity)
     {
@@ -177,6 +214,14 @@ void sc_parse(const char* line, struct sc_reply* reply)
             if (number(line, "id=", &reply->id) || !strcmp(reply->text, "shutdown"))
             {
                 reply->kind = SC_EVENT;
+                if (reply->id && !strncmp(body, "EVENT locked id=", 16))
+                {
+                    const char* look = strchr(body + 16, ' ');
+                    if (look && !strncmp(look, " look=", 6) && ss_look_valid(look + 6))
+                    {
+                        memcpy(reply->look, look + 6, sizeof(reply->look));
+                    }
+                }
             }
         }
     }
@@ -190,7 +235,7 @@ int sc_start(
     struct sc_call* call,
     const char* path,
     enum sc_request request,
-    const char* user,
+    const char* value,
     unsigned id,
     const void* secret,
     size_t secret_length
@@ -199,7 +244,7 @@ int sc_start(
     char line[SC_LINE];
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     sc_stop(call);
-    size_t size = sc_encode(request, user, id, secret, secret_length, line, sizeof(line));
+    size_t size = sc_encode(request, value, id, secret, secret_length, line, sizeof(line));
     if (!size || strlen(path) >= sizeof(address.sun_path))
     {
         gui_wipe(line, sizeof(line));

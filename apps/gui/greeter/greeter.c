@@ -65,14 +65,33 @@ static void check(gr_app* app, enum sc_request request)
     layout(app, 0);
 }
 
-void gr_begin(gr_app* app, int lock, unsigned session, const char* user)
+static void appearance(gr_app* app, const char* look)
+{
+    if (ss_look_valid(look))
+    {
+        gui_names_configure((gui_name_style)(look[1] - '0'), (gui_locale)(look[0] - '0'));
+        app->wallpaper = look[2] - '0';
+    }
+    else
+    {
+        gui_names_configure(app->system_style, app->system_locale);
+        app->wallpaper = app->system_wallpaper;
+    }
+}
+
+void gr_begin(gr_app* app, int lock, unsigned session, const char* user, const char* look)
 {
     app->loading = app->editing = app->retry_users = 0;
     app->enrollment_error = GR_NOTHING;
+    if (app->session && !(lock && session))
+    {
+        appearance(app, NULL);
+    }
     app->session = session;
     snprintf(app->lock_user, sizeof(app->lock_user), "%s", user && sc_name_valid(user) ? user : "");
     if (lock && session)
     {
+        appearance(app, look);
         enter(app, GR_LOCK, GR_NOTHING);
         return;
     }
@@ -128,9 +147,9 @@ static void failed(gr_app* app, enum gr_message message)
         enter(app, app->mode, GR_POWER_FAILED);
         return;
     }
-    if (app->running == SC_ENROLL_LOGIN && message != GR_NAME_TAKEN)
+    if (app->running == SC_ENROLL_LOGIN && message != GR_NAME_TAKEN && message != GR_DENIED)
     {
-        gr_begin(app, 0, 0, NULL); /* The account may already be durable. */
+        gr_begin(app, 0, 0, NULL, NULL); /* The account may already be durable. */
         app->enrollment_error = message;
         return;
     }
@@ -214,7 +233,11 @@ static void apply_users(gr_app* app)
     app->user_count = app->pending_users;
     memcpy(app->users, app->snapshot, (size_t)app->user_count * SC_NAME);
     enum gr_message message = app->enrollment_error;
-    if (app->user_count)
+    if (app->first_start && app->user_count == 1 && !strcmp(app->users[0], "root"))
+    {
+        enter(app, GR_ENROLL, message);
+    }
+    else if (app->user_count)
     {
         /* A timed-out enrollment can commit after an empty snapshot. */
         app->enrollment_error = GR_NOTHING;
@@ -323,6 +346,7 @@ int gr_event(gr_app* app, const struct sc_reply* event)
         {
             app->lock_user[0] = 0; /* a session this greeter did not open */
         }
+        appearance(app, event->look);
         app->session = event->id;
         app->wanted = -1;
         enter(app, GR_LOCK, GR_NOTHING);
@@ -335,7 +359,7 @@ int gr_event(gr_app* app, const struct sc_reply* event)
         !strcmp(event->text, "ended") && (app->mode == GR_OPENING || app->mode == GR_LOCK) && event->id == app->session
     )
     {
-        gr_begin(app, 0, 0, NULL);
+        gr_begin(app, 0, 0, NULL, NULL);
     }
     else
     {
@@ -431,6 +455,13 @@ static void next_field(gui_widget* widget, int index, void* user)
     gui_focus(&app->ui, widget == app->name_entry ? app->secret_field : app->again_field);
 }
 
+static void switch_enrollment(gui_widget* widget, int index, void* user)
+{
+    (void)widget, (void)index;
+    gr_app* app = user;
+    enter(app, app->mode == GR_LOGIN ? GR_ENROLL : GR_LOGIN, GR_NOTHING);
+}
+
 static void choose_user(gui_widget* widget, int index, void* user)
 {
     (void)widget;
@@ -494,7 +525,8 @@ static void switch_language(gui_widget* widget, int index, void* user)
 
 static int card_width(const gr_app* app)
 {
-    return app->width - 32 < OK_THEME_CARD_WIDTH ? app->width - 32 : OK_THEME_CARD_WIDTH;
+    int width = app->large ? 540 : OK_THEME_CARD_WIDTH;
+    return app->width - 32 < width ? app->width - 32 : width;
 }
 
 static int card_x(const gr_app* app)
@@ -662,6 +694,16 @@ static int build_form(gr_app* app, int preserve)
         {
             return -1;
         }
+        if (app->mode != GR_LOCK && app->user_count == 1 && !strcmp(app->users[0], "root"))
+        {
+            go->width = (width - 12) / 2;
+            const char* other =
+                app->mode == GR_LOGIN ? gui_text("Create account", "创建账户") : gui_text("Back to login", "返回登录");
+            if (!gui_button(ui, x + width - go->width, y, go->width, FIELD, other, switch_enrollment, app))
+            {
+                return -1;
+            }
+        }
         go->primary = 1;
         first = app->mode == GR_ENROLL && (!app->name[0] || app->message == GR_NAME_TAKEN) ? app->name_entry
                                                                                            : app->secret_field;
@@ -773,6 +815,48 @@ static void close_fonts(gui_fontset** fonts)
     *fonts = NULL;
 }
 
+int gr_size(gr_app* app, int large)
+{
+    if (app->large == large)
+    {
+        return 0;
+    }
+    gui_fontset* ui = gui_font_data_open(app->data, GUI_FACE_UI, large ? 18 : 15);
+    gui_fontset* bold = gui_font_data_open(app->data, GUI_FACE_BOLD, large ? 18 : 15);
+    gui_fontset* small = gui_font_data_open(app->data, GUI_FACE_UI, large ? 16 : 13);
+    if (!ui || !bold || !small)
+    {
+        close_fonts(&ui);
+        close_fonts(&bold);
+        close_fonts(&small);
+        return -1;
+    }
+    if (app->name_entry)
+    {
+        snprintf(app->name, sizeof(app->name), "%s", app->name_entry->text);
+    }
+    gui_fontset *old_ui = app->ui_fonts, *old_bold = app->bold, *old_small = app->small;
+    app->ui_fonts = ui;
+    app->bold = bold;
+    app->small = small;
+    app->large = large;
+    if (layout(app, 1))
+    {
+        app->ui_fonts = old_ui;
+        app->bold = old_bold;
+        app->small = old_small;
+        app->large = !large;
+        close_fonts(&ui);
+        close_fonts(&bold);
+        close_fonts(&small);
+        return -1;
+    }
+    close_fonts(&old_ui);
+    close_fonts(&old_bold);
+    close_fonts(&old_small);
+    return 0;
+}
+
 int gr_resize(gr_app* app, int width, int height)
 {
     if (width <= 0 || height <= 0 || app->layout_failed)
@@ -788,7 +872,9 @@ int gr_resize(gr_app* app, int width, int height)
     app->width = width;
     app->height = height;
     app->compact = compact;
-    if (!clock || !date || layout(app, 1))
+    /* gr_begin (or gr_restore for replay) builds the initial form. Only
+     * a later resize has widgets and focus to preserve. */
+    if (!clock || !date || (app->clock && layout(app, 1)))
     {
         app->width = old_width;
         app->height = old_height;
@@ -801,9 +887,6 @@ int gr_resize(gr_app* app, int width, int height)
     close_fonts(&app->date);
     app->clock = clock;
     app->date = date;
-    free(app->backdrop);
-    app->backdrop = NULL;
-    app->backdrop_wallpaper = -1;
     return 0;
 }
 
@@ -811,7 +894,9 @@ int gr_init(gr_app* app, const gui_font_data* fonts, int width, int height, int 
 {
     memset(app, 0, sizeof(*app));
     app->data = fonts;
-    app->wallpaper = wallpaper;
+    app->system_style = gui_names_style();
+    app->system_locale = gui_names_locale();
+    app->system_wallpaper = app->wallpaper = wallpaper;
     app->wanted = -1;
     app->ui_fonts = gui_font_data_open(fonts, GUI_FACE_UI, 15);
     app->bold = gui_font_data_open(fonts, GUI_FACE_BOLD, 15);
@@ -836,7 +921,6 @@ void gr_free(gr_app* app)
     {
         close_fonts(sets[index]);
     }
-    free(app->backdrop);
     memset(app, 0, sizeof(*app));
 }
 
@@ -906,6 +990,10 @@ void gr_key(gr_app* app, const gui_key* key)
         else
         {
             clear_secrets(app);
+            if (app->mode == GR_LOCK && app->secret_field)
+            {
+                gui_focus(&app->ui, app->secret_field);
+            }
             app->message = GR_NOTHING;
             app->ui.dirty = 1;
         }
@@ -1063,6 +1151,18 @@ static const char* subtitle_text(const gr_app* app)
     switch (app->mode)
     {
         case GR_ENROLL:
+            if (app->user_count)
+            {
+                if (app->first_start)
+                {
+                    return gui_text("Use the same name and password to resume.", "请使用原账户名和口令继续。");
+                }
+                return gui_text("Enter the current root password.", "请输入 root 当前的口令。");
+            }
+            if (getenv("OK_KEYBOARD") && !strcmp(getenv("OK_KEYBOARD"), "gb"))
+            {
+                return gui_text("UK keyboard · ASCII passwords, 1–128 bytes", "英式键盘，口令为 1–128 个 ASCII 字符。");
+            }
             return gui_text("US keyboard · ASCII passwords, 1–128 bytes", "美式键盘，口令为 1–128 个 ASCII 字符。");
         case GR_LOCK:
             return gui_text("Locked. Enter the password to go on.", "已锁定，输入口令继续。");
@@ -1146,46 +1246,6 @@ static void waiting_text(const gr_app* app, char* out, size_t capacity)
     }
 }
 
-static void draw_backdrop(gr_app* app, gui_canvas* canvas)
-{
-    /* The first canvas has the fitted layer size and already owns its picture. */
-    if (!app->backdrop && app->backdrop_wallpaper == -1)
-    {
-        app->backdrop_wallpaper = -2;
-        if ((size_t)app->width <= SIZE_MAX / 4 / (size_t)app->height)
-        {
-            app->backdrop = malloc((size_t)app->width * (size_t)app->height * 4);
-        }
-    }
-    if (!app->backdrop)
-    {
-        gui_fill(
-            canvas,
-            0,
-            0,
-            app->width,
-            app->height,
-            gui_wallpaper_light(app->wallpaper) ? OK_THEME_PAPER : OK_THEME_INK
-        );
-        return;
-    }
-    if (app->backdrop_wallpaper != app->wallpaper)
-    {
-        gui_canvas cached;
-        gui_canvas_init(&cached, app->backdrop, app->width, app->height, app->width);
-        gui_wallpaper_draw(&cached, app->wallpaper, NULL);
-        app->backdrop_wallpaper = app->wallpaper;
-    }
-    for (int row = canvas->clip_y0; row < canvas->clip_y1; ++row)
-    {
-        memcpy(
-            canvas->pixels + (size_t)row * (size_t)canvas->stride + canvas->clip_x0,
-            app->backdrop + (size_t)row * (size_t)app->width + canvas->clip_x0,
-            (size_t)(canvas->clip_x1 - canvas->clip_x0) * 4
-        );
-    }
-}
-
 static void draw_labels(gr_app* app, gui_canvas* canvas)
 {
     const struct
@@ -1253,6 +1313,16 @@ gui_rect gr_card_area(const gr_app* app)
     return (gui_rect){card_x(app), app->card_y, card_width(app), app->card_height};
 }
 
+gui_rect gr_busy_area(const gr_app* app)
+{
+    /* Only the elapsed time and the five seals change between busy ticks. */
+    gui_rect area = gr_card_area(app);
+    int header = head_height(app) + 12;
+    area.y += header;
+    area.height -= header;
+    return area;
+}
+
 void gr_draw(gr_app* app, gui_canvas* canvas)
 {
     if (app->layout_failed || app->width != canvas->width || app->height != canvas->height)
@@ -1261,7 +1331,7 @@ void gr_draw(gr_app* app, gui_canvas* canvas)
         return;
     }
     const int light = gui_wallpaper_light(app->wallpaper);
-    draw_backdrop(app, canvas);
+    gui_wallpaper_draw(canvas, app->wallpaper, NULL);
     char text[160];
     snprintf(text, sizeof(text), "%02d:%02d", app->now.tm_hour, app->now.tm_min);
     int y = app->compact ? 12 : 40;
@@ -1322,10 +1392,11 @@ void gr_draw(gr_app* app, gui_canvas* canvas)
                 canvas,
                 app->small,
                 last->y + FIELD + 7,
-                gui_text(
-                    "root, the administrator, starts with the same password.",
-                    "管理员账户 root 的初始口令与此相同。"
-                ),
+                app->user_count ? gui_text("The new account will share root’s password.", "新账户将使用 root 的口令。")
+                                : gui_text(
+                                      "root, the administrator, starts with the same password.",
+                                      "管理员账户 root 的初始口令与此相同。"
+                                  ),
                 OK_THEME_MUTED
             );
         }

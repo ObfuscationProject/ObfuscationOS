@@ -5,13 +5,63 @@
 int window_ioctl(int fd, unsigned long command, void* record);
 
 #define ioctl window_ioctl
+#define gui_message test_message
+#define gui_reporting test_reporting
 #define main terminal_main
 #include "../../apps/gui/terminal/main.c"
 #undef main
 #undef ioctl
+#include "../idle_clock.h"
+
 #include <assert.h>
 
 static int reports, interval, watched;
+
+int gui_fontset_line_height(const gui_fontset* fonts)
+{
+    (void)fonts;
+    return 16;
+}
+
+int gui_fontset_ascent(const gui_fontset* fonts)
+{
+    (void)fonts;
+    return 12;
+}
+
+int gui_text_caret_x(gui_fontset* fonts, const char* text, size_t length, size_t offset)
+{
+    (void)fonts, (void)text, (void)length;
+    return (int)offset;
+}
+
+static void search_field(void)
+{
+    struct terminal t = {.view = {.width = 560, .height = 400}};
+    assert(!vt_init(&t.term, 10, 3));
+    assert(!term_search_init(&t.search, &t.view, &t.term, &t.select, &t.scrollback));
+    const char* line = "你好\r\nnext\r\nthird\r\nlast";
+    vt_write(&t.term, (const uint8_t*)line, strlen(line));
+    open_search(&t);
+    gui_text_state state = {0};
+    assert(text_state(&t, &state) && !state.terminal && !state.length);
+    gui_text_edit edit = {.preedit = "ni", .preedit_length = 2};
+    text_edit(&t, &edit);
+    assert(!t.preedit.length && t.search.ui.preedit.length == 2);
+    edit = (gui_text_edit){.commit = "你", .commit_length = 3, .preedit = ""};
+#ifdef OK_GUI_NATIVE
+    assert(gui_ui_text_reserve(&t.search.ui, &edit));
+    edit.prepared = 1;
+#endif
+    text_edit(&t, &edit);
+    assert(t.search.bar.count == 1 && t.scrollback == 1 && t.select.from.col == 0 && t.select.to.col == 2);
+    assert(text_state(&t, &state) && state.length == 3 && !strcmp(state.text, "你"));
+    assert(!t.queue && !t.pending_length);
+    assert(gui_find_key(&t.search.bar, &(gui_key){.sym = GUI_KEY_ESCAPE, .pressed = 1}));
+    assert(!t.search.bar.mode && !text_state(&t, &state));
+    term_search_free(&t.search);
+    vt_free(&t.term);
+}
 
 void gui_message(const char* format, ...)
 {
@@ -152,6 +202,7 @@ static int arrived(const char* text)
 
 int main(void)
 {
+    search_field();
     gui_text_state state;
     term.master = -1;
     assert(!text_state(&term, &state));
@@ -189,6 +240,7 @@ int main(void)
     failure = 0;
     timer(&term);
     assert(!interval && !term.queue_length && !term.pending_length && arrived("你b"));
+    idle_quiet(interval ? interval : -1);
 
     /* A key without converted text is no second conversion: it goes behind. */
     failure = EAGAIN;
@@ -251,6 +303,7 @@ int window_ioctl(int fd, unsigned long command, void* record)
 /* The compositor's text input cannot see a hidden line, so it gets no field. */
 int main(void)
 {
+    search_field();
     struct terminal term = {.master = 8, .view = {.cols = 80}};
     gui_text_state state;
     assert(!text_state(&term, &state));

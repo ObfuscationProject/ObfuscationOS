@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -41,7 +42,18 @@ class NativeShutdownStorageTests(unittest.TestCase):
                             '-fsanitize=undefined', '-fno-sanitize-recover=all',
                             '-I', str(temporary / 'include'), '-I', str(sdk / 'include'),
                             str(ROOT / 'tests/native_shutdown_storage_tests.cpp'), '-o', str(binary)], check=True)
-            result = subprocess.run([str(binary)], capture_output=True, timeout=8, check=True)
+            sys.path.insert(0, str(ROOT / "tools"))
+            from partition_image import pack
+            blank, root = temporary / "blank", temporary / "root"
+            blank.write_bytes(bytes(4096))
+            root.write_bytes(bytes(1080) + b"\x53\xef" + bytes(4096 - 1082))
+            images = []
+            for scheme, sector in (("mbr", 512), ("gpt", 4096)):
+                image = temporary / scheme
+                pack(image, [blank, root], scheme, sector)
+                images.append(image)
+            result = subprocess.run([str(binary), *images], capture_output=True, timeout=8)
+            self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'ordering and sticky failure controls passed', result.stdout)
 
 

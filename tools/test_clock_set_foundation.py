@@ -15,6 +15,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'tools/jbd2'), str(ROOT/'tools'), str(ROOT/'scripts')]
 from native_support import ARCH_TRIPLES, QEMU, snapshot_sdk, validate_sdk
+from kernel_sdk import MODULE_ABI
 from qemu_distro import command_for
 from clock_set_evidence import validate_clock_set
 
@@ -60,8 +61,8 @@ def main():
         cxx, ar, objcopy = [Path(str(prefix)+suffix) for suffix in ('g++','ar','objcopy')]
         sdk = out/'sdk'
         manifest, sdk_hash = snapshot_sdk(args.kernel_sdk,sdk,args.arch,cxx,args.mode)
-        if manifest['abi_version'] != 31: raise ValueError('exact SDK31 required')
-        report.update(sdk_manifest_sha256=sdk_hash,sdk_abi=31,compiler=manifest['compiler'])
+        if manifest['abi_version'] != MODULE_ABI: raise ValueError(f'exact SDK{MODULE_ABI} required')
+        report.update(sdk_manifest_sha256=sdk_hash,sdk_abi=MODULE_ABI,compiler=manifest['compiler'])
         native = args.native_runner.resolve(); native_identity = read(args.native_identity)
         if native_identity.get('status') != 'built-not-executed' or native_identity.get('sdk_manifest_sha256') != sdk_hash:
             raise ValueError('native artifact SDK identity admission failed')

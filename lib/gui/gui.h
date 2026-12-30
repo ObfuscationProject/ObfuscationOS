@@ -7,7 +7,7 @@
  *   utf8.c     UTF-8 decoding/encoding and terminal cell widths
  *   text.c     fonts (FreeType), shaping with fallback (HarfBuzz), glyph cache
  *   edit.c     cluster and word boundaries, editing shortcuts, pasted text
- *   keymap.c   evdev key codes to key symbols and UTF-8 (built-in US layout)
+ *   keymap.c   evdev key codes to key symbols and UTF-8 (US and UK ASCII layouts)
  *   widget.c   label, button, text entry, list, scroll view, menu, segmented
  *              toggle; focus and pointer routing
  *   chrome.c   the window's title bar, border and status bar (theme.h)
@@ -66,6 +66,7 @@ extern "C"
         gui_rect bounds; /* painting limit, also after a widget resets its clip */
         /* Clip rectangle; every drawing call stays inside it. */
         int clip_x0, clip_y0, clip_x1, clip_y1;
+        int contrast, reduced_motion;
     } gui_canvas;
 
     void gui_canvas_init(gui_canvas* canvas, uint32_t* pixels, int width, int height, int stride);
@@ -278,6 +279,7 @@ extern "C"
     typedef struct gui_glyph
     {
         uint16_t font;
+        uint16_t rtl;
         uint32_t id;
         int64_t x;        /* pen position + horizontal offset, 26.6 */
         int64_t pen;      /* pen position before the glyph, 26.6 */
@@ -312,10 +314,22 @@ extern "C"
     int gui_text_caret_x(gui_fontset* fonts, const char* utf8, size_t length, size_t offset);
     /* Byte offset of the cluster boundary nearest to pixel x. */
     size_t gui_text_offset_at(gui_fontset* fonts, const char* utf8, size_t length, int x);
-    /* gui_draw_text of a string whose bytes [from, to) are selected: the
-     * selection's box is `height` high from `top`, ink with paper text with the
-     * focus, aged without (as a list's). `newline` extends it past the end of
-     * the text, for a selected line end. */
+    /* One ink per UTF-8 byte. Clusters take the ink of their first byte. */
+    void gui_draw_colored_text(
+        gui_canvas* canvas,
+        gui_fontset* fonts,
+        int x,
+        int baseline,
+        int top,
+        int height,
+        const char* utf8,
+        size_t length,
+        size_t from,
+        size_t to,
+        int focused,
+        int newline,
+        const uint32_t* inks
+    );
     void gui_draw_selected_text(
         gui_canvas* canvas,
         gui_fontset* fonts,
@@ -383,6 +397,7 @@ extern "C"
         GUI_MOD_CAPS = 2u,
         GUI_MOD_CTRL = 4u,
         GUI_MOD_ALT = 8u,
+        GUI_MOD_SUPER = 16u,
     };
 
     typedef struct gui_key
@@ -402,11 +417,28 @@ extern "C"
      * event for them; returns the updated mask. */
     uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
 
-    /* Key repeat (repeat.c): times are monotonic milliseconds. */
+    /* Prefix navigation is event based so replay needs no clock. */
+    typedef struct gui_prefix
+    {
+        char text[64];
+    } gui_prefix;
+
+    typedef const char* (*gui_row_name)(void* context, int row);
+    int gui_prefix_key(
+        gui_prefix* prefix,
+        const gui_key* key,
+        int selected,
+        int count,
+        gui_row_name name,
+        void* context
+    );
+
     typedef struct gui_ui gui_ui;
 
+    /* Key repeat (repeat.c): times are monotonic milliseconds. */
     typedef struct gui_repeat
     {
+        int qwertz, wheel;
         int rate, delay; /* per second, ms: wl_keyboard.repeat_info */
         int held;
         uint32_t code;
@@ -488,6 +520,7 @@ extern "C"
         char text[512];
         size_t length;
         int begin, end;
+        int dark;
     } gui_preedit;
 
     void gui_preedit_set(gui_preedit* preedit, const gui_text_edit* edit);
@@ -554,6 +587,7 @@ extern "C"
         int marked;
         int scroll_x; /* entry: horizontal scroll in pixels */
         /* list and menu */
+        const char* empty_text; /* borrowed, never a selectable row */
         char** items;
         int item_count, item_capacity, selected, top;
         int pressed;
@@ -582,9 +616,13 @@ extern "C"
         int (*content_text_edit)(gui_widget* scroll, const gui_text_edit* edit, void* user, int reserve_only);
         /* menu: the button that opens it */
         gui_widget* anchor;
+        int hidden_rows;
+        gui_row_name row_name; /* optional visible-to-source mapping */
+        void (*draw_row)(gui_widget*, gui_canvas*, int item, int y, int baseline, uint32_t colour);
+        void (*paint)(gui_widget*, gui_canvas*, int focused);
     };
 
-#define GUI_MAX_WIDGETS 32
+#define GUI_MAX_WIDGETS 48
 
     struct gui_ui
     {
@@ -592,7 +630,8 @@ extern "C"
         gui_fontset* bold; /* optional: primary buttons, the selected segment */
         gui_widget widgets[GUI_MAX_WIDGETS];
         int count;
-        int focus;                      /* index or -1 */
+        int focus; /* index or -1 */
+        gui_prefix prefix;
         int menu_open;                  /* index of the open menu or -1 */
         int menu_managed, menu_pending; /* wait for the window to accept the opening picture */
         int menu_popup;                 /* drawn in a separate native window */
@@ -606,6 +645,7 @@ extern "C"
         gui_widget* reserved;
         size_t reserved_from, reserved_to, reserved_length;
         unsigned revision, reserved_revision;
+        int dark, reduced_motion, rtl;
     };
 
     void gui_ui_init(gui_ui* ui, gui_fontset* fonts);
@@ -663,6 +703,8 @@ extern "C"
     int gui_list_add(gui_widget* widget, const char* text);
     int gui_row_height(gui_ui* ui); /* of a list; its box is 4 px higher than its rows */
     void gui_list_clear(gui_widget* widget);
+    /* Restore the nearest row and keep it in view after replacing list contents. */
+    void gui_list_restore(gui_widget* list, int row, int top);
     void gui_focus(gui_ui* ui, gui_widget* widget);
     gui_widget* gui_focused(gui_ui* ui);
     void gui_scroll_to(gui_widget* scroll, int offset);
@@ -671,6 +713,8 @@ extern "C"
 
     void gui_ui_draw(gui_ui* ui, gui_canvas* canvas);
     void gui_ui_draw_menu(gui_ui* ui, gui_canvas* canvas);
+    /* Cycle through answers in visual order starting with the safe answer. */
+    void gui_answer_key(gui_ui* ui, const gui_key* key, gui_widget* const* answers, int count);
     /* Returns 0 for an unused key, 1 when consumed, -1 for a failed copy or cut.
      * Tab and Shift+Tab move the focus. */
     int gui_ui_key(gui_ui* ui, const gui_key* key);
@@ -741,6 +785,17 @@ extern "C"
     void gui_chrome_close(gui_chrome* chrome);
     /* The status bar along the bottom (OK_THEME_STATUS_HEIGHT), 12 px muted. */
     void gui_chrome_status(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* text);
+
+    /* A confirmation needs the complete instruction in the painted area. */
+    static inline int gui_status_complete(const gui_canvas* canvas, int text_width)
+    {
+        int border = OK_THEME_BORDER_WINDOW;
+        int top = canvas->height - border - OK_THEME_STATUS_HEIGHT;
+        return text_width > 0 && text_width + 2 * (border + 12) <= canvas->width && top >= GUI_CONTENT_Y
+               && canvas->bounds.x <= border && canvas->bounds.x + canvas->bounds.width >= canvas->width - border
+               && canvas->bounds.y <= top && canvas->bounds.y + canvas->bounds.height >= canvas->height - border;
+    }
+
 #ifdef OK_GUI_SERVER_FRAME
     /* The native frame and its hit targets lie outside the canvas. */
     void gui_window_set_document(gui_window* window, const char* name, const char* document);
@@ -851,6 +906,9 @@ int gui_chrome_hit(int width, int x, int y);
     int gui_document_open(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
     /* Refuses a link, and is saved with mode 0600 even when the old file was shared. */
     int gui_document_open_private(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
+    /* Pin a Save As destination without reading its contents. ENOENT pins an absent name. */
+    int gui_document_prepare(gui_document** out, const char* path);
+    int gui_document_changed(const gui_document* doc, const char* path);
     int gui_document_save(gui_document* doc, const char* path, const void* data, size_t length);
     void gui_document_close(gui_document* doc);
     /* Refuse a final symbolic link. */
@@ -858,6 +916,8 @@ int gui_chrome_hit(int width, int x, int y);
     /* Publish only into a vacant name. Moves are within one directory; a folder
      * needs a kernel that refuses an occupied name while it renames (EOPNOTSUPP). */
     int gui_durable_create(const char* path, const void* data, size_t length);
+    /* A new 0600 file in a pinned directory. */
+    int gui_private_create_at(int directory, const char* leaf, const void* data, size_t length);
     int gui_move_file(const char* from, const char* to);
     /* One name made or taken away, on the disk when they return. */
     int gui_make_directory(const char* path);
@@ -904,6 +964,7 @@ int gui_chrome_hit(int width, int x, int y);
     /* Loads the settings and registry (NULL: the default paths or environment);
      * 0 or an errno value of the registry (names fall back then). */
     int gui_names_load(const char* registry, const char* settings);
+    int gui_appearance_load(char* wallpaper, size_t capacity);
     /* The display name of `id` in the configured style and locale, else
      * `fallback`. Loads on first use. */
     const char* gui_display_name(const char* id, const char* fallback);
@@ -939,6 +1000,32 @@ int gui_chrome_hit(int width, int x, int y);
     int gui_settings_set(const char* const* keys, const char* const* values, int count);
     /* Also reports whether rename succeeded, even on a later sync error. */
     int gui_settings_set_result(const char* const* keys, const char* const* values, int count, int* replaced);
+
+    typedef struct gui_settings_view gui_settings_view;
+
+    /* The callback can read other keys from the same layers as the appearance. */
+    int gui_appearance_visit(
+        char* wallpaper,
+        size_t capacity,
+        void (*visit)(void*, const gui_settings_view*),
+        void* context
+    );
+
+    /* Prepare replacement values from the current file while holding its lock. */
+    typedef struct gui_settings_edit
+    {
+        int (*prepare)(void* context, const gui_settings_view* view);
+        void* context;
+    } gui_settings_edit;
+
+    int gui_settings_lookup(const gui_settings_view* view, const char* key, char* value, size_t capacity);
+    int gui_settings_apply(
+        const char* const* keys,
+        const char* const* values,
+        int count,
+        int* replaced,
+        const gui_settings_edit* edit
+    );
 
     /* ---- wallpapers (wallpaper.c) ----------------------------------------------- */
 
@@ -1031,6 +1118,11 @@ int gui_chrome_hit(int width, int x, int y);
         gui_ui* widgets;
         const gui_text_recipient* recipient;
         int text_cursor;
+        int resizable;
+        unsigned* pointer_mods;      /* Effective modifiers at a pointer event. */
+        const int* capture_shortcut; /* Settings is learning a chord. */
+        void (*screenshot)(void* user, int action);
+        void (*key_cancel)(void* user); /* Cancel any pending chord. */
     } gui_window_handlers;
 
     uint64_t gui_now_ms(void); /* CLOCK_MONOTONIC */
@@ -1049,6 +1141,9 @@ int gui_chrome_hit(int width, int x, int y);
     int gui_window_watch(gui_window* window, int fd, short events);
     void gui_window_unwatch(gui_window* window, int fd);
     void gui_window_redraw(gui_window* window);
+#ifdef OK_GUI_NATIVE
+    void gui_window_preferences(gui_window* window);
+#endif
     void gui_window_damage(gui_window* window, const gui_damage* changed);
     /* Call handlers.timer every `interval_ms` (0 stops it); the loop's poll
      * timeout, so a tick may come late but never early. */

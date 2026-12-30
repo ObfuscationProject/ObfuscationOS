@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/jbd2"))
 from journalled_directory_mode_cut_protocol import validate_cut
+from kernel_sdk import MODULE_ABI
 
 
 FACTS = dict(block_size=1024, feature_masks=[4, 0x42, 0x400], journal_start=0,
@@ -17,7 +18,7 @@ SECTORS = (None, 17431, 17433, 17435, 17439, None, 17437, None, 13, None,
            17429, None, None, 13, 27, None, 17429, None, 13, None)
 INODE = b"JDMODE_INODE io=15 inode=14 mode=17896 uid=1000 gid=1000 ctime_sec=1700000000 ctime_nsec=123456789 version=3"
 HEADER = [
-    b"JDMODE_FIXTURE_BEGIN scope=actual-musl-user-mode sdk=31 sdk-only=1 uid=1000 clock=in-range",
+    f"JDMODE_FIXTURE_BEGIN scope=actual-musl-user-mode sdk={MODULE_ABI} sdk-only=1 uid=1000 clock=in-range".encode(),
     b"OK_NATIVE_MEMORY stage=prepare source=firmware status=pass image_begin=0x0000000000100000 image_end=0x0000000002000000 limit=1024",
     b"JDMODE_STORAGE virtio=1 policy=maintained-noatime aliases=2 root=archive clock=administrator-software",
     b"",
@@ -25,7 +26,7 @@ HEADER = [
     b"OK_NATIVE scope=hardware init=loaded",
     b"JDMODE_CREDENTIALS uid=1000 euid=1000 gid=1000 egid=1000 before-entry=1 personality=linux",
     b"OK_NATIVE scope=hardware timer=preempted",
-    b"JDMODE_USER_BEGIN uid=1000 sdk=31 scope=actual-musl-syscalls",
+    b"JDMODE_USER_BEGIN uid=1000 scope=actual-musl-syscalls",
     b"JDMODE_OP_BEGIN ordinal=1 name=chmod",
 ]
 
@@ -149,7 +150,7 @@ class CutEvidenceTests(unittest.TestCase):
             self.reject(data.replace(line, b"", 1))
             self.reject(data.replace(line, line * 2, 1))
             self.reject(data.replace(line, b"prefix " + line, 1))
-        for old, new in ((b"sdk=31", b"sdk=30"), (b"uid=1000", b"uid=0"),
+        for old, new in ((f"sdk={MODULE_ABI}".encode(), b"sdk=31"), (b"uid=1000", b"uid=0"),
                          (b"clock=in-range", b"clock=negative"), (b"before-entry=1", b"before-entry=0"),
                          (b"ordinal=1 name=chmod", b"ordinal=2 name=chmod"),
                          (b"name=chmod", b"name=fchmod"), (b"source=firmware pages=", b"source=linker pages="),

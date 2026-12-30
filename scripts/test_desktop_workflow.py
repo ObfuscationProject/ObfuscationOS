@@ -12,19 +12,27 @@ First boot
              administrator, root, is made with the same password
   network    the panel shows the network up and the machine's clock (QEMU's
              RTC runs --clock-offset ahead of the host)
+  screenshot  the chooser against its reference, then a native PNG in Files and on disk
   administrator  `admin` in the terminal: a wrong password, then the right one;
              the command's exit status; a root shell; a client that is ended
              restores its terminal and takes its command along
+  packages    launch Package Manager and compare its catalogue with the reference
+  calculator  evaluate a decimal expression and check its window against the reference
+  password   Settings changes the first user's password, passwd changes it
+             again. The old password must fail at unlock
   fetch      in the terminal, a file from the HTTP server by name; a word of
              the terminal's output is copied
   chinese    in the editor, a sentence typed in pinyin, then the paste; saved,
              closed, opened again from the launcher
+  viewer     open the sample, rotate it, check actual size and fit against the hosted renderer
   runaway    the task manager finds a busy loop and ends it
-  lock       while locked, a program of the session that starts and maps a
+  fault      Files shows a new file from Terminal, stops on SIGSEGV and reopens from its notice
+  lock       the lock screen follows the user's language, names and wallpaper.
+             While locked, a program of the session that starts and maps a
              window is offered no clipboard and the greeter pastes nothing; a
              wrong password, then the right one; the clipboard is back
   accounts   a second, ordinary account, made on the serial console, which has
-             a login of its own
+             a login of its own after an administrator reset
   ordinary   that account logs in after a log out. It cannot signal the
              administrator's program from a shell nor in the task manager, nor
              read the seat's input or display, nor the first user's files
@@ -35,9 +43,9 @@ Second boot, same disk
 
 On the host debugfs reads the document and the fetched file. The pointer
 is the same tablet as in the launcher. Every frame
-of the greeter, the desktop and the editor is drawn again by the hosted
-reference and compared by digest; the editor's window and the login screens
-also by pixel in a screendump. The candidate window is only pictured here
+of the greeter, desktop, calculator and editor is drawn again by the hosted
+reference and compared by digest. The calculator and editor windows and
+login screens are also checked pixel by pixel in a screendump. The candidate window is only pictured here
 (scripts/test_input_method.py compares it). No password may appear on
 the serial console.
 """
@@ -71,16 +79,16 @@ from qemu_desktop import SIZES, check_smp, desktop_command
 from test_tablet_input import axis_value
 
 USER, PASSWORD, WRONG = gate.USER, gate.PASSWORD, gate.WRONG
+INTERMEDIATE, CHANGED, RESET = "Reed-8 red", "Lake-5 mud", "Rock-2 air"
 ORDINARY, ORDINARY_PASSWORD = "bob", "Plain-4 tea"
 USERS = [gate.ADMINISTRATOR, USER, ORDINARY]  # as the login screen lists them
 SENTENCE = "我爱北京天安门"
 WORD = "clip42"
 DOCUMENT = f"{SENTENCE}\n{WORD}\n"
 URL = "http://files.example.test/payload.bin"
-# The boards whose clock the kernel cannot read (the kernel's
-# docs/qualification/QUALIFIED_REALTIME.md): the time comes from the network.
 DEFAULT_SIZE = "1024x768"
-NO_RTC = ("loongarch64", "ppc")
+SYNC_CLOCK = ("loongarch64", "ppc")
+LOG_GENERATIONS = 8
 MARKED = re.compile(rb"\n(?=OK_(?!NATIVE))")
 
 
@@ -164,6 +172,10 @@ class Guest(gate.Guest):
             {"type": "abs", "data": {"axis": axis, "value": axis_value(pixel, extent)}}
             for axis, pixel, extent in zip("xy", (x, y), self.mode)])
         self.pointer_at = (x, y)
+
+    def park(self) -> None:
+        """Off every window, and off the panel: its task buttons open a preview."""
+        self.move(2, self.mode[1] - 3)
 
     def since(self, marker: str) -> str:
         """From the last report of `marker`: the newest instance of a program."""
@@ -267,7 +279,7 @@ def clock(g: Guest, offset: timedelta) -> str:
 def fetch(g: Guest) -> dict:
     started(g, "terminal", "OK_TERM")
     result = {}
-    if g.args.arch in NO_RTC:
+    if g.args.arch in SYNC_CLOCK:
         g.type("admin sntp\n", "terminal")
         admin_password(g, 1, PASSWORD)
         output(g, None, r"^sntp: clock set to \d+", "the clock set from the network")
@@ -329,6 +341,44 @@ def administrator(g: Guest) -> dict:
     return {"prompts": spoken(g).count(b"Administrator's password: ")}
 
 
+def terminal_change(g: Guest, new: str, current: str | None = None) -> None:
+    """Only type into a hidden prompt, never a shell command."""
+    prompts = [(b"New password: ", new), (b"Repeat new password: ", new)]
+    before = spoken(g)
+    if current is not None:
+        prompts.insert(0, (b"Current password: ", current))
+        g.type("passwd; echo changed=$?\n", "terminal")
+    else:
+        g.type(f"admin passwd {ORDINARY}; echo changed=$?\n", "terminal")
+        admin_password(g, before.count(b"Administrator's password: ") + 1, PASSWORD)
+    for prompt, answer in prompts:
+        g.until(lambda: prompt in spoken(g)[len(before):], "a password prompt")
+        g.type(answer + "\n", "terminal")
+    output(g, None, r"^changed=0$", "password saved")
+
+
+def password(g: Guest) -> None:
+    started(g, "settings", "OK_PREFS")
+    g.tap("tab", "shift")
+    g.tap("ret", delivered=("OK_PREFS password-frame=", 1))
+    for value in (PASSWORD, INTERMEDIATE, INTERMEDIATE):
+        for qcode, shift in ds.key_strokes(value + "\n"):
+            g.tap(qcode, "shift" if shift else None, ("OK_PREFS password-frame=", 1))
+    g.expect(r"^OK_PREFS password=changed$", "password saved from Settings")
+    if re.search(r"^OK_PREFS ev=.* key=", g.since("OK_PREFS ready").split("digest=-", 1)[-1], re.M):
+        raise RuntimeError("Settings reported password keys")
+    closed(g, "OK_PREFS")
+    started(g, "terminal", "OK_TERM")
+    terminal_change(g, CHANGED, INTERMEDIATE)
+    g.type("exit\n", "terminal")
+    g.until_tasks(lambda tasks: not tasks, "the terminal gone")
+
+
+def reset_password(g: Guest) -> None:
+    show(g, "terminal")
+    terminal_change(g, RESET)
+
+
 def compose(g: Guest, text: str) -> None:
     """Typed into a composition: each key changes the text the editor shows."""
     for qcode, _ in ds.key_strokes(text):
@@ -348,9 +398,76 @@ def window_picture(g: Guest, name: str, program: str) -> tuple[str, Path]:
     raise RuntimeError(f"{name}: {program} never stopped drawing")
 
 
+def screenshot(g: Guest) -> dict:
+    """Compare the chooser, then save the whole native desktop and reveal the file."""
+    started(g, "screenshot", "OK_SHOT")
+    g.park()
+    report, dump = window_picture(g, "screenshot", "OK_SHOT")
+    script, _ = ds.app_script(report, "OK_SHOT")
+    replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "chooser")
+    if replay["status"] or replay["mismatched"] or not replay["frames"]:
+        raise RuntimeError(f"chooser reference replay failed: {replay['output'][-800:]}")
+    x, y, _, _ = ds.window_of(g.text(), "screenshot")
+    if ds.compare_window(shell.read_ppm(dump), shell.read_ppm(replay["ppm"]), x, y):
+        raise RuntimeError("the screenshot chooser differs from the reference")
+    if not g.native():
+        closed(g, "OK_SHOT")
+        return {"frames": replay["frames"]}
+    g.tap("ret")
+    saved = g.expect_since("OK_SHOT ready", r"^OK_SHOT saved=(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:-\d+)?\.png) "
+                           r"width=(\d+) height=(\d+) copied=([01])$", "the whole screen saved")
+    if tuple(map(int, saved.group(2, 3))) != tuple(g.mode):
+        raise RuntimeError("the PNG dimensions differ from the screen mode")
+    g.expect_since("OK_SHOT ready", r"^OK_SHOT notice", "the saved name on screen")
+    g.until_tasks(lambda tasks: ("org.obfuscationos.screenshot", 1) in tasks, "the focused save notice")
+    g.tap("ret")
+    name = saved[1]
+    g.expect_since("OK_SHOT ready", rf"^OK_FILES io=list .* result=0 .*data=.*{name.encode().hex()}",
+                   "the new PNG in Pictures")
+    g.until_tasks(lambda tasks: tasks == [("org.obfuscationos.files", 1)], "Files in front")
+    closed(g, "OK_FILES")
+    return {"frames": replay["frames"], "picture": name, "copied": int(saved[4])}
+
+
+def packages(g: Guest) -> dict:
+    started(g, "pkg", "OK_PACKAGES")
+    g.expect_since("OK_PACKAGES ready", r"^OK_PACKAGES frame=.* browse=1 ", "the package list")
+    g.park()
+    report, dump = window_picture(g, "packages", "OK_PACKAGES")
+    script, _ = ds.app_script(report, "OK_PACKAGES")
+    replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "packages")
+    if replay["status"] or replay["mismatched"] or not replay["frames"]:
+        raise RuntimeError(f"package manager replay failed: {replay['output'][-800:]}")
+    x, y, _, _ = ds.window_of(g.text(), "pkg")
+    if ds.compare_window(shell.read_ppm(dump), shell.read_ppm(replay["ppm"]), x, y):
+        raise RuntimeError("package manager differs from the reference")
+    closed(g, "OK_PACKAGES")
+    return {"frames": replay["frames"]}
+
+
+def calculator(g: Guest) -> dict:
+    started(g, "calc", "OK_CALC")
+    for key, shift in ds.key_strokes("0.1+0.2\n"):
+        g.tap(key, "shift" if shift else None, ("OK_CALC ev=", 4 if shift else 2))
+    g.expect_since("OK_CALC ready", r"^OK_CALC frame=\d+ events=\d+ result=0\.3 error=0 base=0 history=1 ",
+                   "the sum of 0.1 and 0.2")
+    g.park()
+    report, dump = window_picture(g, "calculator", "OK_CALC")
+    script, summary = ds.app_script(report, "OK_CALC")
+    replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "calculator")
+    if replay["status"] or replay["mismatched"] or not replay["frames"]:
+        raise RuntimeError(f"calculator replay: {replay['output'][-800:]}")
+    x, y, _, _ = ds.window_of(g.text(), "calc")
+    differing = ds.compare_window(shell.read_ppm(dump), shell.read_ppm(replay["ppm"]), x, y)
+    if differing:
+        raise RuntimeError(f"calculator differs from the reference in {differing} pixels")
+    closed(g, "OK_CALC")
+    return {"frames": replay["frames"], "last": summary["frames"][-1]}
+
+
 def editor_window(g: Guest, name: str) -> dict:
     """The newest editor's frames again on the host, and its window's pixels."""
-    g.move(g.mode[0] // 2, 5)  # onto the panel
+    g.park()
     report, dump = window_picture(g, name, "OK_EDIT")
     script, summary = ds.editor_script(report)
     replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, name)
@@ -394,6 +511,28 @@ def chinese(g: Guest) -> dict:
     return opened(g, "reopened")
 
 
+def picture_viewer(g: Guest) -> dict:
+    started(g, "viewer", "OK_VIEWER")
+    g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* image=16x12 turns=0 ", "the ridge picture")
+    g.tap("r")
+    g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* turns=1 ", "a quarter turn")
+    g.tap("1")
+    g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* turns=1 zoom=65536 ", "actual size")
+    g.tap("f")
+    g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* turns=1 zoom=([1-9]\d{5,}) ", "fit to window")
+    g.park()
+    report, dump = window_picture(g, "viewer", "OK_VIEWER")
+    script, summary = ds.viewer_script(report, (ROOT / "apps/gui/samples/ridge.ppm").read_bytes())
+    replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "viewer")
+    if replay["status"] or replay["mismatched"] or not replay["frames"]:
+        raise RuntimeError(f"viewer replay failed: {replay['output'][-800:]}")
+    x, y, _, _ = ds.window_of(g.text(), "viewer")
+    if ds.compare_window(shell.read_ppm(dump), shell.read_ppm(replay["ppm"]), x, y):
+        raise RuntimeError("picture viewer differs from its reference")
+    closed(g, "OK_VIEWER")
+    return {"frames": replay["frames"], "last": summary["frames"][-1]}
+
+
 def tasks_state(g: Guest) -> dict:
     found = re.findall(r"OK_TASKS frame=\d+ events=(\d+) tasks=(\d+) shown=(\d+) selected=(\d+) step=(\d+) ",
                        g.since("OK_TASKS ready"))
@@ -420,7 +559,7 @@ def choose(g: Guest, pid: int) -> None:
     tasks_tap(g, "a", "ctrl")
     for qcode, _ in ds.key_strokes(str(pid)):
         tasks_tap(g, qcode)
-    tasks_tap(g, "tab")
+    tasks_tap(g, "down")
     for _ in range(4):
         tasks_tap(g, "home")
         for _ in range(tasks_state(g)["shown"]):
@@ -465,8 +604,35 @@ def runaway(g: Guest) -> dict:
     return {"pid": pid, "ticks": spent[pid]}
 
 
+def fault(g: Guest) -> None:
+    started(g, "files", "OK_FILES")
+    title = g.expect(r"^OK_FILES ready .* title=([0-9a-f]+)$", "the Files display name")[1]
+    g.expect_since("OK_FILES ready", r"^OK_FILES io=list .* result=0 ", "the home directory")
+    show(g, "terminal")
+    g.type("echo live > watch.txt\n", "terminal")
+    g.expect_since("OK_FILES ready", rf"^OK_FILES io=list .* result=0 .*data=.*{b'f 5 watch.txt'.hex()}",
+                   "the terminal's new file in Files without input")
+    g.expect_since("OK_FILES io=list", r"^OK_FILES frame=.* entries=[1-9]", "the refreshed Files window")
+    g.type("kill -11 $(pidof wlfiles)\n", "terminal")
+    g.until_tasks(lambda rows: all(app != "org.obfuscationos.files" for app, _ in rows), "Files gone")
+    g.expect_since("OK_FILES ready", rf"^OK_DESKTOP frame=\d+ surface=notice .* title={title} body=[0-9a-f]+ fault=1 pressed=0$",
+                   "the fault notice names Files")
+    x, y = g.popup_at("notice")
+    g.screen("files-fault", {"notice": (x, y)}, [])
+    before = g.count(r"^OK_FILES ready ")
+    g.click(x + 220, y + 79)
+    g.expect(r"^OK_FILES ready ", "Files opened again", before + 1)
+    g.until_tasks(lambda rows: ("org.obfuscationos.files", 1) in rows, "Files in front")
+    g.quiet()
+    closed(g, "OK_FILES")
+    g.quiet()
+    if " fault=1 " in g.since("OK_FILES ready"):
+        raise RuntimeError("a normal close produced a fault notice")
+
+
 def lock(g: Guest) -> dict:
     """The clipboard still holds the word."""
+    gate.settings(g)
     show(g, "terminal")
     output(g, "(sleep 45; wledit late.txt) &", r"\$ *$", "an editor that starts later")
     editors, menus = g.count(r"^OK_EDIT ready "), g.count(r"^OK_DESKTOP frame=1 surface=power ")
@@ -476,7 +642,7 @@ def lock(g: Guest) -> dict:
     g.tap("ret")
     if not g.native():
         g.expect(r"^OK_COMPOSITOR selection=withheld$", "the clipboard withheld")
-    g.expect(r"mode=lock message=none ", "the lock screen")
+    g.expect(r"mode=lock message=none .* locale=1 style=1 wallpaper=1 ", "the user's lock screen")
     if g.count(r"^OK_EDIT ready ") != editors:
         raise RuntimeError("the later editor started before the lock; this host is too slow for its delay")
     g.tap("v", "ctrl")
@@ -491,9 +657,9 @@ def lock(g: Guest) -> dict:
     else:
         g.expect(r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
                  editors + 1)
-    g.secret(WRONG)
+    g.secret(PASSWORD)
     g.tap("ret")
-    g.expect(r"mode=lock message=denied", "the wrong password refused")
+    g.expect(r"mode=lock message=denied", "the previous password refused")
     if g.count(g.unlocked()):
         raise RuntimeError("a wrong password unlocked the session")
     g.quiet()
@@ -502,7 +668,7 @@ def lock(g: Guest) -> dict:
         spoken = re.findall(r"^OK_COMPOSITOR selection=(?!withheld).*", locked, re.M)
         if spoken:
             raise RuntimeError(f"the clipboard moved while the session was locked: {spoken}")
-    g.secret(PASSWORD)
+    g.secret(CHANGED)
     g.tap("ret")
     g.expect(g.unlocked(), "the unlock")
     if not g.native():
@@ -536,7 +702,7 @@ def ordinary_account(g: Guest) -> None:
 
 
 def log_out(g: Guest) -> None:
-    login = r"mode=login message=none .*users=3 "
+    login = r"mode=login message=none .*users=3 .* locale=0 style=0 wallpaper=0 "
     ended = r"^OK_SESSIOND event=ended id=\d+ leader=\d+ runtime="
     before, ends = g.count(login), g.count(ended)
     gate.power(g, 1, "log out", True)
@@ -562,7 +728,7 @@ def log_in(g: Guest, name: str, password: str, session: int) -> None:
 def ordinary(g: Guest) -> dict:
     log_out(g)
     g.screen("login", {"greeter": (0, 0)}, [f"users {','.join(USERS)}", "dots 0 0"])
-    log_in(g, ORDINARY, ORDINARY_PASSWORD, 2)
+    log_in(g, ORDINARY, RESET, 2)
     started(g, "terminal", "OK_TERM")
     output(g, "echo $USER-$(id -u)", rf"^{ORDINARY}-1001$", "the ordinary account's shell")
     tries = {"signal": "kill $(pidof sleep)", "input": "head -c1 /dev/input/event0", "display": "head -c1 /dev/display0",
@@ -592,7 +758,7 @@ def ordinary(g: Guest) -> dict:
 
 def again(g: Guest) -> None:
     log_out(g)
-    log_in(g, USER, PASSWORD, 3)
+    log_in(g, USER, CHANGED, 3)
     g.powered_off()
 
 
@@ -619,7 +785,7 @@ def recovery(g: Guest) -> None:
     output(g, "echo still-$((6*7))", r"^still-42$", "the terminal still works")
     output(g, "sessionctl list", r"^SESSION id=\d+ .* seat=1 *$", "the session is listed as the seat's owner")
     # The shell took its terminal back from sessionctl. That ended the window's
-    # text field, and it is asked for again within a second.
+    # text field, and it is asked for again 50 ms later.
     g.quiet()
     g.tap("spc", "ctrl")
     g.expect_since("OK_IME ready ", r"^OK_IME mode=chinese$", "the new input method answers")
@@ -631,9 +797,9 @@ def recovery(g: Guest) -> None:
 def second_boot(g: Guest) -> dict:
     ready = g.expect(r"^OK_GREETER ready output=(\d+)x(\d+)", "the greeter")
     g.mode = (int(ready.group(1)), int(ready.group(2)))
-    g.expect(r"mode=login message=none .*users=3 ", "the login screen")
+    g.expect(r"mode=login message=none .*users=3 .* locale=0 style=0 wallpaper=0 ", "the login screen")
     g.use_tablet()
-    log_in(g, USER, PASSWORD, 1)
+    log_in(g, USER, CHANGED, 1)
     g.loaded = 0
     result = opened(g, "second-boot")
     if g.native():
@@ -645,8 +811,11 @@ def second_boot(g: Guest) -> dict:
 def replays(g: Guest, name: str) -> dict:
     """Every frame of the greeter and the desktop."""
     text = g.text()
-    for secret in (PASSWORD, WRONG, ORDINARY_PASSWORD):
-        if secret in text or secret.encode().hex() in text:
+    terminal = bytes.fromhex("".join(match[2] for match in ds.TERM_PTY.finditer(text)))
+    if re.search(r"^OK_TERM key=\d", text, re.M):
+        raise RuntimeError("the terminal reported key codes")
+    for secret in (PASSWORD, WRONG, ORDINARY_PASSWORD, INTERMEDIATE, CHANGED, RESET):
+        if secret in text or secret.encode().hex() in text or secret.encode() in terminal:
             raise RuntimeError("a password is on the serial console")
     return shell.replay(g.tools(), shell.frames(text, None, g.mode), g.entries, g.out / f"{name}-replay.txt",
                         [f"users {','.join(USERS)}", f"lock {USER}"])
@@ -661,6 +830,20 @@ def clean(disk: Path, out: Path, name: str) -> None:
 
 def on_disk(disk: Path, path: str) -> bytes:
     return subprocess.run(["debugfs", "-R", f"cat {path}", str(disk)], capture_output=True).stdout
+
+
+def first_session(step) -> None:
+    step("account", gate.account)
+    step("desktop", lambda g: gate.desktop(g, 1))
+    step("network", network)
+    step("screenshot", screenshot)
+    step("packages", packages)
+    step("clock", lambda g: {"shown": clock(g, g.offset)})
+    for name, action in (("administrator", administrator), ("calculator", calculator), ("viewer", picture_viewer), ("password", password),
+                         ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("fault", fault), ("lock", lock),
+                         ("ordinary-account", ordinary_account), ("reset-password", reset_password),
+                         ("ordinary", ordinary), ("shut-down", again)):
+        step(name, action)
 
 
 def main() -> int:
@@ -681,6 +864,7 @@ def main() -> int:
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    apps.FAILURES += (b"OK_CALC fail=", b"OK_PACKAGES fail=")
     apps.FAILURES += (b"OK_WINDOW_COMPOSITOR fail=", b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"OK_IME fail=", b"OK_TASKS fail=", b"result=errno=")
     result: dict = {"architecture": args.arch, "cpus": args.smp, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "size": args.size, "rootfs_sha256": ds.sha256_file(args.rootfs),
@@ -705,18 +889,20 @@ def main() -> int:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
         ds.enable_reports(disk)
+        # The steps after the fault can fill the default two generations on a slow machine.
+        ds.add_root_file(disk, "/etc/logd.conf", f"OK_LOGD_CONFIG 1\nkeep {LOG_GENERATIONS}\n")
         try:
             guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             result["command"] = guest.command
-            step("account", gate.account)
-            step("desktop", lambda g: gate.desktop(g, 1))
-            step("network", network)
-            if args.arch not in NO_RTC:
-                step("clock", lambda g: {"shown": clock(g, g.offset)})
-            for name, action in (("administrator", administrator), ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
-                                 ("ordinary-account", ordinary_account), ("ordinary", ordinary), ("shut-down", again)):
-                step(name, action)
+            first_session(step)
             finish("boot1")
+            record = b"desktop fault app=files signal=11".hex().encode()
+            names = ["log", "prev", *(f"prev.{index}" for index in range(2, LOG_GENERATIONS + 1))]
+            if not any(b" " + record + b" #" in on_disk(disk, "/var/log/system." + name) for name in names):
+                raise RuntimeError("missing Files fault record in the system log")
+            name = result["steps"]["screenshot"].get("picture")
+            if name and not on_disk(disk, f"/home/{USER}/Pictures/{name}").startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError("the PNG did not survive shutdown")
             if on_disk(disk, f"/home/{USER}/payload.bin") != guest.peer.payload:
                 raise RuntimeError("the fetched file on the disk is not the server's")
             guest = Guest(args, disk, Path(directory) / "qmp2.sock", out, "boot2")

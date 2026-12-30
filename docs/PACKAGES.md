@@ -6,28 +6,60 @@ operations are atomic, commit in order, and a rename over an existing name is
 one operation. Everything below builds on that. Results per profile are in
 [qualification/PACKAGES.md](qualification/PACKAGES.md).
 
+For a program built outside the distribution, the [application SDK](APP_SDK.md)
+exports the host tool and its parser, a program checker and an xmake rule
+that produces store packages and private producer records. The
+[oksdk tutorial](SDK_TUTORIAL.md) creates a bilingual launcher, signs
+the index and checks the publishable directory. The host SDK and guest
+parser share the format name, version and filename suffix in
+`lib/oap/include/oap/oap.h`. Use `oap.package_filename` in builders.
+
 ## Components
 
 | Piece | Where | Runs on |
 | --- | --- | --- |
-| Format reference, signing, repository index | `tools/okpkg.py` | host |
-| Format parser, SHA-512, Ed25519 verify, version order | `lib/okpkg` (C11, no stdio) | guest and host tests |
+| Format reference, signing, repository index | `tools/oap.py` | host |
+| Format parser, SHA-512, Ed25519 verify, version order | `lib/oap` (C11, no stdio) | guest and host tests |
+| Package Manager window `wlpkg` | `apps/gui/packages` (static musl) | desktop |
 | Package manager `pkg` | `apps/pkg/pkg.c` (static musl) | guest |
 | Optional Wayland bridge | [apps/wayland-bridge](../apps/wayland-bridge/README.md), `xmake wayland-bridge-build` | guest with a native desktop |
 | Demonstration package `greet` | `apps/pkg/greet.c` | guest |
 | pkg build and gate repositories | `tools/build_packages.py`, `xmake packages-build` | host |
 | Recovery tree and repository | `tools/recovery_repo.py` | host |
-| Recovery image | `xmake recovery_image` (`OS_RECOVERY_TARGET`) | guest kernel |
-| Raw disk node for formatting | `modules/boot/recovery_disk.hpp` | recovery image |
+| Recovery image | `xmake -b recovery_image` (`OS_RECOVERY_TARGET`) | guest kernel |
+| Raw disk node for formatting | `modules/boot/recovery_disk.hpp` | recovery and live installation images |
+| [Desktop installation](INSTALLING.md) | `xmake -b setup_image` (`OS_SETUP_TARGET`) | live desktop and native helper |
 | Guest mke2fs and e2fsck | `ports/e2fsprogs` (`tools/ports.py` configure recipe) | recovery image |
 
 `pkg` is built like the network programs: through `tools/musl_cc.py` against
 an admitted musl build, one build per profile, admitted by manifest hash.
 
+### Optional Wayland bridge
+
+The [bridge build](../apps/wayland-bridge/README.md#package) produces
+`wayland-bridge-1.0.oap` and a `package.producer` record in its manifest.
+Add that record under the file's name to the product catalogue's `packages` and include the
+archive in the signed seed. Install with `admin pkg install wayland-bridge`
+and log in again. The bridge exports one executable and keeps its keymap
+and licences in the store.
+
+For a disposable full image, `xmake packages-build` accepts
+`--bridge-build=DIR --bridge-manifest-sha256=HEX` together. The builder
+checks the profile, sources, inventory and static executable and signs a
+separate `/srv/bridge` repository with the fixture key. These arguments
+cannot be combined with product keys. Neither route preinstalls the bridge.
+
+The [store builder](STORE.md) packages SQLite, Lua, GNU nano, Neovim,
+Mbed TLS with `https-fetch`, Git, curl, tmux, less, GNU Make, tree, htop
+and TinyCC. Use `--name all` to build the set offered on one profile.
+The disposable packages build also produces `programs/store-peer` for
+the loopback and PTY checks. Only the guest runner injects this test
+executable into its private disk copy.
+
 ## Package format
 
 ```text
-OKPKG 1
+OAP 1
 manifest <length>
 name greet
 version 2.0
@@ -47,7 +79,7 @@ end
 
 - The manifest is ASCII, one entry per line, sorted by path, every parent
   directory before its children. Paths are relative, without `.`, `..` or
-  empty components. Components are at most 31 bytes in OKPKG 1,
+  empty components. Components are at most 31 bytes in OAP 1,
   paths at most 200. The manager checks the 255-byte guest limit including
   the selected root before journalling. Single-byte staging and verification
   by version allow the full entry length under `/target`.
@@ -68,7 +100,7 @@ end
 - `layout store` packages live in the store (below). `layout system` packages
   (the base system) are laid down at their own paths by `pkg bootstrap` only.
 
-Installed OKPKG 1 manifests remain structurally readable for info, recovery,
+Installed OAP 1 manifests remain structurally readable for info, recovery,
 upgrade away from an old version and removal. Already committed version 1
 transactions can finish under the old policy. Verify reports legacy exports
 such as a 0700 command. Upgrade to a compliant version or remove it. New
@@ -80,14 +112,77 @@ limits. Indexes hold at most 128 rows and 32 KiB. Indexing and verification
 require a host C compiler and run the existing C parsers on every archive
 and index before signing or admitting a snapshot.
 
+## Store launcher entries
+
+A windowed application can add one or more regular files under
+`share/applications` in its staged store tree. For example, put the executable
+in `bin/draw` and save this UTF-8 text as `share/applications/paint.desktop`.
+
+```text
+ID=paint
+EXEC=/usr/pkg/bin/draw --window
+NAME_EN=Canvas
+NAME_ZH=画布
+ORDER=95
+APP_ID=org.example.paint
+ICON=share/icons/paint.png
+```
+
+Put the PNG in `share/icons/paint.png`, or use a built-in such as
+`ICON=editor`. Pack the directory and include the result in the signed
+repository as usual.
+
+```sh
+suffix=$(python3 -IB tools/oap.py extension)
+python3 -IB tools/oap.py pack --name paint --version 1 --arch x86_64 \
+  --layout store --root "$TREE" --export bin/draw --out "$REPO/paint-1$suffix"
+```
+
+This low-level example writes just the package. For publication from an
+application SDK use [manual staging](APP_SDK.md#check-and-sign-a-repository)
+with `sdk pkg pack --record` to retain the release target.
+
+- The declaration is at most 4096 bytes. Use one `KEY=VALUE` per line,
+  LF separators, optional blank lines and comments starting with `#`.
+  Repeated, unknown or empty fields are errors. Use printable ASCII
+  outside the two labels and comments.
+- `ID` matches the file stem, 1–23 lowercase ASCII letters, digits or
+  hyphens. `ORDER` is one to three digits. Entries sort by number then ID.
+- `EXEC` starts with the exact public path of this package's exported
+  command. Up to 14 arguments may follow, separated by single spaces,
+  with 255 bytes total. The desktop passes the words directly, without
+  quoting, expansion or a shell.
+- Both labels are required, up to 95 UTF-8 bytes each without control
+  characters or leading or trailing spaces. Use `NAME_EN` and `NAME_ZH`
+  instead of the image registry's `NAME_KEY`. Optional `APP_ID` gives the
+  window identifier for the panel, up to 63 bytes.
+- Optional `ICON` defaults to `app`. Use a name from `lib/gui/icons.c` or
+  a regular file under `share/icons/` in the same tree. PNGs are limited
+  to 32 KiB and 64 by 64 pixels. Make the declaration and picture readable
+  by everyone and their directories searchable, for example 0644 and 0755.
+
+These files use the ordinary OAP 1 manifest, hashes and payload. The packer
+requires each store `.desktop` file in this directory to pass the declaration,
+export and picture checks. Older archives may contain freedesktop files or
+malformed declarations. The guest treats each such file as ordinary data.
+It contributes no launcher and reserves no ID. All file hashes and command
+exports still have to pass the usual checks.
+
+Before switching generations, including rollback, the manager checks only
+newly claimed IDs against the image and other active packages. An unchanged
+version needs no launcher check. An inactive generation or a neighbour with
+an invalid `cur` or manifest reserves no IDs. If the image gains an ID a
+package already holds, the package can retain it and the image entry wins.
+The [desktop shell](DESKTOP_SHELL.md) decodes pictures as the desktop user.
+
 ## Repository and trust
 
 ```text
 srv/repo2/
-  INDEX        OKPKGINDEX 1 / arch x86_64 / serial 2 / pkg greet 2.0 store greet-2.0.okpkg <size> <sha256> / end
+  INDEX        OAPINDEX 1 / arch x86_64 / serial 2 / pkg greet 2.0 store greet-2.0.oap <size> <sha256> / end
   INDEX.sig    ed25519 <key id> <signature>
-  greet-1.0.okpkg
-  greet-2.0.okpkg
+  greet-1.0.oap
+  greet-2.0.oap
 ```
 
 - `INDEX.sig` is an Ed25519 signature of the exact `INDEX` bytes. The key id
@@ -102,45 +197,84 @@ srv/repo2/
 - Give each incompatible release track a distinct trusted key. During a
   planned rotation include a second public key for that same track. Serials
   increase per track and architecture, including across key rotation.
-- Build an unsigned directory with `okpkg.py index --repo DIR --arch ARCH
-  --serial N`. On the separate signing host, use `okpkg.py sign --repo DIR
-  --key EXTERNAL_FILE`. It rechecks every input before creating INDEX.sig.
-  Keep signing material outside all build and repository directories.
-  Product image builders take `--public-key FILE` and optionally
-  `--next-public-key FILE`. Omitting both creates disposable qualification
-  fixtures, including the recovery signing key. These are separate from
-  product inputs.
+- On the signing host, `python3 tools/oap.py keygen --out DIR` creates
+  `signing.key` and `signing.pub`. The host public file is one ASCII line,
+  `oap-ed25519-public`, one space, 64 lowercase hex digits and LF.
+  Both the verifier's `--pub` and the builder's public key options require
+  that tag. Never add it to an unidentified file. The guest still reads
+  just the hex digits and LF.
+- Review the full SHA-256 fingerprint printed by keygen. It hashes the 32
+  decoded public bytes. Put the 64 lowercase digits in the `primary` array
+  of [config/package-keys.json](../config/package-keys.json). During rotation,
+  approve the second fingerprint under `rotation`. The two key IDs must be
+  distinct. Commit the reviewed policy with the release sources. An empty
+  role cannot admit a key. Keep signing material off the build host.
+- Without public key options, `xmake packages-build` produces disposable
+  qualification credentials and recovery fixtures without consulting this
+  policy. Never approve a fixture fingerprint.
 
 ### Product seed
 
-Supply `--seed DIR --catalogue FILE` alongside the public key options to
-`xmake packages-build`. The directory contains exactly the signed INDEX,
-INDEX.sig and its store packages for one architecture. The catalogue is a
-separate JSON input. For example, substitute the actual hash and recipe.
+Use the builder's `package.producer` object from each local `manifest.json`
+as the value under the exact package filename. The greet fixture builder
+records it under `packages.greet-VERSION.producer`. Assemble the catalogue
+outside the repository. For the optional store set, `tools/build_store.py
+--name all --track "$TRACK" --minimum-abi "$MIN_ABI"` produces the complete
+`catalogue.json` next to `packages/`. To include Python or the bridge, add
+their files and producer records before indexing. For a single Python package run
 
-```json
-{
-  "track": "example",
-  "minimum_abi": "example-1",
-  "packages": {
-    "tool-1.okpkg": {
-      "sha256": "ARCHIVE_SHA256",
-      "license": "MIT",
-      "notice": "ports/tool/LICENSE",
-      "recipe": "ports/tool/port.json",
-      "ports": ["tool"]
-    }
-  }
-}
+```sh
+python3 - "$PYTHON_BUILD/manifest.json" "$CATALOGUE" "$TRACK" "$MIN_ABI" <<'PYTHON'
+import json, sys
+from pathlib import Path
+manifest, destination, track, abi = sys.argv[1:]
+package = json.loads(Path(manifest).read_bytes())["package"]
+with Path(destination).open("x") as output:
+    json.dump({"track": track, "minimum_abi": abi,
+               "packages": {Path(package["file"]).name: package["producer"]}}, output)
+PYTHON
 ```
 
-List every upstream port, including static inputs. The builder expands
-descriptor dependencies and includes musl. First-party packages can name
-an OS recipe and notice with an empty ports list. Use repository-relative
-paths and SPDX identifiers. Review the declared dependency set and rebuild
-instructions against the actual link before release. The image starts with
-the seed serial as its replay floor, both configured public keys and no
-fixture repositories. Use a distinct key for incompatible tracks.
+Each producer records the package SHA-256, recipe and recipe hash, licence,
+port archive hashes including static dependencies, notice hashes and local
+`build_roots`. Admission compares these with the reviewed recipe in
+`tools/package_seed.py` and this revision's port descriptors. Python needs
+musl, Python and zlib. The Wayland bridge needs musl and the compositor
+builder's six ports. The [store recipes](STORE.md#add-a-package) include
+the named port and the complete `tools/ports.py order NAME` list, including
+musl. For example Git includes curl, Mbed TLS, zlib and cacert. The public
+inventory covers local build helpers, ordered patches, configuration files,
+ABI declarations, notices and compiler support code. Admission also checks
+that the recipe offers this architecture. Use the exact descriptor versions.
+Old catalogues with a single notice or an empty port list fail.
+
+Place only the packages for one architecture in a new directory. Make the
+index, transfer the repository and private catalogue to the signing host,
+then sign and verify there.
+
+```sh
+python3 tools/oap.py index --repo "$REPO" --arch "$ARCH" --serial "$SERIAL"
+python3 tools/oap.py sign --repo "$REPO" --key "$KEY/signing.key" --catalogue "$CATALOGUE"
+python3 tools/oap.py verify --repo "$REPO" --pub "$KEY/signing.pub"
+```
+
+Signing checks each package against its producer hash and scans the bytes
+for build paths. For the optional store set it also checks the exact
+recipe, licence, dependency pins and embedded notice hashes. A standalone
+hash-and-roots record cannot substitute for these records. The signature
+covers INDEX. Transfer the catalogue from
+the trusted producer separately and retain it privately for admission.
+For a standalone repository, `oap.py pack --record FILE` writes the hash
+and roots needed for signing. Repeat `--build-root DIR` for source and build
+directories outside the current directory, staged tree and output directory.
+These minimal records alone cannot supply a product seed.
+
+Give `xmake packages-build` the signed `--seed DIR`, private `--catalogue FILE`,
+`--public-key FILE` and optionally `--next-public-key FILE`. The seed must
+contain exactly INDEX, INDEX.sig and the indexed store packages. The builder
+checks both keys and the seed before staging either key. Image admission
+rechecks the policy, signature, package bytes and producer paths. The guest
+starts with the seed serial as its replay floor and no fixture repositories.
 
 ### Offline and HTTP use
 
@@ -148,18 +282,28 @@ The default is `ROOT/var/pkg/repo` until a downloaded snapshot is selected.
 Use `-r DIR` for an explicit local repository. The first remote update
 requires an operator-supplied HTTP directory. No server is built in.
 
-Anyone may run `search`, `list`, `info` and `verify`. The rest changes the
-system and is the administrator's: in the terminal of an ordinary account put
-[`admin`](ADMIN.md) in front, as in `admin pkg install tool`.
+Anyone may run `search`, `list`, `info`, `verify` and `--records catalog`.
+Use [admin](ADMIN.md) for changes from an ordinary account. Substitute a
+real package name for `tool` and set `URL` to the HTTP directory.
 
 ```sh
 pkg search
-pkg install tool
-pkg -r "$URL" update
+admin pkg install tool
+admin pkg -r "$URL" update
 pkg search tool
-pkg upgrade
-pkg update
+admin pkg upgrade
+admin pkg update
 ```
+
+`update` fetches the signed index. `upgrade` changes installed packages.
+These commands do not replace the base OS.
+
+`pkg verify [NAME]` returns 0 for a complete match. If permissions prevent
+a full check, it lists the unreadable entries and returns 3. Run
+`admin pkg verify NAME` for each affected package. A detected change or
+other failure takes precedence and returns 1. Usage errors return 2.
+With `--records`, a permissions-only result is `result=unreadable` and
+`checked` excludes the skipped entries.
 
 Results are sentences. With `--records` each is one `OK_PKG...` line of
 `KEY=VALUE` instead, the form for scripts and tests.
@@ -167,6 +311,9 @@ Results are sentences. With `--records` each is one `OK_PKG...` line of
 Update fetches only bounded INDEX and INDEX.sig. It checks the installed
 track key, architecture, store layout and serial. Search uses local metadata.
 Install and upgrade fetch missing archives on demand from the saved origin.
+A transfer times out after 60 seconds without network progress. Its total
+budget is ten minutes plus one second per KiB of indexed size, or of the
+size limit for metadata. Both clocks start after name resolution.
 An explicit `-r "$URL" install NAME` checks the archive before accepting
 the new snapshot. Even for the current version, the selected archive must
 match the installed manifest byte for byte. The manager verifies the tree,
@@ -207,6 +354,52 @@ directories, including partial transfers. Never reuse a serial for different
 index contents. A newer serial also retires older offline repositories.
 HTTP offers no privacy or availability guarantee. Use only public packages.
 
+## Desktop records
+
+`pkg --records catalog` reads installed manifests and the latest store
+version per name in the selected signed index. It never downloads.
+A bad installed record reports `reason=manifest` and leaves the other rows
+available. An invalid `cur` excludes that name from both lists. The catalogue
+does not need the rollback link. A bad archive reports `reason=archive`
+and skips that repository row.
+A missing or rejected index leaves installed rows usable. The product
+image includes `/etc/pkg/licenses`, one manifest SHA-256 and producer
+licence per line, regenerated from the admitted seed at release checks.
+Only an exact manifest match gets that label. Other packages may
+provide notice paths under `share/licenses/`. OAP 1 indexes contain
+neither descriptions nor exports. Uncached rows show their indexed
+size and the remaining fields become available after download.
+After verification, downloaded archives are published with mode 0644.
+An index refresh, even at the same serial, and an administrator fetching
+a cached archive repair older mode 0600 copies after checking their size
+and SHA-256. Catalogue readers never change permissions.
+
+- `OK_PKG_ITEM` gives kind (installed, system, install, upgrade, current or
+  newer), name, version, opaque token, size, download, entries, summary and
+  license. Text fields summary and license are hex or `-` when absent.
+  Installed sizes count payload bytes. Available sizes count archive bytes.
+  The space estimate adds the archive size for the new tree and any download
+  for the cache. Block rounding and filesystem overhead are extra.
+- Following `OK_PKG_ADD` records give one command or notice path each.
+  `OK_PKG_SOURCE` gives the download and staging bounds for an online
+  index refresh when an origin is configured. A usable listing requires
+  both `OK_PKG_END state=complete` and a successful exit.
+- `pkg --records apply install TOKEN`, `apply remove TOKEN` and
+  `apply upgrade TOKEN...` recheck each selection with the writer lock.
+  The token binds the installed version and, for new content, its signed
+  archive hash and permission to download. A changed selection requires a
+  new review. A batch uses one transaction per package and skips anything
+  absent from the review. `apply update index` refreshes the saved origin.
+  These commands require the same administrator rights as their CLI forms.
+- `OK_PKG_PROGRESS` identifies the phase and package. `OK_PKG op=...`
+  records completion. `OK_PKG_ERROR reason=...` reports refusals. Sending
+  `q` on standard input requests a stop before the next transaction or
+  index publication. A transfer can finish and leave its verified bytes in
+  the cache. A launcher ID conflict reports `reason=launcher`.
+  A pending change makes the catalogue report `reason=recover`. Repair
+  requests `pkg --records recover` through the same administrator service.
+  Automatic `op=recover` records do not count toward a batch.
+
 ## Store and transactions
 
 ```text
@@ -222,8 +415,10 @@ HTTP offers no privacy or availability guarantee. Use only public packages.
 ```
 
 oksh runs a bare command name from `/bin`, else from `/usr/pkg/bin`, so an
-installed package's commands run by name (`greet`). Installation refuses
-names shadowed by oksh builtins or entries in `/bin`. An export can appear
+installed package's commands run by name (`greet`). New exports cannot use
+names shadowed by oksh builtins or entries in `/bin`. An existing export
+can survive a new image command with the same name. The manager still
+refuses a foreign file or link at the public export path. An export can appear
 or disappear only if that path is absent in the other generation. Rename
 private helpers before changing the public command set. The same rule
 applies to rollback, since shells can run during the switch.
@@ -241,10 +436,14 @@ getty fallback. Only images without both directories can skip a missing manager.
 Repair the state from the console, then reboot. The maintenance fixture
 keeps explicit recovery for the fault tests.
 
-All managers take a nonblocking flock on the root directory before reading
-state, including bootstrap and recovery. Readers share it and refuse pending
-transactions. Writers hold it exclusively through final sync. Retry a busy
-root after the other manager exits.
+Writers, including bootstrap and recovery, hold an exclusive nonblocking
+flock on `/var/pkg/.lock` (0600) through final sync. Bootstrap first checks
+the fresh target and claims its `var` directory. Privileged readers take a
+shared lock. Ordinary readers use a shared lock on `/var/pkg/.readers`
+(0644) and check its identity before printing results. Writers lock that
+file exclusively or replace it with an already locked inode if someone
+holds it. A reader overtaken by a change discards its output. Readers also
+refuse pending transactions. Retry a busy or interrupted read.
 
 Barriers check fsync on the target volume. Only unsupported directory fsync
 uses a checked marker file reserved before any transaction or download
@@ -270,8 +469,12 @@ Recovery and removal open each directory of a chain without following links
 and do not judge its mode, so a program under a damaged chain can still be
 removed. This works even if Linux stat cannot report the allocated blocks of an
 indexed directory or fragmented file. Installation and verification still
-need those attributes from the SDK. Installed names have no fixed catalogue limit. Each upgrade in
-a batch is its own transaction.
+need those attributes from the SDK. Installed names have no fixed catalogue limit.
+
+Each upgrade in a batch is its own transaction. Both `pkg upgrade` and a
+reviewed desktop batch continue with later packages after a package fails
+and return a failure status overall. Cancellation, an uncertain flush or
+a pending or unreadable transaction stops the batch.
 
 A directory in the store is part of the system only while `cur` or `prev`
 names it, and a cache directory only while the serial names it. Everything
@@ -348,7 +551,7 @@ recorded versions and requires both links to match recorded alternatives
 before cleanup. A pre-commit cut discards the prepared link, or removes
 the first `prev`. Neither direction needs a new inode or data block after
 an ordered cut, even when recovery itself is interrupted.
-New records use a permanent 256-byte OKPKGTXN 2 slot. The first switch
+New records use a permanent 256-byte OAPTXN 2 slot. The first switch
 allocates and publishes it by rename. Subsequent transactions reuse that
 inode and block. The slot is readable by all, since list, search, info and
 verify check it. The byte after the header is either idle (-) or active (+).
@@ -372,6 +575,11 @@ the hosted tests and the guest gate.
 
 ## Recovery image and installer
 
+For a desktop, see [Installing ObfuscationOS](INSTALLING.md). The graphical
+installer writes a checked desktop image. It uses the same rootfs staging,
+package admission, seed and journalled image tools as the distribution.
+The recovery procedure below installs individual packages from the console.
+
 Recovery staging requires the configured mode and architecture for both
 pkg and guest e2fsprogs. Package admission rechecks the actual manager's
 ELF class, byte order, machine, static segment bounds, alignment and
@@ -387,10 +595,15 @@ the copies again.
   `pkg`, the trusted key, a `/target` mount point and `/srv/recovery`, a
   repository (serial 1) with the system package `base 0.1.0` (the rescue
   tree plus `pkg` and the key) and the gate's store packages, signed with
-  the packages build key.
+  the packages build key. The live programs lose their debug information,
+  because the kernel image that carries them is bounded at 16 MiB; the
+  packages keep the programs as built.
+- Recovery retains the native `notes` command. Use `notes FILE` to read
+  and `notes FILE WORDS...` to replace a short file. Vim belongs to the
+  regular musl image and is absent from recovery and the installer base.
 - `recovery_image` is the distribution kernel with that tree as its boot
-  archive, built with `OS_RECOVERY_TARGET`: the storage policy mounts a
-  Virtio disk's ext4 at `/target` beneath the archive root instead of at `/`
+  archive, built with `OS_RECOVERY_TARGET`: the storage policy mounts the
+  [selected ext4 volume](STORAGE.md) at `/target` beneath the archive root instead of at `/`
   and reports `OK_ROOT_TIMESTAMPS policy=maintained` like the package-enabled
   distribution. It requires realtime or the provisional last-write clock
   before reporting `OK_RECOVERY target=/target filesystem=ext4 writer=durable`.
@@ -400,17 +613,21 @@ the copies again.
   with mode 0700. Shared directories must agree on mode. Follow
   bootstrap with ordinary `pkg -R /target install`. The
   ordinary distribution kernel then boots the disk as its durable root.
-- A disk without a filesystem is published instead as the regular file
-  `/disk/vda` (`modules/boot/recovery_disk.hpp`: reads and writes go to the
+- When no ext4 or FAT volume is selected, recovery exposes writable,
+  unpartitioned disks with no recognized filesystem as regular files
+  under `/disk/NAME` (`modules/boot/recovery_disk.hpp`: reads and writes go to the
   block device in 512-byte sectors, edge sectors read and patched; fixed
   size; a per-device filesystem serving gate covers the complete read,
   write or flush, including the shared buffer and dirty state. It precedes
   the driver request gate and serves interrupts while waiting. Fixed timestamps so Linux `stat` answers) and reported as
-  `OK_RECOVERY target=raw device=/disk/vda sectors=N`. Ordinary images never
+  `OK_RECOVERY target=raw device=/disk/NAME sectors=N`. Ordinary images never
   expose a disk. Recovery refuses disks whose byte length cannot fit in
   the signed guest I/O endpoint. On i386, arm32, rv32, mips and ppc the largest
   supported raw disk is 2 GiB minus one 512-byte sector.
-- `pkg format /disk/vda` rejects `-R` and locks the actual device exclusively.
+- Verify the target from the recovery messages before formatting.
+  Examples include `/disk/vda`, `/disk/nvme32n1` and `/disk/sata40p0`.
+  The automated installer accepts `--storage virtio|nvme|ahci` and refuses
+  an ambiguous raw target. `pkg format /disk/NAME` rejects `-R` and locks the actual device exclusively.
   The formatter and checker inherit that lock so it survives a manager exit.
   The command runs the guest `mke2fs` (ports/e2fsprogs, staged in
   the recovery tree with `--guest_e2fsprogs_build`) with the product root's
@@ -431,8 +648,8 @@ the copies again.
 - `service-ctl halt` seals the durable volume wherever it is mounted: the
   root on ordinary images, `/target` on the recovery image (both report
   `OK_STORAGE_SHUTDOWN ... writer=durable`; the recovery image adds
-  `OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed`), and on the raw
-  disk it flushes dirty data after drain and before IRQ closure
+  `OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed`), and on all raw
+  disks it flushes dirty data after drain and before IRQ closure
   (`OK_RECOVERY_SHUTDOWN target=raw
   state=flushed`). A missing or failed FLUSH leaves the disk dirty and
   blocks shutdown. Seal refuses any writes since that flush.
@@ -468,6 +685,8 @@ rescue tree get neither.
 ## Not yet
 
 - Package dependencies, configuration files outside the store, multiple
-  active repositories, HTTPS and automatic revocation.
-- Partitioning: the installer formats the whole disk.
-- A run-time mount after formatting (install takes a reboot).
+  active repositories, HTTPS in `pkg` and automatic revocation.
+- The console recovery installer still formats the whole disk. The
+  [graphical installer](INSTALLING.md) can also use or create a partition.
+- The console installer needs a reboot after formatting. For removable
+  data volumes, use [Disks](DESKTOP_APPS.md#wldisks-appsguidisks).

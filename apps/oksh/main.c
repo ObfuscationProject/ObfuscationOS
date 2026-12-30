@@ -203,11 +203,13 @@ static void flush_streams(void)
 #endif
 }
 
-/* Drain an oversized input line so its tail cannot execute as another command. */
+/* Drain an oversized input line so its tail cannot execute as another command.
+ * A line with a NUL byte is drained whole as well: the parser would end at the
+ * byte and run only the beginning of the line. */
 static int read_line(char* line, size_t capacity)
 {
     size_t used = 0;
-    int overflow = 0;
+    int overflow = 0, binary = 0;
     for (;;)
     {
         char c;
@@ -222,12 +224,17 @@ static int read_line(char* line, size_t capacity)
         }
         if (!count || c == '\n')
         {
-            if (!count && !used && !overflow)
+            if (!count && !used && !overflow && !binary)
             {
                 return 0;
             }
             line[used] = '\0';
-            return overflow ? 2 : 1;
+            return binary ? 3 : overflow ? 2 : 1;
+        }
+        if (!c)
+        {
+            binary = 1;
+            continue;
         }
         if (c == '\r')
         {
@@ -1193,10 +1200,16 @@ static int builtin(struct command* command, int previous_status, int* exit_reque
         {
             if ((i > 1 && write_text(" ")) || write_text(args[i]))
             {
+                perror("oksh: echo");
                 return 1;
             }
         }
-        return write_text("\n");
+        if (write_text("\n"))
+        {
+            perror("oksh: echo");
+            return 1;
+        }
+        return 0;
     }
     if (!strcmp(args[0], "jobs"))
     {
@@ -1261,7 +1274,7 @@ restore:
 }
 
 /* Keep the console lease and shell startup hooks out of child programs. */
-static const char* const login_fields[] = {"HOME=", "USER=", "LOGNAME=", "TERM=", "LANG="};
+static const char* const login_fields[] = {"HOME=", "USER=", "LOGNAME=", "TERM=", "LANG=", "EDITOR=", "VISUAL="};
 static char* child_env[2 + sizeof(login_fields) / sizeof(login_fields[0])] = {"PATH=/bin:/usr/pkg/bin"};
 
 static void prepare_environment(char** environment)
@@ -1651,9 +1664,9 @@ int main(int argc, char** argv, char** environment)
             perror("read");
             return shell_finish(1);
         }
-        else if (status == 2)
+        else if (status > 1)
         {
-            fputs("oksh: input line too long\n", stderr);
+            fputs(status == 3 ? "oksh: input line contains a zero byte\n" : "oksh: input line too long\n", stderr);
             previous_status = 2;
         }
         else

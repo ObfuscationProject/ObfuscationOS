@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare an exact SDK31 user fixture; execution is a separate explicit mode."""
+"""Prepare an exact SDK user fixture; execution is a separate explicit mode."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools/jbd2'), str(ROOT / 'tools'), str(ROOT / 'scripts')]
 from native_support import ARCH_TRIPLES, QEMU, snapshot_sdk, validate_sdk
+from kernel_sdk import MODULE_ABI
 from qemu_distro import command_for
 from linux_stat_image import prepare_root, seed_image
 from linux_stat_oracle import validate as validate_evidence
@@ -89,7 +90,7 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    report = dict(status='running', scope='SDK31 native/musl stat fixture', architecture=args.arch,
+    report = dict(status='running', scope=f'SDK{MODULE_ABI} native/musl stat fixture', architecture=args.arch,
                   mode=args.mode, policy=args.policy, epoch=args.epoch, epoch_seconds=EPOCHS[args.epoch],
                   authority='uid1000', sdk_only=True, kernel_source_compiled=False, physical=False,
                   smp=False, cpus=1, native_execution=False, musl_execution=False,
@@ -133,9 +134,9 @@ def main():
         cxx, ar, objcopy = [Path(str(prefix) + suffix) for suffix in ('g++', 'ar', 'objcopy')]
         sdk = out / 'sdk'
         manifest, sdk_hash = snapshot_sdk(args.kernel_sdk, sdk, args.arch, cxx, args.mode)
-        if manifest['abi_version'] != 31 or sdk_hash != args.sdk_manifest_sha256:
-            raise ValueError('exact matched SDK31 required')
-        report.update(sdk_manifest_sha256=sdk_hash, sdk_abi=31, compiler=manifest['compiler'])
+        if manifest['abi_version'] != MODULE_ABI or sdk_hash != args.sdk_manifest_sha256:
+            raise ValueError(f'exact matched SDK{MODULE_ABI} required')
+        report.update(sdk_manifest_sha256=sdk_hash, sdk_abi=MODULE_ABI, compiler=manifest['compiler'])
         native_source = 'tests/native/linux_stat_runner.c' if args.policy == 'maintained' else 'tests/native/linux_stat_controls_runner.c'
         musl_source = 'tests/musl/linux_stat.c' if args.policy == 'maintained' else 'tests/musl/linux_stat_controls.c'
         native_identity = snapshot_json(args.native_identity, 'native-identity.json')

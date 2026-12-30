@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+import build_vim  # noqa: E402
+from static_elf import inspect_static_elf
 import ports  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("stage_rootfs_profiles", ROOT / "tools/stage_rootfs.py")
@@ -27,8 +29,8 @@ def static_elf() -> bytes:
     header = bytearray(64 + 56)
     header[:9] = b"\x7fELF\x02\x01\x01\x03\x00"
     struct.pack_into("<HHIQQQIHHHHHH", header, 16, 2, 62, 1, 0x40000078, 64, 0, 0, 64, 56, 1, 64, 0, 0)
-    struct.pack_into("<IIQQQQQQ", header, 64, 1, 5, 0, 0x40000000, 0x40000000, len(header), len(header), 4096)
-    return bytes(header)
+    struct.pack_into("<IIQQQQQQ", header, 64, 1, 5, 0, 0x40000000, 0x40000000, len(header) + 1, len(header) + 1, 4096)
+    return bytes(header) + b"\x00"
 
 
 def userland_build(directory: Path, applets=("cat", "ls", "sh", "["), mode="release") -> tuple[Path, str]:
@@ -50,10 +52,29 @@ def userland_build(directory: Path, applets=("cat", "ls", "sh", "["), mode="rele
              for path in sorted(build.rglob("*")) if path.is_file()}
     manifest = {**ports.kconfig_inputs(busybox), "schema_version": 1, "name": "busybox", "version": busybox["version"],
                 "archive_sha256": busybox["sha256"], "architecture": "x86_64", "mode": mode,
-                "status": "built-not-executed", "executed": False, "applets": sorted(applets),
+                "musl_manifest_sha256": "a" * 64, "status": "built-not-executed", "executed": False, "applets": sorted(applets),
                 "elf": inspect_elf(program, "x86_64"), "elf_sha256": files["stage/bin/busybox"], "files": files}
     (build / "manifest.json").write_text(json.dumps(manifest))
     return build, hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()
+
+
+def vim_build(directory, mode="release"):
+    build = directory / "vim-build"
+    files = {}
+    for name in build_vim.inventory():
+        target = build / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        data = static_elf() if name == "stage/bin/vim" else name.encode()
+        if target.name == "vimrc":
+            data = (build_vim.PORT / "vimrc").read_bytes()
+        target.write_bytes(data)
+        files[name] = ports.digest(target)
+    manifest = {**build_vim.build_inputs(), "schema_version": 1, "name": "vim",
+                "version": ports.load()["vim"]["version"], "architecture": "x86_64", "mode": mode,
+                "musl_manifest_sha256": "a" * 64, "status": "built-not-executed", "executed": False,
+                "elf": {"vim": inspect_static_elf(static_elf(), "x86_64")}, "files": files}
+    (build / "manifest.json").write_text(json.dumps(manifest))
+    return build, ports.digest(build / "manifest.json")
 
 
 class RootfsProfileTests(unittest.TestCase):
@@ -64,6 +85,8 @@ class RootfsProfileTests(unittest.TestCase):
         (self.project / "config").mkdir(parents=True)
         (self.project / "config/services.conf").write_bytes(b"OK_SERVICE_MANIFEST 1\nservice console simple /bin/oksh -\n")
         (self.project / "config/hosts").write_bytes(b"127.0.0.1 localhost\n")
+        for name in ("services", "protocols"):
+            (self.project / "config" / name).write_bytes((ROOT / "config" / name).read_bytes())
         (self.project / "tests/userland").mkdir(parents=True)
         for script in stage.USERLAND_SCRIPTS:
             (self.project / "tests/userland" / script).write_text("echo " + script + "\n")
@@ -76,7 +99,10 @@ class RootfsProfileTests(unittest.TestCase):
     def tearDown(self):
         self.scratch.cleanup()
 
-    def run_stage(self, name, *extra):
+    def run_stage(self, name, *extra, with_vim=True):
+        if with_vim and "--userland-build" in extra and "--vim-build" not in extra:
+            vim, pin = vim_build(self.work)
+            extra = (*extra, "--vim-build", str(vim), "--vim-manifest-sha256", pin)
         out = self.work / name
         argv = ["stage_rootfs", "--apps-dir", str(self.apps), "--out", str(out), *extra]
         with patch.object(stage, "__file__", str(self.project / "tools/stage_rootfs.py")), patch.object(sys, "argv", argv):
@@ -88,7 +114,10 @@ class RootfsProfileTests(unittest.TestCase):
             out = self.run_stage(profile, "--profile", profile)
             self.assertEqual(sorted(os.listdir(out / "bin")), sorted(app for app in stage.APPS if app != "init"))
             self.assertFalse((out / "rescue").exists())
-            self.assertFalse((out / "etc/passwd").exists())
+            for name in ("passwd", "services", "protocols"):
+                self.assertFalse((out / "etc" / name).exists())
+            self.assertTrue((out / "bin/notes").is_file())
+            self.assertFalse((out / "usr/share/vim").exists())
 
     def test_desktop_session_boots_the_graphical_graph_with_the_console_login(self):
         (self.project / "config/services-desktop.conf").write_bytes((ROOT / "config/services-desktop.conf").read_bytes())
@@ -109,11 +138,12 @@ class RootfsProfileTests(unittest.TestCase):
             self.assertEqual((out / "bin" / name).read_bytes(), b"okcrt session-stand-in")
             self.assertEqual(stat.S_IMODE((out / "bin" / name).stat().st_mode), 0o755)
         services = (out / "etc/services.conf").read_bytes()
-        # No network programs in this tree, so no netd; everything else as configured.
+        # Stand-ins supply neither the network tools nor the native mixer.
+        self.assertNotIn(b"service audiod", services)
         self.assertNotIn(b"service netd", services)
         self.assertFalse((out / "etc/resolv.conf").is_symlink())
         self.assertIn(b"service compositor notify /bin/compositor sessiond 71 71\n", services)
-        self.assertEqual(len(services.splitlines()), len((ROOT / "config/services-desktop.conf").read_bytes().splitlines()) - 1)
+        self.assertEqual(len(services.splitlines()), len((ROOT / "config/services-desktop.conf").read_bytes().splitlines()) - 2)
         self.assertEqual((out / "etc/devd.conf").read_bytes(), (ROOT / "config/devd-desktop.conf").read_bytes())
         self.assertEqual(stat.S_IMODE((out / "var/log/system.log").stat().st_mode), 0o600)
         self.assertIn("The desktop is on the display", (out / "etc/issue").read_text())
@@ -128,14 +158,15 @@ class RootfsProfileTests(unittest.TestCase):
         for app in ("getty", "login", "init-login"):
             (self.apps / (app + ".elf")).write_bytes(b"okcrt " + app.encode())
         args = ["--desktop-session", "--arch", "x86_64", "--objcopy", "unused"]
-        for component in ("userland", "desktop", "compositor"):
+        for component in ("userland", "vim", "desktop", "compositor"):
             args.extend([f"--{component}-build", "unused", f"--{component}-manifest-sha256", "0" * 64])
         compositor = {"mode": "debug", "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
         desktop = {"mode": "debug", "programs": ["wlgreeter", "wldesktop"],
                    "session_protocols": ["OKSESS1-enroll-login", "desktop-start-fd"]}
         native = {"sessiond": b" protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd",
                   "seatd": b" protocols=OKSEAT1-revoked"}
-        with patch("ports.admit", return_value={"applets": [], "mode": "debug"}), \
+        with patch("ports.admit", return_value={"applets": [], "mode": "debug", "musl_manifest_sha256": "a" * 64}), \
+             patch("build_vim.admit", return_value={"musl_manifest_sha256": "a" * 64}), patch.object(stage, "stage_vim"), \
              patch("build_compositor.admit", return_value=compositor), \
              patch("build_desktop.admit", return_value=desktop), \
              patch.object(stage, "stage_userland"), patch.object(stage, "stage_desktop"):
@@ -157,7 +188,14 @@ class RootfsProfileTests(unittest.TestCase):
                 self.run_stage("mixed", *args)
             desktop["mode"] = "debug"
             self.assertFalse((self.work / "mixed").exists())
-            self.assertTrue((self.run_stage("matched", *args) / "bin/sessiond").is_file())
+            matched = self.run_stage("matched", *args)
+            self.assertTrue((matched / "bin/sessiond").is_file())
+            self.assertFalse((matched / "bin/setupd").exists())
+            with self.assertRaisesRegex(SystemExit, "wlinstall"):
+                self.run_stage("old-desktop", *args, "--setup")
+            desktop["programs"].append("wlinstall")
+            (self.apps / "setupd.elf").write_bytes(b"native helper")
+            self.assertEqual((self.run_stage("setup", *args, "--setup") / "bin/setupd").read_bytes(), b"native helper")
 
     def test_a_tree_without_the_desktop_says_so_at_its_console_login(self):
         (self.project / "config/services-login.conf").write_bytes((ROOT / "config/services-login.conf").read_bytes())
@@ -184,10 +222,82 @@ class RootfsProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "acceptance"):
             self.run_stage("release-acceptance", "--profile", "release", "--acceptance")
 
+    def test_vim_requires_both_builds_and_matching_sysroots(self):
+        build, sha = userland_build(self.work)
+        vim, pin = vim_build(self.work)
+        args = ("--arch", "x86_64", "--userland-build", str(build), "--userland-manifest-sha256", sha)
+        with self.assertRaisesRegex(SystemExit, "together"):
+            self.run_stage("missing", *args, "--vim-build", str(vim))
+        with self.assertRaisesRegex(SystemExit, "together"):
+            self.run_stage("alone", "--vim-build", str(vim), "--vim-manifest-sha256", pin)
+        path = vim / "manifest.json"
+        original = json.loads(path.read_bytes())
+        for field, value, reason in (("musl_manifest_sha256", "b" * 64, "same musl"),
+                                     ("mode", "debug", "profile"), ("sources", {}, "stale"),
+                                     ("architecture", "rv64", "profile"), ("executed", True, "profile"),
+                                     ("files", {}, "inventory")):
+            path.write_text(json.dumps(original | {field: value}))
+            with self.subTest(field=field), self.assertRaisesRegex(SystemExit, reason):
+                self.run_stage("wrong", *args, "--vim-build", str(vim), "--vim-manifest-sha256", ports.digest(path))
+        path.write_text(json.dumps(original))
+        with self.assertRaisesRegex(SystemExit, "manifest hash"):
+            self.run_stage("hash", *args, "--vim-build", str(vim), "--vim-manifest-sha256", "0" * 64)
+        (vim / "stage/usr/share/vim/defaults.vim").write_text("replacement")
+        with self.assertRaisesRegex(SystemExit, "artifact mismatch"):
+            self.run_stage("changed", *args, "--vim-build", str(vim), "--vim-manifest-sha256", pin)
+        old, old_pin = userland_build(self.work / "old", applets=("sh", "view"))
+        with self.assertRaisesRegex(SystemExit, "displace Vim"):
+            self.run_stage("conflict", "--arch", "x86_64", "--userland-build", str(old),
+                           "--userland-manifest-sha256", old_pin)
+
+    def test_vi_is_busybox_without_vim(self):
+        build, sha = userland_build(self.work, applets=("sh", "vi"))
+        args = ("--profile", "release", "--arch", "x86_64", "--userland-build", str(build),
+                "--userland-manifest-sha256", sha)
+        small = self.run_stage("small", *args, with_vim=False)
+        self.assertEqual(os.readlink(small / "bin/vi"), "busybox")
+        for name in ("bin/vim", "bin/view", "usr/share/vim"):
+            self.assertFalse((small / name).exists())
+        self.check_vim(self.run_stage("default", *args))
+
+    def check_vim(self, out):
+        self.assertEqual((out / "bin/vim").read_bytes(), static_elf())
+        self.assertEqual(stat.S_IMODE((out / "bin/vim").stat().st_mode), 0o755)
+        for link in ("vi", "view", "vimdiff"):
+            self.assertEqual(os.readlink(out / "bin" / link), "vim")
+        for name in ("vim/vimrc", "vim/doc/tags", "vim/defaults.vim", "vim/syntax/python.vim", "terminfo/v/vt100",
+                     "terminfo/x/xterm", "terminfo/x/xterm-256color", "terminfo/w/wlterm-256color",
+                     "licenses/vim/LICENSE", "licenses/ncurses/COPYING"):
+            self.assertEqual(stat.S_IMODE((out / "usr/share" / name).stat().st_mode), 0o644, name)
+        self.assertFalse((out / "usr/share/vim/plugin/netrwPlugin.vim").exists())
+
+    def check_network_databases(self, out):
+        for name, expected in (
+            ("services", {"ssh": {"22/tcp"}, "www": {"80/tcp"}, "domain": {"53/tcp", "53/udp"},
+                          "ntp": {"123/udp"}, "https": {"443/tcp", "443/udp"}, "submission": {"587/tcp"}}),
+            ("protocols", {"icmp": {"1"}, "tcp": {"6"}, "udp": {"17"}, "ipv6": {"41"},
+                           "ipv6-icmp": {"58"}, "icmpv6": {"58"}, "sctp": {"132"}}),
+        ):
+            path = out / "etc" / name
+            self.assertEqual(path.stat().st_mode, stat.S_IFREG | 0o644)
+            self.assertEqual(path.read_bytes(), (ROOT / "config" / name).read_bytes())
+            entries = {}
+            for line in path.read_text(encoding="ascii").splitlines():
+                if not line or line.startswith("#"):
+                    continue
+                primary, value, *aliases = line.split()
+                self.assertRegex(value, r"^[0-9]+/(tcp|udp)$" if name == "services" else r"^[0-9]+$")
+                for key in (primary, *aliases):
+                    entries.setdefault(key, set()).add(value)
+            for key, values in expected.items():
+                self.assertEqual(entries[key], values)
+
     def test_full_profile_makes_musl_applets_the_default_bin(self):
         build, sha = userland_build(self.work)
         out = self.run_stage("full-userland", "--userland-build", str(build), "--userland-manifest-sha256", sha,
                              "--arch", "x86_64")
+        self.check_vim(out)
+        self.check_network_databases(out)
         self.assertEqual((out / "bin/busybox").read_bytes(), static_elf())
         self.assertEqual(stat.S_IMODE((out / "bin/busybox").stat().st_mode), 0o755)
         for applet in ("cat", "ls", "sh", "["):
@@ -220,17 +330,44 @@ class RootfsProfileTests(unittest.TestCase):
 
     def test_product_boot_archive_only_carries_drivers(self):
         import mkarchive
-        module = self.work / "virtio-blk.okmod"
-        module.write_bytes(b"driver")
-        product = self.run_stage("boot", "--profile", "product-boot", "--driver-module", str(module))
-        self.assertEqual([p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()],
-                         ["lib/modules/virtio-blk.okmod"])
+        modules = []
+        targets = (ROOT / "xmake/targets.lua").read_text()
+        for name in ("virtio-blk", "nvme", "ahci"):
+            self.assertIn(f'["{name}"] = {{', targets)
+            self.assertIn(f'lib_modules_{name}.okmod', targets)
+            module = self.work / f"{name}.okmod"
+            module.write_bytes(b"driver")
+            modules.extend(("--driver-module", str(module)))
+        product = self.run_stage("boot", "--profile", "product-boot", *modules)
+        paths = [f"lib/modules/{name}.okmod" for name in ("ahci", "nvme", "virtio-blk")]
+        self.assertEqual(sorted(p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()), paths)
         packed = mkarchive.pack(product)
-        self.assertIn(b"/lib/modules/virtio-blk.okmod", packed)
-        rescue = mkarchive.pack(self.run_stage("rescue", "--profile", "rescue"))
+        rescue = mkarchive.pack(self.run_stage("rescue", "--profile", "rescue", *modules))
+        for path in paths:
+            self.assertIn(("/" + path).encode(), packed)
+            self.assertIn(("/" + path).encode(), rescue)
         for name in (*stage.ACCEPTANCE_APPS, "oksh"):
             self.assertNotIn(f"/bin/{name}".encode(), packed)
             self.assertIn(f"/bin/{name}".encode(), rescue)
+
+    def test_wired_modules_follow_boot_selection(self):
+        import mkarchive
+        import mksimplefs
+        modules = []
+        for name in ("e1000", "e1000e", "igb", "rtl8168"):
+            path = self.work / (name + ".okmod")
+            path.write_bytes(name.encode())
+            modules.extend(("--driver-module", str(path)))
+        for profile in ("rescue", "product-boot"):
+            root = self.run_stage(profile, "--profile", profile, *modules)
+            packed = mkarchive.pack(root)
+            for name in modules[1::2]:
+                self.assertIn(b"/lib/modules/" + Path(name).name.encode(), packed)
+            if profile == "product-boot":
+                omit = frozenset("lib_modules_" + Path(name).name for name in modules[1::2])
+                self.assertFalse(mksimplefs.collect_files(root, omit))
+        single = self.run_stage("single", "--profile", "product-boot", *modules[:2])
+        self.assertEqual([path.name for path in (single / "lib/modules").iterdir()], ["e1000.okmod"])
 
     def test_product_dependencies_and_root_policy(self):
         targets = (ROOT / "xmake/targets.lua").read_text()
@@ -288,6 +425,16 @@ void report(const char* text) { log_text += text; }
 void report_unsigned(unsigned value) { log_text += std::to_string(value); }
 void ok_platform_console_write_char(char c) { log_text += c; }
 ok::Status mount_boot_root(ok::fs::VirtualFileSystem& fs) { return fs.status; }
+bool durable_root = true;
+unsigned media_attached = 0;
+ok::Status ensure_runtime_mountpoint(ok::fs::VirtualFileSystem&, int, std::string_view path) {
+    assert(path == "/media");
+    return {};
+}
+namespace os::boot::media {
+bool available() { return true; }
+void attach(ok::fs::VirtualFileSystem&) { ++media_attached; }
+}
 ''' + boundary + r'''
 int main() {
     ok::fs::VirtualFileSystem fs{};
@@ -295,6 +442,7 @@ int main() {
         fs.status = {code, "disk reason"};
         log_text.clear();
         auto result = ok_boot_filesystem(fs);
+        assert(!media_attached);
 #ifdef OS_PRODUCT_ROOT
         assert(!result && result.code() != 7 && result.message() == "disk reason");
         assert(log_text.contains("disk reason") && log_text.contains("disk.img"));
@@ -310,7 +458,8 @@ int main() {
     assert(!ok_boot_filesystem(fs) && log_text.contains("executable"));
     fs.init.result->mode = 0755;
     log_text.clear();
-    assert(ok_boot_filesystem(fs) && log_text.empty());
+    media_attached = 0;
+    assert(ok_boot_filesystem(fs) && log_text.empty() && media_attached == 1);
 #endif
 }
 '''
@@ -328,6 +477,8 @@ int main() {
         self.assertTrue((out / "usr/share/licenses/busybox/LICENSE").is_file())
         self.assertEqual((out / "usr/share/licenses/busybox/NOTICES").read_bytes(),
                          (ROOT / "ports/busybox/NOTICES").read_bytes())
+        self.check_vim(out)
+        self.check_network_databases(out)
         self.assertFalse((out / "usr/share/busybox").exists())
         self.assertFalse((out / "usr/share/userland-tests").exists())
 

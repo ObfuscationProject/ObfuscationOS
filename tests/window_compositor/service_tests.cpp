@@ -3,7 +3,9 @@
 #include <ok/uapi/input.h>
 #include "../../apps/seat/display_size.h"
 #include "../../apps/window-compositor/titles.hpp"
+#include "../idle_clock.h"
 
+#define SHOT_SOCKET "screenshot.sock"
 #define GUI_DISPLAY_SOCKET "display.sock"
 #include "../../lib/gui/display_client.h"
 #define DISPLAY_PREFERENCE "size"
@@ -31,6 +33,7 @@ constexpr unsigned recovered = 10, replaced = 12, locked = 13, narrow = 15, fail
 constexpr int waits[]{25, 50, 100, 200, 400, 800, 1000, 1000};
 std::uint32_t screen[width * 120], picture[500 * 40];
 unsigned scene, completed, lookups, attempts, reads;
+unsigned growth;
 unsigned failures, backoffs, capacity = 8;
 int elapsed;
 bool mapped, pending;
@@ -91,7 +94,21 @@ int device_request(int, unsigned long number, unsigned long arg)
 
 int device_open(const char* path, int)
 {
-    return std::strcmp(path, "/dev/windows") == 0 ? windows : display;
+    if (!std::strcmp(path, "/dev/virtio-gpu-size"))
+    {
+        errno = ENOENT;
+        return -1;
+    }
+    if (!std::strcmp(path, "/dev/windows"))
+    {
+        return windows;
+    }
+    if (!std::strcmp(path, "/dev/seat0") || !std::strcmp(path, "/dev/display0"))
+    {
+        return display;
+    }
+    errno = ENOENT;
+    return -1;
 }
 
 int device_clock(clockid_t clock, timespec* now)
@@ -165,6 +182,10 @@ int device_request(int, unsigned long number, void* record)
         case OK_DISPLAY_IOC_GET_INFO:
         {
             auto& info = *static_cast<ok_display_info*>(record);
+            if (trials)
+            {
+                strcpy(info.name, "virtio-gpu0");
+            }
             info.version = OK_DISPLAY_UAPI_VERSION;
             info.mode_count = 3;
             info.modes[2].width = width;
@@ -460,6 +481,12 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
         }
         if (registration < 6)
         {
+            if (!registration)
+            {
+                // A quiet ten minutes with only the manager and the listeners.
+                elapsed += idle_quiet(timeout);
+                assert(frames == 1);
+            }
             assert(count > 2);
             register_user();
             int ready = poll(sources + 2, count - 2, 0);
@@ -468,11 +495,18 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
         }
         if (phase == 3)
         {
-            gui_display failed{};
-            assert(gui_display_receive(&client, &failed) == 1 && failed.status == GUI_DISPLAY_BUSY);
-            assert(mode == 1 && !access(DISPLAY_ROLLBACK, F_OK) && timeout == 10000);
+            static unsigned seconds;
+            if (!seconds)
+            {
+                gui_display failed{};
+                assert(gui_display_receive(&client, &failed) == 1 && failed.status == GUI_DISPLAY_BUSY);
+            }
+            assert(mode == 1 && !access(DISPLAY_ROLLBACK, F_OK) && timeout == 1000);
             elapsed += timeout;
-            ++phase;
+            if (++seconds == 10)
+            {
+                ++phase;
+            }
             return 0;
         }
         if (phase >= 14)
@@ -530,7 +564,7 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
             switch (phase)
             {
                 case 1:
-                    assert(output.status == GUI_DISPLAY_IDLE && !mode);
+                    assert(output.status == GUI_DISPLAY_IDLE && !mode && timeout == 1000);
                     output.try_mode(output.context, 1);
                     break;
                 case 2:
@@ -729,6 +763,14 @@ ssize_t device_read(int fd, void* data, std::size_t size)
 }
 } // namespace
 
+static void* grow_snapshot(void* previous, std::size_t bytes)
+{
+    assert(bytes == capacity * sizeof(ok_window_scene_window));
+    ++growth;
+    return std::realloc(previous, bytes);
+}
+
+#define realloc grow_snapshot
 #define getsockopt peer_credentials
 #define main compositor_main
 #define open device_open
@@ -741,6 +783,7 @@ ssize_t device_read(int fd, void* data, std::size_t size)
 #include "../../apps/window-compositor/main.cpp"
 #include "../../apps/window-compositor/pictures.cpp"
 #include "../../apps/window-compositor/title_cache.cpp"
+#undef realloc
 #undef munmap
 #undef mmap
 #undef read
@@ -755,6 +798,7 @@ namespace ok::screen
 {
 int Titles::open_fonts(const char*)
 {
+    assert(scene); // Never during display setup.
     return 1;
 }
 
@@ -771,8 +815,34 @@ bool Titles::draw_title(const char*, int widest, TitleMask& mask)
 }
 } // namespace ok::screen
 
+void mirror_retries()
+{
+    ok::screen::Mirror output;
+    output.retry.schedule(100);
+    const auto due = output.retry.due;
+    const int delay = output.retry.delay;
+    assert(!output.take_retry(due - 1) && output.retry.timeout(due - 1) == 1);
+    assert(output.take_retry(due));
+    ok::screen::Pictures missing;
+    ok_window_scene_window item{};
+    item.window = item.picture = 1;
+    item.offset = offset;
+    item.length = sizeof(picture);
+    assert(!missing.get(windows, item, due));
+    // No PRESENT while a picture is missing. Its timeout must win.
+    assert(output.reset && output.retry.timeout(due, missing.timeout(due)) == 25);
+    assert(!output.take_retry(due + 1));
+    output.retry.schedule(due + 25);
+    assert(output.retry.delay > delay);
+    output.fd = display;
+    assert(output.map() && output.reset && !output.retry.due && !output.retry.delay);
+    scanout_drop(display, &output.frame);
+    attempts = drops = 0;
+}
+
 void service_tests()
 {
+    mirror_retries();
     picture[0] = picture[320] = 0x123456;
     char name[] = "window-compositor";
     char* args[]{name, nullptr};
@@ -851,5 +921,6 @@ void service_tests()
     mode = 0;
     const int result = compositor_main(1, args);
     assert(result == 0 && completed == empty && !mapped && attempts == 12);
+    assert(growth > 0);
     assert(refused && backoffs == 8 && failures == 9);
 }

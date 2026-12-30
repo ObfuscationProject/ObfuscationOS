@@ -1,0 +1,4 @@
+OK_FIXED_USER(ROOT, "root", 0, "root:/root:/bin/sh")
+OK_FIXED_USER(DISPLAY, "display", 71, "display server:/:/bin/false")
+OK_FIXED_USER(GREETER, "greeter", 72, "login screen:/:/bin/false")
+OK_FIXED_USER(AUDIO, "audio", 73, "playback mixer:/:/bin/false")

@@ -4,6 +4,7 @@
 #include "drivers/virtio/net.cpp"
 #include "drivers/virtio/net_module.cpp"
 #include "module_shutdown_model.hpp"
+#include "traffic_model.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -83,7 +84,7 @@ usize drain_platform_irqs()
     return 0;
 }
 
-bool wait_for_line(IrqLine)
+bool wait_for_event(EventSequence&, usize, u64, IrqLine)
 {
     ++irq_calls;
     return false;

@@ -13,7 +13,7 @@ the library to byte code. One host build serves all ten profiles.
 `package` builds zlib and CPython through tools/musl_cc.py into one static
 program for the Linux personality, with every extension module built in, since
 the system has no loader for shared objects. The output holds
-packages/python-<version>.okpkg, which contains
+packages/python-<version>.oap, which contains
 
   bin/python3                    the interpreter, stripped (python is a link to it)
   lib/python315.zip              the library: sources and unchecked byte code
@@ -37,7 +37,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import okpkg  # noqa: E402
+import oap  # noqa: E402
+import package_seed  # noqa: E402
 import ports  # noqa: E402
 
 SCHEMA = 1
@@ -75,7 +76,7 @@ def digest(path: Path) -> str:
 
 
 def build_inputs() -> dict:
-    files = [Path(__file__).resolve(), ROOT / "tools/okpkg.py", ROOT / "tools/static_elf.py", RUNTIME]
+    files = [Path(__file__).resolve(), ROOT / "tools/oap.py", ROOT / "tools/package_seed.py", ROOT / "tools/static_elf.py", RUNTIME]
     return ports.target_inputs(ports.source_hashes(files, ["python", "zlib"]))
 
 
@@ -273,13 +274,15 @@ def build_package(args) -> dict:
         manifest["modules"] = write_library(source, build, out / "library", library, host, log, hidden)
         exports = package_tree(out / "tree", program, library, {
             "LICENSE": source / "LICENSE", "THIRD-PARTY.rst": source / "Doc/license.rst", "ZLIB": zlib / "LICENSE"}, short)
-        blob = okpkg.pack("python", port["version"], args.arch, "store", out / "tree", exports,
+        blob = oap.pack("python", port["version"], args.arch, "store", out / "tree", exports,
                           f"Python {short} interpreter and library")
-        package = out / "packages" / okpkg.package_filename("python", port["version"])
+        package = out / "packages" / oap.package_filename("python", port["version"])
         package.parent.mkdir()
         package.write_bytes(blob)
+        archives = {**manifest["archives"], "musl": musl_manifest["archive_sha256"]}
         manifest["package"] = {"file": package.relative_to(out).as_posix(), "bytes": len(blob), "sha256": digest(package),
-                               "exports": exports}
+                               "exports": exports,
+                               "producer": package_seed.producer(package, profile, archives, args.host_python, args.archives)}
         manifest["status"] = "built-not-executed"
     except (ValueError, OSError, subprocess.CalledProcessError, tarfile.TarError) as exc:
         manifest["status"], manifest["failure"] = "build-failed", str(exc)

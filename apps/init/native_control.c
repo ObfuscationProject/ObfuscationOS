@@ -188,8 +188,9 @@ void nc_dispatch(
         }
     }
     /* Authenticate mutation before revealing its target or changing graph state. */
-    if ((request.operation == NC_RESTART || request.operation == NC_QUIESCE || request.operation == NC_HALT
-         || request.operation == NC_REBOOT || request.operation == NC_POWEROFF)
+    if ((request.operation == NC_START || request.operation == NC_STOP || request.operation == NC_RESTART
+         || request.operation == NC_QUIESCE || request.operation == NC_HALT || request.operation == NC_REBOOT
+         || request.operation == NC_POWEROFF)
         && uid != 0)
     {
         nc_error(reply, "denied");
@@ -269,6 +270,33 @@ void nc_dispatch(
         nc_text(reply, " deadline_ms=");
         nc_number(reply, lifecycle->deadline_ms);
         nc_text(reply, "\nEND\n");
+    }
+    else if (request.operation == NC_START || request.operation == NC_STOP)
+    {
+        struct sg_service* service = &graph->services[index];
+        int start = request.operation == NC_START;
+        if (graph->failed || graph->stopping || lifecycle->failed
+            || (start ? service->phase != SG_STOPPED
+                      : service->phase != SG_READY && service->phase != SG_STARTING && service->phase != SG_WAIT))
+        {
+            nc_error(reply, "busy");
+            return;
+        }
+        nc_text(reply, NC_PREFIX "ACCEPTED ");
+        nc_identity(reply, graph, index);
+        nc_text(reply, "\nEND\n");
+        if (start)
+        {
+            service->phase = SG_WAIT;
+            service->next_ms = now;
+            service->failures = 0;
+        }
+        else
+        {
+            /* Only this service stays down. Dependents wait for its next generation. */
+            sg_retire(service, SG_SHUTDOWN, now);
+        }
+        sg_settle(graph, now);
     }
     else if (request.operation == NC_RESTART)
     {
@@ -431,6 +459,34 @@ int nc_open(struct native_control* control)
     return 0;
 }
 
+static int nc_dispatch_client(
+    struct nc_client* client,
+    struct service_graph* graph,
+    struct nc_lifecycle* lifecycle,
+    uint64_t* now
+)
+{
+    enum nc_operation operation = nc_parse(client->request, client->used).operation;
+    if (!client->uid && (operation == NC_START || operation == NC_STOP))
+    {
+        /* The client deadline may have expired in the accept queue. */
+        char extra;
+        struct ok_iovec vector = {(uintptr_t)&extra, 1};
+        struct ok_msghdr message = {.vectors = (uintptr_t)&vector, .vector_count = 1};
+        int live = ok_recvmsg(client->fd, &message, OK_MSG_DONTWAIT) < 0 && errno == EAGAIN;
+        if (ns_refresh(now) < 0)
+        {
+            return -1;
+        }
+        if (!live || *now >= client->deadline)
+        {
+            return nc_drop(client);
+        }
+    }
+    nc_dispatch(graph, lifecycle, client->uid, client->request, client->used, *now, &client->reply);
+    return 0;
+}
+
 int nc_step(struct native_control* control, struct service_graph* graph, struct nc_lifecycle* lifecycle, uint64_t now)
 {
     if (control->listener < 0)
@@ -463,21 +519,21 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
             if (fd < 0)
             {
                 accepting = 0;
-                if (errno == EMFILE || errno == ENFILE)
-                {
-                    /* A queued connection would keep the listener readable. */
-                    if (ns_refresh(&now) < 0)
-                    {
-                        return -1;
-                    }
-                    control->retry_ms = pid1_saturating_add(now, PID1_BACKOFF_BASE_MS);
-                    continue;
-                }
-                if (errno == EINTR || errno == EAGAIN)
+                if (errno == EAGAIN)
                 {
                     continue;
                 }
-                return -1;
+                if (errno == EBADF || errno == ENOTSOCK || errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS)
+                {
+                    return -1;
+                }
+                /* A queued connection would keep the listener readable. */
+                if (ns_refresh(&now) < 0)
+                {
+                    return -1;
+                }
+                control->retry_ms = pid1_saturating_add(now, PID1_BACKOFF_BASE_MS);
+                continue;
             }
             *client = (struct nc_client){.fd = fd};
             if (ns_refresh(&now) < 0)
@@ -541,7 +597,10 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
                 {
                     if (client->request[j] == '\n')
                     {
-                        nc_dispatch(graph, lifecycle, client->uid, client->request, client->used, now, &client->reply);
+                        if (nc_dispatch_client(client, graph, lifecycle, &now) < 0)
+                        {
+                            return -1;
+                        }
                         break;
                     }
                 }

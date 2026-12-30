@@ -53,7 +53,7 @@ def validate_cases(span,arch,linux=False,native=None):
   if (b['pid'] in seen or len({b['pid'],b['tid'],b['sibling']})!=3 or any(not 0<n<=0xffffffff for n in (b['pid'],b['tid'],b['sibling'])) or b['syscall']!=op or b['bytes']!=(3 if v else 0 if c==10 else 13) or b['fd']!=(-1 if c==11 else b['fd']) or c!=11 and b['fd']<0 or b['readfd']!=(-1 if not blocked and c<12 else b['readfd']) or (blocked or c>=12) and b['readfd']<0 or b['readfd']>=0 and b['readfd']==b['fd'] or b['payload1']-b['payload0']!=8192 or not v and b['input']!=b['payload0'] or b['uid']>0xffffffff):raise ValueError('SIGPIPE role/descriptor/payload identity differs')
   if not -1<=b['fd']<=0x7fffffff or not -1<=b['readfd']<=0x7fffffff:raise ValueError('SIGPIPE descriptor outside signed range')
   if not linux and (any(not low<=b[n]<high for n in ('input','payload0','payload1','site','resume')) or not instruction(arch,b['site']) or b['resume']-b['site']!=(2 if arch in ('x86_64','i386') or arch=='arm32' and form else 4)):raise ValueError('SIGPIPE address/trap bounds differ')
-  if not linux and any(b[field]>=32 for field in ('fd','readfd')):raise ValueError('SIGPIPE descriptor exceeds native SDK31 table')
+  if not linux and any(b[field]>=32 for field in ('fd','readfd')):raise ValueError('SIGPIPE descriptor exceeds native SDK table')
   seen.add(b['pid']);expected_rows=[]
   def tag(t):expected_rows.append((t,None,None,None))
   def event(t,actor,ordinal,value):expected_rows.append((t,actor,ordinal,value))

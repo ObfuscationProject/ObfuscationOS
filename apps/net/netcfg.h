@@ -17,7 +17,7 @@
 struct netcfg_view
 {
     char name[NETCFG_NAME_MAX];
-    int index, up, have_address, have_mac;
+    int index, up, running, have_address, have_mac; /* running: up with a carrier */
     unsigned prefix, mtu;
     uint8_t address[4], broadcast[4], mac[6];
 };
@@ -25,6 +25,8 @@ struct netcfg_view
 /* Reads the interface. Returns 0, or -1 with errno (ENODEV: no such
  * interface; EADDRNOTAVAIL is not an error: have_address stays 0). */
 int netcfg_read(const char* name, struct netcfg_view* view);
+/* EAGAIN while the kernel is still probing the unassigned candidate. */
+int netcfg_probe_lease(const char* name, const uint8_t address[4]);
 /* Assigns the address and prefix (SIOCSIFADDR then SIOCSIFNETMASK). The
  * kernel flushes the IPv4 routes when either changes, as Linux does, so the
  * caller adds the default route afterwards. Returns 0 or -1 with errno; on

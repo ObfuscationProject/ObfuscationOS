@@ -1,0 +1,18 @@
+{
+  "name": "tree-sitter-query",
+  "version": "0.8.0",
+  "archive": "treesitter-query-v0.8.0.tar.gz",
+  "url": "https://github.com/tree-sitter-grammars/tree-sitter-query/archive/v0.8.0.tar.gz",
+  "sha256": "c2b23b9a54cffcc999ded4a5d3949daf338bebb7945dece229f832332e6e6a7d",
+  "license": "Apache-2.0",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Static Neovim store package. Pins follow Neovim 0.13.0 cmake.deps/deps.txt."
+}

@@ -4,28 +4,36 @@
 // interface the usb-hid module publishes. The boot glue acquires both and
 // binds the class driver to the host (modules cannot import from each other
 // through the SDK's export list). Both are runtime device boundaries, so the
-// interfaces are virtual. Every call runs under the kernel lock.
+// interfaces are virtual. Seat polls, PCM and block I/O share one host gate.
 
-#include <ok/core/types.hpp>
+#include <ok/audio/device.hpp>
 
 #include <span>
 #include <string_view>
+
+namespace os::drivers
+{
+class BlockDriver;
+} // namespace os::drivers
 
 namespace os::drivers::usb
 {
 
 inline constexpr std::string_view host_module{"xhci"};
 inline constexpr std::string_view host_device{"xhci0"};
-inline constexpr std::string_view host_interface{"os.usb.host.v8"};
+inline constexpr std::string_view host_interface{"os.usb.host.v10"};
 inline constexpr std::string_view hid_module{"usb-hid"};
 inline constexpr std::string_view hid_device{"usb-hid"};
-inline constexpr std::string_view class_interface{"os.usb.class-driver.v8"};
+inline constexpr std::string_view class_interface{"os.usb.class-driver.v10"};
 // A class driver calls the host it is bound to, and the boot glue compares
 // only names: both change their version together.
 static_assert(class_interface.ends_with(host_interface.substr(host_interface.rfind('.'))));
 
 constexpr std::string_view input_devices[]{"usb-keyboard0", "usb-mouse0", "usb-tablet0"};
-inline constexpr ok::usize max_devices = 4;
+inline constexpr ok::usize max_devices = 12;
+// A disk that answered discovery can still take many seconds for a cache flush
+// or a block erase. A timeout ends the disk, so only a dead one should see it.
+inline constexpr ok::u64 disk_probe_ns = 1'000'000'000, disk_request_ns = 30 * disk_probe_ns;
 
 enum class Speed : ok::u8
 {
@@ -36,8 +44,7 @@ enum class Speed : ok::u8
     super,
 };
 
-// One addressed and configured device and the interface the host selected:
-// the first one with an interrupt IN endpoint.
+// A composite device can supply several interfaces with the same generation.
 struct DeviceInfo
 {
     ok::u64 generation{0};
@@ -60,9 +67,32 @@ struct Setup
     ok::u16 index{0};
 };
 
+inline constexpr ok::usize disk_slots = 16;
+
 class Host
 {
 public:
+    virtual bool enter()
+    {
+        return true;
+    }
+
+    virtual void leave()
+    {
+    }
+
+    // Called under the host gate by the single storage consumer. Pin the
+    // publication until that consumer polls again after all old users drain.
+    virtual BlockDriver* storage(ok::usize)
+    {
+        return nullptr;
+    }
+
+    virtual bool bind_sound(ok::audio::PlaybackDevice*)
+    {
+        return false;
+    }
+
     // Only service adds devices. Indices are sparse in [0, max_devices).
     // would_block while busy. Otherwise returns the last class request's
     // result (success if idle) and allows one new submission.
@@ -94,6 +124,32 @@ public:
 
 protected:
     ~Host() = default;
+};
+
+template <class H>
+struct Guard
+{
+    H& host;
+    bool held;
+
+    explicit Guard(H& h)
+        : host(h)
+        , held(h.enter())
+    {
+    }
+
+    ~Guard()
+    {
+        if (held)
+        {
+            host.leave();
+        }
+    }
+
+    explicit operator bool() const
+    {
+        return held;
+    }
 };
 
 class ClassDriver

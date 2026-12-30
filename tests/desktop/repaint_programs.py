@@ -27,7 +27,8 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-APPLICATIONS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks")
+APPLICATIONS = ("wldisks", "wlabout", "wlinstall", "wlshot", "wlcalc", "wlviewer", "wlpkg",
+                "wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks")
 SHELL = ("wlgreeter", "wldesktop")
 SEEDS, STEPS = 6, 800
 
@@ -36,7 +37,7 @@ def arguments(program: str, seed: int, work: Path) -> tuple[list[str], dict]:
     """The surroundings of one run: files in `work`, arguments and environment."""
     (work / "settings").write_text("locale=en\n")
     if program == "wlterm":
-        return ["--", "/bin/sh"], {}
+        return ["--", "/bin/sh"], {"REPAINT_WORLD": "shell"}
     if program == "wledit":
         (work / "note.txt").write_text("".join(f"line {n} of the document fj gQ\n" for n in range(60)))
         return ["note.txt"], {}
@@ -46,6 +47,9 @@ def arguments(program: str, seed: int, work: Path) -> tuple[list[str], dict]:
         for name in (*(f"file{n}" for n in range(25)), "中文", "A\u030a\u0301\u0302"):
             (work / "files" / name).write_text(name)
         return ["--editor", "/bin/true", str(work / "files")], {}
+    if program == "wlviewer":
+        (work / "view.ppm").write_bytes((ROOT / "apps/gui/samples/ridge.ppm").read_bytes())
+        return ["view.ppm"], {}
     if program == "wllogs":
         (work / "log0").write_text("hello\n")
         (work / "log1").write_text("b\n")
@@ -78,12 +82,14 @@ def run_one(build: Path, fonts: Path, out: Path, program: str, seed: int, steps:
         done = subprocess.run([str(build / f"stage/bin/repaint_{program}"), "--font-dir", str(fonts), *extra], cwd=work,
                               env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, timeout=600)
     text = log.read_text(errors="replace")
-    summary = re.search(r"^repaint: \d+ steps, (\d+) frames, 0 stale$", text, re.M)
-    if done.returncode or not summary or "runtime error" in text:
+    summary = re.search(r"^repaint: (\d+) steps, (\d+) frames, 0 stale$", text, re.M)
+    # A program may close itself early. The terminal does so only when the test has lost its shell.
+    floor = steps // 20 if program == "wlterm" else 1
+    if done.returncode or not summary or int(summary[1]) < floor or "runtime error" in text:
         raise AssertionError(f"{program}, seed {seed}, status {done.returncode}:\n{text[-3000:]}")
     if not trace:
         shutil.rmtree(work)
-    return summary.group(1)
+    return summary[2]
 
 
 def compare(build: Path, fonts: Path, out: Path, programs: tuple[str, ...], seeds: int, first: int = 1,

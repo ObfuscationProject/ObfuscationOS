@@ -88,7 +88,10 @@ int main(void)
     clients[1].state = WATCHING;
     control.count = 0;
     table.sessions[0] = (struct ss_session){.id = 1, .phase = SS_CONSOLE};
-    assert(wait_timeout() == PROBE_MS);
+    console_due = now + CONSOLE_MS;
+    assert(wait_timeout() == 1000);
+    now += 990;
+    assert(wait_timeout() == 10);
     table.sessions[0].phase = SS_RUNNING;
     login.phase = LAUNCH_STARTING;
     login.deadline = now + 300;
@@ -97,8 +100,22 @@ int main(void)
     assert(wait_timeout() == 300);
     login.phase = LAUNCH_CHECKING;
     assert(wait_timeout() == 300);
-    login.phase = LAUNCH_SHOWING;
-    login.deadline = 0;
+    for (int ready = 0; ready <= 1; ++ready)
+    {
+        control.count = 1;
+        control.queue[0].request = CP_STATUS;
+        control.queue[0].id = 1;
+        compositor_line(&(struct cp_message){.kind = CP_STATUS_REPLY, .active = 1, .ready = ready});
+        assert(table.sessions[0].phase == SS_RUNNING);
+        if (!ready)
+        {
+            assert(login.phase == LAUNCH_RUNNING && login.deadline > now + 30000);
+            now = login.deadline;
+            login.phase = LAUNCH_CHECKING;
+            login.deadline = now + COMPOSITOR_MS;
+        }
+    }
+    assert(login.phase == LAUNCH_SHOWING && !login.deadline);
     assert(wait_timeout() == -1);
     assert(pr_empty_descriptor(PR_DESKTOP) == -1);
     sessions[PR_DESKTOP] = (struct owned){.job = 12};

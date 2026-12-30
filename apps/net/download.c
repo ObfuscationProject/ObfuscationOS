@@ -57,65 +57,12 @@ static void error_line(const char* what, int error)
     net_line_end(&line, 2);
 }
 
-/* Nonblocking connect: 0 with a connected socket, -1 with errno. */
-static int connect_to(const struct np_address* address, uint16_t port, uint64_t deadline)
+static uint64_t progress(uint64_t now, uint64_t idle_ms, uint64_t end)
 {
-    struct sockaddr_storage peer;
-    socklen_t size = net_sockaddr(address, port, &peer);
-    int fd = socket(address->family == 6 ? AF_INET6 : AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0)
-    {
-        return -1;
-    }
-    if (net_set_nonblocking(fd) < 0)
-    {
-        goto failed;
-    }
-    if (connect(fd, (struct sockaddr*)&peer, size) == 0)
-    {
-        return fd;
-    }
-    if (errno != EINPROGRESS && errno != EAGAIN && errno != EALREADY)
-    {
-        goto failed;
-    }
-    for (;;)
-    {
-        short revents = 0;
-        int ready = net_wait(fd, POLLOUT, deadline, &revents);
-        if (ready < 0)
-        {
-            goto failed;
-        }
-        if (!ready)
-        {
-            errno = ETIMEDOUT;
-            goto failed;
-        }
-        int error = 0;
-        socklen_t length = sizeof(error);
-        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) < 0)
-        {
-            goto failed;
-        }
-        if (error)
-        {
-            errno = error;
-            goto failed;
-        }
-        if (revents & POLLOUT)
-        {
-            return fd;
-        }
-    }
-failed:;
-    int saved = errno;
-    close(fd);
-    errno = saved;
-    return -1;
+    return now >= end || end - now <= idle_ms ? end : now + idle_ms;
 }
 
-static int send_all(int fd, const char* bytes, size_t size, uint64_t deadline)
+static int send_all(int fd, const char* bytes, size_t size, uint64_t idle_ms, uint64_t end, uint64_t* deadline)
 {
     while (size)
     {
@@ -124,13 +71,20 @@ static int send_all(int fd, const char* bytes, size_t size, uint64_t deadline)
         {
             bytes += sent;
             size -= (size_t)sent;
+            uint64_t now = net_now_ms();
+            if (now >= *deadline)
+            {
+                errno = ETIMEDOUT;
+                return -1;
+            }
+            *deadline = progress(now, idle_ms, end);
             continue;
         }
         if (sent < 0 && errno != EAGAIN && errno != EINTR)
         {
             return -1;
         }
-        int ready = net_wait(fd, POLLOUT, deadline, NULL);
+        int ready = net_wait(fd, POLLOUT, *deadline, NULL);
         if (ready <= 0)
         {
             if (!ready)
@@ -146,7 +100,8 @@ static int send_all(int fd, const char* bytes, size_t size, uint64_t deadline)
 int net_download(
     const char* text,
     unsigned family,
-    uint64_t timeout_s,
+    uint64_t idle_s,
+    uint64_t total_s,
     const char* output,
     const uint8_t* expected,
     uint64_t limit,
@@ -171,26 +126,15 @@ int net_download(
         net_line_end(&line, 2);
         return 1;
     }
-    uint64_t started = net_now_ms(), deadline = started + timeout_s * 1000;
-    int fd = -1, error = 0;
-    size_t chosen = 0;
-    for (; chosen < r.count; ++chosen)
-    {
-        fd = connect_to(&r.addresses[chosen], url.port, deadline);
-        if (fd >= 0)
-        {
-            break;
-        }
-        error = errno;
-        net_line_begin(&line, program);
-        np_text_str(&line.text, "connect ");
-        net_address_text(&line.text, &r.addresses[chosen]);
-        np_text_str(&line.text, ": ");
-        np_text_str(&line.text, net_errno_name(error));
-        net_line_end(&line, 2);
-    }
+    uint64_t started = net_now_ms(), idle_ms = idle_s * 1000;
+    uint64_t end = total_s > (UINT64_MAX - started) / 1000 ? UINT64_MAX : started + total_s * 1000;
+    uint64_t deadline = progress(started, idle_ms, end);
+    int error = 0;
+    size_t chosen;
+    int fd = net_connect(&r, url.port, deadline, &chosen);
     if (fd < 0)
     {
+        error_line("connect", errno);
         return 1;
     }
     net_line_begin(&line, program);
@@ -203,7 +147,7 @@ int net_download(
 
     char request[NP_URL_PATH_MAX + NP_URL_HOST_MAX + 256];
     int request_size = np_http_request_build(&url, request, sizeof(request));
-    if (request_size < 0 || send_all(fd, request, (size_t)request_size, deadline) < 0)
+    if (request_size < 0 || send_all(fd, request, (size_t)request_size, idle_ms, end, &deadline) < 0)
     {
         error_line("send", request_size < 0 ? EINVAL : errno);
         close(fd);
@@ -279,6 +223,13 @@ int net_download(
         ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
         if (got > 0)
         {
+            uint64_t now = net_now_ms();
+            if (now >= deadline)
+            {
+                error = ETIMEDOUT;
+                break;
+            }
+            deadline = progress(now, idle_ms, end);
             status = np_http_feed(&parser, buffer, (size_t)got);
             continue;
         }

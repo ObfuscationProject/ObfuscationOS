@@ -10,6 +10,7 @@ int test_kill(pid_t child, int sig);
 #include "../../apps/gui/terminal/main.c"
 #undef main
 #undef waitpid
+#include "../idle_clock.h"
 
 #include <assert.h>
 #include <locale.h>
@@ -26,7 +27,13 @@ int test_kill(pid_t pid, int sig)
 
 static pid_t check_wait(pid_t child, int* status, int flags)
 {
-    assert(child == 123 && flags == WNOHANG);
+    assert((child == 17 || child == 123) && flags == WNOHANG);
+    if (finished == 1)
+    {
+        ++finished;
+        errno = EINTR;
+        return -1;
+    }
     *status = 0;
     return finished ? child : 0;
 }
@@ -159,12 +166,18 @@ int main(int argc, char** argv)
     wide_edits();
     unsetenv("LANG");
     unsetenv("PS1");
+    unsetenv("EDITOR");
+    unsetenv("VISUAL");
     shell_defaults();
     assert(!strcmp(getenv("LANG"), "C.UTF-8"));
     assert(!strcmp(getenv("PS1"), geteuid() ? "\\[\033[33m\\]$ \\[\033[0m\\]" : "\\[\033[33m\\]# \\[\033[0m\\]"));
+    assert(!strcmp(getenv("EDITOR"), "vim") && !strcmp(getenv("VISUAL"), "vim"));
+    setenv("EDITOR", "ed", 1);
+    setenv("VISUAL", "view", 1);
     setenv("PS1", "custom> ", 1);
     shell_defaults();
     assert(!strcmp(getenv("PS1"), "custom> "));
+    assert(!strcmp(getenv("EDITOR"), "ed") && !strcmp(getenv("VISUAL"), "view"));
     setenv("OKGUI_TRACE", "0", 1);
     int fd[2];
     assert(pipe(fd) == 0);
@@ -194,6 +207,8 @@ int main(int argc, char** argv)
     t.select.dragging = 1;
     end_drag(&t);
     assert(!t.select.dragging && redraws == 2);
+    /* Closing the simulated child must leave the test pipe for the EOF case. */
+    t.master = -1;
     t.child = 17;
     gui_key quit = {.sym = GUI_KEY_CHAR, .mods = GUI_MOD_SHIFT | GUI_MOD_CTRL, .utf8 = "Q", .pressed = 1};
     close_request(&t);
@@ -210,7 +225,9 @@ int main(int argc, char** argv)
     quit.pressed = 2;
     assert(confirm_close(&t, &quit) && !hangups);
     quit.pressed = 1;
-    assert(confirm_close(&t, &quit) && hangups == 1 && !t.asking);
+    assert(confirm_close(&t, &quit) && hangups == 1 && !t.asking && timer_ms == 50);
+    t.master = fd[0];
+    t.leaving = 0;
     int messages[2];
     assert(pipe(messages) == 0 && dup2(messages[1], 1) == 1);
     close(messages[1]);
@@ -235,12 +252,19 @@ int main(int argc, char** argv)
     close(fd[1]);
     t.child = 123;
     ready(&t, fd[0], POLLHUP);
-    assert(unwatched == 1 && timer_ms > 0 && !exits);
+    assert(unwatched == 1 && !timer_ms && !exits);
     assert(send_bytes(&t, "x", 1) == -1);
-    reap_child(&t);
-    assert(!exits && timer_ms > 0);
+    char signals[64];
+    while (read(child_pipe[0], signals, sizeof signals) > 0)
+    {
+    }
+    assert(errno == EAGAIN);
+    idle_quiet(timer_ms ? timer_ms : -1);
     finished = 1;
-    reap_child(&t);
+    child_signal(SIGCHLD);
+    struct pollfd event = {.fd = child_pipe[0], .events = POLLIN};
+    assert(poll(&event, 1, 0) == 1 && event.revents == POLLIN);
+    ready(&t, child_pipe[0], POLLIN);
     assert(exits == 1 && !timer_ms && t.child < 0);
     /* The harness must still be able to wait for real PTY children. */
     assert(waitpid(getpid(), NULL, WNOHANG) == -1 && errno == ECHILD);

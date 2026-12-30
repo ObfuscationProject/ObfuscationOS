@@ -1,0 +1,26 @@
+# ObfuscationOS IP protocol numbers and socket aliases
+# https://www.iana.org/assignments/protocol-numbers/
+ip           0 IP
+hopopt       0 HOPOPT
+icmp         1 ICMP
+igmp         2 IGMP
+ipencap      4 IPv4 ipv4
+tcp          6 TCP
+udp         17 UDP
+dccp        33 DCCP
+ipv6        41 IPv6 IPV6
+ipv6-route  43 IPv6-Route
+ipv6-frag   44 IPv6-Frag
+gre         47 GRE
+esp         50 ESP
+ah          51 AH
+ipv6-icmp   58 IPv6-ICMP icmpv6 icmp6 ICMPv6
+ipv6-nonxt  59 IPv6-NoNxt
+ipv6-opts   60 IPv6-Opts
+ospf        89 OSPF ospfigp
+ipip        94 IPIP
+pim        103 PIM
+vrrp       112 VRRP
+sctp       132 SCTP
+udplite    136 UDPLite
+raw        255 RAW

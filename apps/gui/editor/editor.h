@@ -7,11 +7,37 @@
 #ifndef OK_EDITOR_H
 #define OK_EDITOR_H
 
+#include "find.h"
 #include "gui.h"
+#include "syntax.h"
 
 #include <stddef.h>
 
-#define EDITOR_MAX_DOCUMENT (1u << 20)
+#define EDITOR_GUIDE_EN "/usr/share/desktop-apps/guide-en.txt"
+#define EDITOR_GUIDE_ZH "/usr/share/desktop-apps/guide-zh.txt"
+int editor_is_guide(const char* path);
+
+#define EDITOR_MAX_DOCUMENT (10u << 20)
+#define EDITOR_TABS 6
+#define EDITOR_RECENT 6
+#define EDITOR_BLOCKS (EDITOR_MAX_DOCUMENT / 1024 + 2)
+
+typedef struct editor_index
+{
+    unsigned count;
+
+    struct
+    {
+        unsigned at, lines;
+    } blocks[EDITOR_BLOCKS];
+} editor_index;
+
+typedef struct editor_position
+{
+    char path[512];
+    size_t caret;
+} editor_position;
+
 /* Undo history: the oldest changes go first beyond either limit. */
 #define EDITOR_MAX_CHANGES 512
 #define EDITOR_MAX_HISTORY (4u << 20)
@@ -30,7 +56,10 @@ typedef struct editor_request
     char path[512];
     char* data;
     size_t length;
-    int save, error;
+    int save, save_as, confirmed, error, reload;
+    syntax code;
+    editor_index* index;
+    int crlf, mixed;
     uint64_t number;
     gui_document* target;
 } editor_request;
@@ -48,6 +77,15 @@ typedef struct editor_change
 typedef struct editor
 {
     gui_ui ui;
+    gui_find find;
+    int crlf, mixed, indexed;
+    editor_index* index;
+    syntax code;
+    int gutter;
+    struct editor_buffer* buffers[EDITOR_TABS];
+    int tab, tab_count, recent_open, recent_selected, closing_tab;
+    editor_position recent[EDITOR_RECENT];
+    size_t view_start;
     gui_fontset* fonts;
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     editor_io io;
@@ -64,7 +102,11 @@ typedef struct editor
     char refused[160];
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
-    char path[512], open_armed[512], path_before[512];
+    char path[512], open_armed[512], path_before[512], folder[512];
+    int save_as, new_armed, replace_armed;
+    int foreign, disk_prompt;
+    unsigned replace_revision;
+    gui_document* replacement;
     char* data;
     size_t length, capacity, caret;
     size_t measured_caret;
@@ -85,6 +127,9 @@ typedef struct editor
 int editor_init(editor* ed, gui_fontset* fonts, gui_chrome* chrome, const editor_io* io, int width, int height);
 void editor_free(editor* ed);
 void editor_open(editor* ed, const char* path);
+void editor_remember(editor* ed);
+void editor_open_tab(editor* ed, const char* path);
+void editor_disk_changed(editor* ed);
 void editor_save(editor* ed);
 int editor_saving(const editor* ed);
 void editor_request_quit(editor* ed);
@@ -105,6 +150,8 @@ void editor_redo(editor* ed);
 /* The selected bytes (from == to: none). */
 void editor_selection(const editor* ed, size_t* from, size_t* to);
 void editor_wheel(editor* ed, int x, int y, int steps);
+int editor_syntax_step(editor* ed);
 void editor_draw(editor* ed, gui_canvas* canvas);
+unsigned editor_drawn_warning(const editor* ed, const gui_canvas* canvas);
 
 #endif

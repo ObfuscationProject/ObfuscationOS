@@ -15,6 +15,7 @@ import build_compositor
 import build_desktop
 import build_net_services
 import build_packages
+import build_vim
 import build_window_compositor
 import ports
 import package_seed
@@ -22,20 +23,20 @@ from build_compositor import digest
 from kernel_sdk import validate_sdk
 from mkarchive import pack
 from release_paths import check_paths
-from stage_rootfs import ACCEPTANCE_APPS, VERSION, desktop_service_config
+from stage_rootfs import ACCEPTANCE_APPS, VERSION, desktop_service_config, seed_licenses
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHES = {"x86_64": "x86_64", "i386": "i386", "aarch64": "aarch64", "arm32": "arm", "rv64": "riscv64", "rv32": "riscv32",
           "loongarch64": "loongarch64", "mips": "mips", "mips64": "mips64", "ppc": "ppc"}
-PORTS = ("musl", "busybox", "freetype", "harfbuzz", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba")
+PORTS = ("musl", "busybox", "vim", "ncurses", "freetype", "harfbuzz", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba")
 WAYLAND_PORTS = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config")
 SOFTFP = "gcc-mips64-softfp"
 GCC_LICENSE = "GPL-3.0-or-later WITH GCC-exception-3.1"
-BUILDERS = {"busybox": lambda: ports.kconfig_inputs(port("busybox")), "desktop-apps": build_desktop.build_inputs,
+BUILDERS = {"vim": build_vim.build_inputs, "busybox": lambda: ports.kconfig_inputs(port("busybox")), "desktop-apps": build_desktop.build_inputs,
             "native-desktop-apps": lambda: build_desktop.build_inputs(True),
             "compositor": build_compositor.build_inputs, "window-compositor": build_window_compositor.build_inputs,
             "net-services": build_net_services.build_inputs, "packages": build_packages.build_inputs}
-SHARED_INPUTS = {"busybox", "desktop-apps", "net-services", "packages"}
+SHARED_INPUTS = {"busybox", "vim", "desktop-apps", "net-services", "packages"}
 # An image has one desktop backend, and its compositor names it.
 COMPOSITORS = {"compositor": "wayland", "window-compositor": "native"}
 EPOCH = 1767225600
@@ -89,7 +90,8 @@ def pins(extra=(), backend="wayland") -> dict:
 def product_seed(root: Path, manifest: dict) -> dict:
     if manifest["key"]["source"] != "public":
         raise SystemExit("product requires public-only package inputs")
-    seed = manifest["seed"]
+    seed = dict(manifest["seed"])
+    seed.pop("build_roots")
     files = {name.removeprefix("stage/"): value for name, value in manifest["files"].items()}
     files["var/pkg/serial"] = sha(f"{seed['serial']}\n".encode())
     actual = {"bin/pkg"}
@@ -97,8 +99,11 @@ def product_seed(root: Path, manifest: dict) -> dict:
         for path in (root / directory).rglob("*"):
             if path.is_symlink() or not path.is_dir():
                 actual.add(path.relative_to(root).as_posix())
-    if (set(files) != actual or any((root / name).is_symlink() or not (root / name).is_file() or
+    labels = "etc/pkg/licenses"
+    if (set(files) | {labels} != actual or any((root / name).is_symlink() or not (root / name).is_file() or
                                      digest(root / name) != expected for name, expected in files.items())
+            or (root / labels).is_symlink() or not (root / labels).is_file()
+            or (root / labels).read_bytes() != seed_licenses(root, seed)
             or not (root / "bin/pkg").stat().st_mode & 0o111
             or any((root / "srv" / name).exists() for name in build_packages.REPOSITORIES)):
         raise SystemExit("product package inventory mismatch")
@@ -214,7 +219,10 @@ def product(args) -> Path:
         applications |= {"native" if native else "wayland"} if data["name"] == "desktop-apps" else set()
         ports.check_inputs(data, BUILDERS["native-desktop-apps" if native else data["name"]]())
         if data["name"] == "packages":
-            seed = product_seed(root, build_packages.admit(directory, expected_hash, args.arch, args.mode))
+            admitted = build_packages.admit(directory, expected_hash, args.arch, args.mode)
+            seed = product_seed(root, admitted)
+            for roots in admitted["seed"]["build_roots"].values():
+                paths.update(map(Path, roots))
         current = compiler_runtime(data["toolchain"]["version"])
         if runtime and runtime != current:
             raise SystemExit("product inputs disagree on the GCC toolchain version")
@@ -279,7 +287,10 @@ def check_record(record: dict, expected: str | None) -> None:
         raise SystemExit("inconsistent product record or SDK")
     seed = record["seed"]
     sources = seed["sources"]
-    if (not 1 <= seed["serial"] <= 0xffffffff or not re.fullmatch("[a-f0-9]{16}", seed["signer"])
+    package_seed.check_fingerprints(seed["fingerprints"])
+    if (set(seed) != {"serial", "signer", "index_sha256", "fingerprints", "sources", "catalogue_sha256"}
+            or seed["signer"] not in {key[:16] for key in seed["fingerprints"]}
+            or not 1 <= seed["serial"] <= 0xffffffff or not re.fullmatch("[a-f0-9]{16}", seed["signer"])
             or not re.fullmatch("[a-f0-9]{64}", seed["index_sha256"])
             or seed.get("catalogue_sha256") != sha(encoded(sources["catalogue"]))
             or sources != package_seed.source_inventory(sources["catalogue"])):

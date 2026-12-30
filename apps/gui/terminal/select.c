@@ -179,6 +179,11 @@ int term_select_check(term_select* select, const vt* term)
 
 char* term_select_text(const term_select* select, const vt* term, size_t* length)
 {
+    return term_select_rows(select, term, length, NULL);
+}
+
+char* term_select_rows(const term_select* select, const vt* term, size_t* length, size_t* starts)
+{
     *length = 0;
     if (term_select_empty(select))
     {
@@ -202,6 +207,10 @@ char* term_select_text(const term_select* select, const vt* term, size_t* length
         {
             free(text);
             return NULL;
+        }
+        if (starts)
+        {
+            starts[line - select->from.line] = used;
         }
         int from = line == select->from.line ? select->from.col : 0;
         int to = line == select->to.line ? select->to.col : term->cols;
@@ -244,8 +253,12 @@ char* term_paste_bytes(const char* text, size_t length, int bracketed, size_t* o
     /* Cleaned of ESC and every other control, the text can neither end the
      * bracket early nor act on the terminal. */
     char* clean = gui_clean_text(text, length, 0, &used);
-    char* out = clean ? malloc(used + sizeof(open) + sizeof(close)) : NULL;
     *out_length = 0;
+    if (!used)
+    {
+        return clean;
+    }
+    char* out = malloc(used + sizeof(open) + sizeof(close));
     if (!out)
     {
         free(clean);

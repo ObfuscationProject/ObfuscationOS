@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ok/uapi/input.h>
+#include "../lib/startup.h"
 
 extern "C"
 {
@@ -67,6 +68,8 @@ public:
             {
                 printf("OK_WINDOW_COMPOSITOR seatd=opened id=%llu\n", static_cast<unsigned long long>(message.id));
                 notify();
+                STARTUP("compositor", "registered");
+                STARTUP_WAIT("compositor", "seatd");
                 continue;
             }
             if (message.kind == SP_DISABLE && message.grant == grant_)

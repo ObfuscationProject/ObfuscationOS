@@ -8,6 +8,25 @@ static int nibble(unsigned char c)
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
+uint64_t lg_ack(const unsigned char* bytes, size_t size)
+{
+    if (size != 25 || memcmp(bytes, "OKL1 OK ", 8) || bytes[24] != '\n')
+    {
+        return 0;
+    }
+    uint64_t value = 0;
+    for (unsigned i = 8; i < 24; ++i)
+    {
+        int digit = nibble(bytes[i]);
+        if (digit < 0)
+        {
+            return 0;
+        }
+        value = (value << 4) | (unsigned)digit;
+    }
+    return value;
+}
+
 static void number(unsigned char* out, uint64_t value, unsigned digits)
 {
     for (unsigned i = digits; i; value >>= 4)

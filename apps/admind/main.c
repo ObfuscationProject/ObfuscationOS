@@ -1,6 +1,6 @@
 /*
  * admind: one command as the administrator, for a user who knows the
- * administrator's password (docs/ADMIN.md).
+ * administrator's password, or a password change (docs/ADMIN.md).
  *
  * No program of the system has a set-id bit. bin/admin asks for the password
  * and sends it here; who asks is what the kernel says (SO_PEERCRED). A worker
@@ -10,12 +10,15 @@
  * nothing that ran as root outlives the window it was started in.
  */
 #include <ok/syscall.h>
+#include "../init/native_control_client.h"
 #include "../lib/child_events.h"
+#include "../lib/startup.h"
 #include "../login/lock.h"
 #include "../login/store.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
+#include "change.h"
 #include "command.h"
 #include "protocol.h"
 
@@ -338,20 +341,108 @@ static void run(int fd, uint32_t uid, const struct ad_message* m, char* const* s
     }
 }
 
+/* A control is one request to a fixed local service. No command interpreter. */
+static const char* forward_control(const char* control)
+{
+    char line[SP_LINE], buffer[2 * SP_LINE];
+    size_t size = strlen(control), used = 0;
+    if (size >= sizeof(line))
+    {
+        return "failed";
+    }
+    memcpy(line, control, size);
+    line[size++] = '\n';
+    struct nc_request request = nc_parse(line, size);
+    if (request.operation == NC_START || request.operation == NC_STOP)
+    {
+        if (request.operation == NC_STOP)
+        {
+            /* Keep the desktop restart path and PID 1's recovery console available. */
+            static const char* const required[] =
+                {"admind", "sessiond", "seatd", "devd", "compositor", "console", "init", "pid1"};
+            for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i)
+            {
+                if (!strcmp(request.service, required[i]))
+                {
+                    return "required";
+                }
+            }
+        }
+        struct nc_buffer reply;
+        int result = nc_exchange(line, size, &reply);
+        return result < 0 ? "uncertain" : result ? "failed" : 0;
+    }
+    const char* path = !strncmp(control, "OKN1 ", 5)                                          ? "/run/netd.sock"
+                       : !strncmp(control, "OKT1 ZONE ", 10) || !strcmp(control, "OKT1 SYNC") ? "/run/timed.sock"
+                       : !strncmp(control, "OKR1 DNS ", 9)                                    ? "/run/resolved.sock"
+                                                                                              : 0;
+    if (!path)
+    {
+        return "failed";
+    }
+    int fd = st_connect_to(path);
+    if (fd < 0)
+    {
+        return "failed";
+    }
+    uint64_t now;
+    const char* error = "failed";
+    if (!st_clock(&now) && !st_send_all(fd, line, size, now + 1500))
+    {
+        /* A lost acknowledgement cannot rule out a completed change. */
+        int length = st_read_line(fd, buffer, &used, line, now + 1500);
+        error = "uncertain";
+        if (length >= 5 && !used && !memcmp(line, control, 5))
+        {
+            if (length == 8 && !memcmp(line + 5, "OK\n", 3))
+            {
+                error = 0;
+            }
+            else if (length == 11 && !memcmp(line + 5, "ERROR\n", 6))
+            {
+                error = "failed";
+            }
+        }
+    }
+    close(fd);
+    return error;
+}
+
 static void serve(int fd, uint32_t uid)
 {
     static char bytes[AD_BYTES];
     static char* strings[AD_STRINGS + 1];
-    struct ad_message m;
+    struct ad_message m = {0};
     uint64_t now;
     size_t used = 0;
-    if (request(fd, &m, 0) < 0 || m.kind != AD_AUTH)
+    int parsed = request(fd, &m, 0);
+    if (!parsed && m.kind == AD_DISKS && uid >= OK_USER_FIRST_UID)
+    {
+        char* const args[] = {"/bin/disk-worker", 0};
+        char* const env[] = {"LANG=C.UTF-8", 0};
+        if (dup2(fd, STDIN_FILENO) == STDIN_FILENO)
+        {
+            execve(args[0], args, env);
+        }
+        answer(fd, AD_ERROR, 0, "failed");
+        return;
+    }
+    if (!parsed && (m.kind == AD_PASSWD || m.kind == AD_RESET))
+    {
+        const char* error = ad_change(uid, &m);
+        answer(fd, error ? AD_ERROR : AD_OK, 0, error);
+        return;
+    }
+    int control = !parsed && m.kind == AD_CONTROL;
+    if (parsed < 0 || (!control && (m.kind != AD_AUTH || !uid)) || (control && !!uid != !!m.secret_size))
     {
         ok_password_clear(&m, sizeof(m));
         answer(fd, AD_ERROR, 0, "invalid");
         return;
     }
-    const int granted = check(m.secret, m.secret_size);
+    char command[sizeof(m.control)];
+    memcpy(command, m.control, sizeof(command));
+    const int granted = !uid ? 1 : check(m.secret, m.secret_size);
     ok_password_clear(&m, sizeof(m));
     event("authenticate", uid, "result", granted < 0 ? "failed" : granted ? "ok" : "denied");
     if (granted != 1)
@@ -363,9 +454,18 @@ static void serve(int fd, uint32_t uid)
         answer(fd, AD_ERROR, 0, granted ? "accounts" : "denied");
         return;
     }
+    if (control)
+    {
+        /* Authentication can outlast the requesting window. */
+        char extra;
+        const char* error = st_receive(fd, &extra, 1) < 0 && errno == EAGAIN ? forward_control(command) : "failed";
+        answer(fd, error ? AD_ERROR : AD_OK, 0, error);
+        return;
+    }
     answer(fd, AD_OK, 0, 0);
     if (request(fd, &m, 1) < 0 || m.kind != AD_RUN || st_clock(&now) < 0)
     {
+        ok_password_clear(&m, sizeof(m));
         answer(fd, AD_ERROR, 0, "invalid");
         return;
     }
@@ -436,9 +536,9 @@ static void accept_client(int listener, int children)
             ++same;
         }
     }
-    if (!known || peer.uid < OK_USER_FIRST_UID)
+    if (!known || (peer.uid && peer.uid < OK_USER_FIRST_UID))
     {
-        turn_away(fd, "permission"); /* root needs no password, a service has no business here */
+        turn_away(fd, "permission"); /* system accounts have no password */
     }
     else if (free == WORKERS || same >= WORKERS_PER_USER)
     {
@@ -490,6 +590,7 @@ static int ready_descriptor(char** environment)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("admind", "start");
     (void)argv;
     const int ready = ready_descriptor(environment);
     if (argc != 1 || geteuid() || getegid() || ready == -2)
@@ -514,6 +615,7 @@ int main(int argc, char** argv, char** environment)
             return 1;
         }
     }
+    STARTUP("admind", "ready");
     for (;;)
     {
         struct pollfd wait[2] = {{.fd = listener, .events = POLLIN}, {.fd = children, .events = POLLIN}};

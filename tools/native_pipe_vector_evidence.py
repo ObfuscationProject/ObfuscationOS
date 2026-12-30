@@ -1,4 +1,5 @@
 """Strict all-ten SDK vector pipe execution collector; host/model/static evidence stays separate."""
+from kernel_sdk import MODULE_ABI
 import re
 from native_signal_sleep_evidence import admit_sdk
 from object_pressure_evidence import failure_line as general_failure,decode_frames
@@ -65,11 +66,11 @@ def _validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_en
             raise ValueError('missing unique ordered vector/exec/image completion')
         if any(IMAGE.fullmatch(lines[index])[1]!=source for index in images):
             raise ValueError('wrong vector pipe image source')
-        pipe_events(span,arch,allow_signal=True)
+        ledger = pipe_events(span,arch,allow_signal=True)
         futex_events(span,arch,allow_signal=False)
         poll_events(span,arch,allow_signal=False)
         child_events(span,arch,baseline=child_baseline)
-        observations.append(validate_cases(span,arch))
+        observations.append(guest_cases(span,arch,native=ledger))
         extra = tuple(line for line in lines if any(p.fullmatch(line) for p in PATTERNS+FUTEX_PATTERNS+POLL_PATTERNS+CHILD_PATTERNS+LIFECYCLE_PATTERNS))
         validate_command(span,command,marker,extra)
     pipe_events(boot,arch,allow_signal=False)
@@ -107,7 +108,7 @@ def _validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_en
         if delta['reservations']<minimum or delta['releases']<minimum or delta['syscalls']<=0 or delta['activations']<=0 or delta['faults']:
             raise ValueError('vector pipe command lacks fresh owned entries or has a captured fault')
         commands.append(delta);previous_frame=frame;previous_stack=stack
-    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=31,minimum_leases_per_run=leases,
+    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=MODULE_ABI,minimum_leases_per_run=leases,
                 image_publications_per_run=25 if arch in ('arm32','ppc') else 17,scope='actual-user-private-pipe-vector-signals',
                 observations=observations,owned_vector_continuation=True,blocked_wait_interruption=True,
                 process_directed_kill=False,caught_restart=True,temporary_masks=False,full_exec_replacement=True,

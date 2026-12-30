@@ -181,6 +181,26 @@ class AdminClientTests(unittest.TestCase):
         self.until(b'got typed size 50 132')
         self.ended(process, 0)
 
+    def test_passwd_gets_the_end_of_input(self):
+        def run(peer, terminal):
+            flags = termios.tcgetattr(terminal)
+            flags[0], flags[3] = 0, 0  # every byte, as it was typed
+            termios.tcsetattr(terminal, termios.TCSANOW, flags)
+            os.write(terminal, b'ready\n')
+            got = b''
+            while got.count(b'\x04') < 2:
+                got += os.read(terminal, 64)
+            self.typed = got
+            peer.sendall(b'OKADMIN1 EXIT status=0\n')
+        process = self.start('passwd', 'alice', run=run)
+        self.password(b'right')
+        self.until(b'ready\r\n')
+        os.write(self.master, b'half\x04')
+        time.sleep(0.3)
+        os.write(self.master, b'\x04')
+        self.ended(process, 0)
+        self.assertEqual(self.typed, b'half\x04\x04')
+
     def test_output_that_cannot_be_written_is_no_success(self):
         def run(peer, terminal):
             os.write(terminal, b'lost\n')

@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(os.environ.get('CREDENTIALS_REVIEW_OS_ROOT', Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(ROOT / 'tools'))
+from kernel_sdk import MODULE_ABI
 sys.path.insert(0, str(ROOT / 'tests/tools'))
 import native_credentials_evidence as evidence
 from test_native_signal_delivery_x86_64 import frames, stacks, IMAGE
@@ -45,7 +46,7 @@ class CredentialEvidence(unittest.TestCase):
         for arch in ARCHES:
             with self.subTest(arch=arch):
                 result = validate(fixture(arch), arch)
-                self.assertEqual((result['runs'], result['sdk_abi'], result['minimum_leases_per_run']), (2, 31, 4))
+                self.assertEqual((result['runs'], result['sdk_abi'], result['minimum_leases_per_run']), (2, MODULE_ABI, 4))
                 self.assertEqual(result['image_publications_per_run'], 2)
                 self.assertFalse(result['per_thread_credentials'])
                 self.assertFalse(result['physical'])
@@ -137,14 +138,14 @@ class CredentialEvidence(unittest.TestCase):
         # Isolates the credential-specific ABI gate. Common SDK internals are purposefully mocked, not claimed tested.
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);compiler=root/'g++';compiler.write_bytes(b'synthetic compiler')
-            for abi in (28,29,30,31,32):
+            for abi in (31,34,MODULE_ABI-1,MODULE_ABI,MODULE_ABI+1):
                 manifest={'files':{},'abi_version':abi,'compiler':{'family':'gcc'}}
                 path=root/'manifest.json';path.write_text(json.dumps(manifest))
                 digest=hashlib.sha256(path.read_bytes()).hexdigest();cc=hashlib.sha256(compiler.read_bytes()).hexdigest()
                 with patch.object(evidence,'validate_sdk',return_value=manifest):
-                    if abi==31:self.assertEqual(evidence.admit_sdk(root,digest,'x86_64','debug',compiler,cc)['abi_version'],31)
+                    if abi==MODULE_ABI:self.assertEqual(evidence.admit_sdk(root,digest,'x86_64','debug',compiler,cc)['abi_version'],MODULE_ABI)
                     else:
-                        with self.assertRaisesRegex(ValueError,'SDK31'):evidence.admit_sdk(root,digest,'x86_64','debug',compiler,cc)
+                        with self.assertRaisesRegex(ValueError,f'SDK{MODULE_ABI}'):evidence.admit_sdk(root,digest,'x86_64','debug',compiler,cc)
                 with self.assertRaises(ValueError):evidence.admit_sdk(root,digest,'x86_64','release',compiler,cc)
                 with self.assertRaises(ValueError):evidence.admit_sdk(root,'0'*64,'x86_64','debug',compiler,cc)
 

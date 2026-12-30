@@ -100,6 +100,7 @@ struct DisplayControls
     static constexpr unsigned watch_count = capacity + 3;
     static constexpr const char* manager_path = GUI_DISPLAY_SOCKET "-users";
     int listener{-1}, manager_listener{-1}, manager{-1};
+    pid_t manager_pid{};
 
     enum : uint32_t
     {
@@ -218,7 +219,7 @@ struct DisplayControls
         }
     }
 
-    static int accept_peer(int socket, uid_t& uid)
+    static int accept_peer(int socket, uid_t& uid, pid_t* pid = nullptr)
     {
         int fd = accept4(socket, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
         if (fd >= 0)
@@ -231,6 +232,10 @@ struct DisplayControls
                 return -1;
             }
             uid = cred.uid;
+            if (pid)
+            {
+                *pid = cred.pid;
+            }
         }
         return fd;
     }
@@ -276,12 +281,14 @@ struct DisplayControls
         if (fds[capacity + 1].revents & POLLIN)
         {
             uid_t uid{};
-            int fd = accept_peer(manager_listener, uid);
+            pid_t pid{};
+            int fd = accept_peer(manager_listener, uid, &pid);
             if (fd >= 0)
             {
                 if (uid == 0 && manager < 0)
                 {
                     manager = fd;
+                    manager_pid = pid;
                     received = 0;
                     users.count = 0;
                     disconnect();

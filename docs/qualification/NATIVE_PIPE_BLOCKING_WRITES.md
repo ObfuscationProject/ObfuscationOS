@@ -1,5 +1,9 @@
 # Complete blocking pipe writes
 
+The guest procedure below describes the blocking pipe fixture.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_pipe_blocking.c` exercises scalar `write` and copied `writev`
 requests larger than the 4096-byte pipe capacity. The probe uses the validated,
 architecture-specific Kernel SDK and the existing musl xmake guest adapter. It

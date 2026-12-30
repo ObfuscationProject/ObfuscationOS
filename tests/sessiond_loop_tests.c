@@ -126,6 +126,22 @@ int ok_accept4(int fd, struct ok_sockaddr_un* address, ok_socklen_t* length, int
     return CLIENT;
 }
 
+static unsigned logs, attempts;
+static int log_error, log_short;
+static const char* suffix = "";
+
+int st_connect_to(const char* path)
+{
+    assert(!strcmp(path, LG_PATH));
+    ++attempts;
+    if (log_error)
+    {
+        errno = log_error;
+        return -1;
+    }
+    return 245;
+}
+
 int st_connect(void)
 {
     return -1;
@@ -255,6 +271,32 @@ void ok_password_clear(void* memory, size_t size)
 
 ssize_t st_send(int fd, const void* data, size_t size)
 {
+    if (fd == 245)
+    {
+        if (log_short == 2)
+        {
+            --log_short;
+            errno = EAGAIN;
+            return -1;
+        }
+        if (log_short == 1)
+        {
+            --log_short;
+            return 4;
+        }
+        if (fault_log.sent)
+        {
+            assert(fault_log.sent == 4 && data == fault_log.frame + 4);
+            data = fault_log.frame;
+            size += 4;
+        }
+        char expected[96] = "desktop fault app=files signal=11";
+        strcat(expected, suffix);
+        size_t length;
+        assert(lg_request(data, size, &length) == 1 && length == strlen(expected));
+        assert(!memcmp((const char*)data + LG_HEADER, expected, length));
+        ++logs;
+    }
     if (fd == CLIENT && memmem(data, size, "CREATED", 7))
     {
         ++replies;
@@ -671,7 +713,31 @@ static int script_poll(struct pollfd* fds, nfds_t count, int timeout)
     int failed_send = !strcmp(scenario, "start-send");
     int collecting = !strcmp(scenario, "collecting");
     int hangup = failed_send && turn == 4;
-    if (failed_send && turn >= 5)
+    if (!strcmp(scenario, "fault-log"))
+    {
+        if (!turn)
+        {
+            assert(!timeout && !logs);
+            log_error = EAGAIN;
+        }
+        else if (turn == 1)
+        {
+            assert(attempts == 1 && !logs && timeout >= 0 && timeout <= FAULT_RETRY_MS);
+            clock_ms = fault_log.due;
+            log_error = 0;
+        }
+        else if (turn == 2)
+        {
+            assert(logs == 1 && fault_log.count == 1);
+            deliver(245, "OKL1 OK 0000000000000001\n");
+        }
+        else
+        {
+            assert(!fault_log.count && logs == 1 && fault_log.fd < 0);
+            exit(0);
+        }
+    }
+    else if (failed_send && turn >= 5)
     {
         disconnected(turn - 5);
     }
@@ -938,7 +1004,7 @@ static void run_model(uint32_t first, uint32_t seeds)
             {
                 event = control.count ? REPLY : ACK;
             }
-            clock_ms += event == TIMEOUT ? COMPOSITOR_MS : RECONNECT_MS;
+            clock_ms += event == TIMEOUT ? READY_MS : RECONNECT_MS;
             now = clock_ms;
             int before = hung;
             expire_control();
@@ -954,7 +1020,7 @@ static void run_model(uint32_t first, uint32_t seeds)
         /* Withhold control replies and let each recovery interval expire. */
         for (int i = 0; i < 6; ++i)
         {
-            clock_ms += COMPOSITOR_MS;
+            clock_ms += READY_MS;
             now = clock_ms;
             expire_control();
             session_event(TIMEOUT, 0);
@@ -973,6 +1039,70 @@ static void run_model(uint32_t first, uint32_t seeds)
     assert(session_phases == (1u << (SS_ENDING + 1)) - (1u << SS_RUNNING));
 }
 
+static void test_fault_queue(void)
+{
+    struct pollfd fd;
+    log_error = EAGAIN;
+    fault_step(0, 0);
+    assert(!fault_poll(&fd) && attempts == 1 && !logs);
+    fault_step(1, 0);
+    assert(attempts == 1);
+    log_error = ECONNREFUSED;
+    fault_step(FAULT_RETRY_MS, 0);
+    log_error = ENOENT;
+    fault_step(2 * FAULT_RETRY_MS, 0);
+    assert(attempts == 3 && !logs);
+    log_error = 0;
+    uint64_t t = 3 * FAULT_RETRY_MS;
+    log_short = 2;
+    fault_step(t, 0);
+    assert(!fault_poll(&fd) && !logs && fault_log.resume == t + FAULT_RETRY_MS);
+    t += FAULT_RETRY_MS;
+    fault_step(t, 0);
+    assert(fault_poll(&fd) && fd.events == POLLOUT && !logs);
+    fault_step(t, POLLOUT);
+    assert(logs == 1 && fault_poll(&fd) && fd.fd == 245 && fd.events == POLLIN);
+    deliver(245, "");
+    fault_step(t, POLLHUP);
+    fault_step(t + 1, 0);
+    assert(!fault_poll(&fd) && logs == 1);
+    t += FAULT_RETRY_MS;
+    fault_step(t, 0);
+    deliver(245, "OKL1 OK ");
+    fault_step(t, POLLIN);
+    assert(fault_log.count == 1);
+    deliver(245, "00000000000000af\n");
+    fault_step(t, POLLIN | POLLHUP);
+    fault_step(t + LG_PERSISTENCE_DEADLINE, 0);
+    assert(logs == 2 && !fault_log.count && !fault_poll(&fd));
+
+    for (unsigned i = 0; i < FAULT_RECORDS; ++i)
+    {
+        assert(!log_fault("files", 11));
+    }
+    assert(log_fault("files", 11) && log_fault("files", 11));
+    suffix = " dropped=2";
+    fault_step(t, 0);
+    t += LG_PERSISTENCE_DEADLINE;
+    fault_step(t, 0);
+    assert(!fault_poll(&fd) && logs == 3);
+    t += FAULT_RETRY_MS;
+    fault_step(t, 0);
+    deliver(245, "OKL1 OK 0000000000000000\n");
+    fault_step(t, POLLIN);
+    assert(logs == 4 && fault_log.count == FAULT_RECORDS - 1 && fault_log.dropped == 3);
+    suffix = " dropped=3";
+    t += FAULT_RETRY_MS;
+    while (fault_log.count)
+    {
+        fault_step(t, 0);
+        deliver(245, "OKL1 OK 0000000000000001\n");
+        fault_step(t, POLLIN);
+        suffix = "";
+    }
+    assert(!fault_log.dropped && logs == FAULT_RECORDS + 3);
+}
+
 void seat_client_tests(void);
 
 int main(int argc, char** argv)
@@ -987,9 +1117,36 @@ int main(int argc, char** argv)
             run_model(from, argc > 3 ? (uint32_t)atoi(argv[3]) : argc > 2 ? 1 : 256);
             return 0;
         }
+        if (!strcmp(scenario, "fault-log"))
+        {
+            assert(!log_fault("files", 11));
+        }
         return sessiond_main(1, argv, NULL);
     }
     seat_client_tests();
+    ss_init(&table);
+    struct ss_message fault;
+    const char line[] = "OKSESS1 FAULT app=files signal=11\n";
+    assert(!ss_parse(line, sizeof(line) - 1, &fault));
+    struct ss_session* running = ss_create_graphical(&table, 1, 1000, 1000, DESKTOP, "alice");
+    assert(running);
+    struct client c = {.fd = CLIENT};
+    struct ok_ucred peer = {.pid = DESKTOP + 1, .uid = 1000};
+    request(&c, &fault, &peer);
+    peer.pid = DESKTOP;
+    peer.uid = 0;
+    c.fd = CLIENT;
+    request(&c, &fault, &peer);
+    assert(!logs);
+    peer.uid = 1000;
+    c.fd = CLIENT;
+    request(&c, &fault, &peer);
+    assert(!logs && fault_log.count == 1);
+    fault.signal = SIGKILL;
+    c.fd = CLIENT;
+    request(&c, &fault, &peer);
+    assert(!logs && fault_log.count == 1);
+    test_fault_queue();
     ss_init(&table);
     for (unsigned i = 0; i < CLIENTS; ++i)
     {
@@ -1012,7 +1169,13 @@ int main(int argc, char** argv)
     assert(cancelled == 1 && clients[0].fd == -1);
     assert(control.count == 1 && control.queue[0].request == CP_END && control.queue[0].id == 1);
     compositor_line(&(struct cp_message){.kind = CP_OK});
+    assert(!log_fault("files", 11));
+    log_error = ECONNREFUSED;
+    clock_ms += FAULT_DRAIN_MS - 1;
+    fault_step(clock_ms, 0);
     power_step();
+    assert(!exchanges && wait_timeout() <= 1);
+    ++clock_ms;
     power_step();
     assert(exchanges == 1);
     return 0;

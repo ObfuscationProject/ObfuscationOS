@@ -2,6 +2,7 @@
 """Cut each completed first-transaction I/O, recover, and check the full disk."""
 from __future__ import annotations
 
+from kernel_sdk import MODULE_ABI
 import argparse
 import json
 from pathlib import Path
@@ -178,8 +179,8 @@ def main() -> None:
     require(2 <= args.start <= args.end <= 23, 'cut range outside first ordered-data transaction')
     require(sha(build / 'result.json') == args.build_result_sha256, 'exact build receipt pin mismatch')
     built = json.loads((build / 'result.json').read_text())
-    require(built.get('status') == 'prepared-not-executed' and built.get('sdk_abi') == 38 and
-            built.get('kernel_source_compiled') is False, 'cut campaign requires SDK38 artifact consumer')
+    require(built.get('status') == 'prepared-not-executed' and built.get('sdk_abi') == MODULE_ABI and
+            built.get('kernel_source_compiled') is False, f'cut campaign requires SDK{MODULE_ABI} artifact consumer')
     require(sha(build / 'initial-guarded.img') == built['initial_disk_sha256'], 'initial disk pin mismatch')
     facts = json.loads((build / 'facts.json').read_text())
     initial = extract_volume((build / 'initial-guarded.img').read_bytes())

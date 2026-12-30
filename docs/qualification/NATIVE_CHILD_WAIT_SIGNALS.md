@@ -1,5 +1,9 @@
 # Private child wait qualification
 
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_child_wait.c` executes raw wait4 (RV32 waitid) and musl
 waitpid against explicitly selected SDK29 private Debug artifacts. Every
 architecture retains its raw register/trap checks. ARM and PPC have two raw

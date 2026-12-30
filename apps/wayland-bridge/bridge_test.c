@@ -1375,6 +1375,27 @@ static void admission(void)
     assert(!bridge.windows && destroyed == windows);
 }
 
+static int disconnect_idle(void* data)
+{
+    int* fd = data;
+    close(*fd);
+    *fd = -1;
+    return 0;
+}
+
+static void idle_exit(void)
+{
+    /* Even a silent client keeps the bridge alive. */
+    int fd = socket_peer();
+    struct wl_event_source* timer = wl_event_loop_add_timer(bridge.globals.loop, disconnect_idle, &fd);
+    uint32_t start = comp_now_ms();
+    assert(timer && !wl_event_source_timer_update(timer, 50));
+    assert(!bridge_run(&bridge, 20));
+    assert(fd == -1 && wl_list_empty(&bridge.peers) && comp_now_ms() - start >= 65);
+    wl_event_source_remove(timer);
+    assert(!bridge.globals.quit);
+}
+
 static void foreign_client(const char* path)
 {
     struct wl_display* stalled = fill(1, 0);
@@ -1631,6 +1652,7 @@ int main(int argc, char** argv)
     wl_display_disconnect(display);
     bridge_dispatch(&bridge, 0);
     admission();
+    idle_exit();
     foreign_client(argv[2]);
     end_desktop();
     assert(wl_list_empty(&bridge.peers));

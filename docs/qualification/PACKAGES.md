@@ -81,11 +81,11 @@ Findings of round 2:
 `tests/tools/test_package_manager.py` (run by `xmake artifact-test`; needs a host C
 compiler) — 19 tests:
 
-- `tools/okpkg.py`: Ed25519 against RFC 8032 tests 1–3 and, when installed,
+- `tools/oap.py`: Ed25519 against RFC 8032 tests 1–3 and, when installed,
   the `cryptography` module; a non-canonical S is refused; package round
   trip; refusals of escaping symlinks, set-id modes, bad names, versions,
   exports and over-long components; version order.
-- `lib/okpkg` in C under ASan and UBSan (`tests/packages/okpkg_cli.c`):
+- `lib/oap` in C under ASan and UBSan (`tests/packages/oap_cli.c`):
   SHA-512 against hashlib at the block boundaries, Ed25519 against the Python
   reference with flipped signature and message bytes and S + L, and the same
   accept/refuse decisions as the reference for 13 malformed packages, 4
@@ -177,19 +177,16 @@ the 80 boots. Hosted: 19/19. Receipts: ObfuscationEvidence
   `pkg` runs with umask 0 and gives directories their exact mode at mkdir.
 - musl's printf family pulls the long double conversions, which do not
   link on MIPS64 without the binary128 runtime; the tools format without
-  stdio (`lib/okpkg/src/text.c`).
+  stdio (`lib/oap/src/text.c`).
 
-## Limits (round 1; guest formatting, the recovery halt and bare command names are lifted in round 2)
+## Scope of round 1
 
-- The installer needs an empty journalled volume made on the host
-  (`rootfs-blank`): there is no guest mke2fs until the e2fsprogs guest port
-  (WT2.4). The recovery image cannot run `service-ctl halt` (the clean seal
-  is root-only); its gate ends with a power cut after pkg's commits.
-- Exported commands are run by path (`/usr/pkg/bin/greet`): oksh runs only
-  `/bin/NAME`.
-- No dependencies, configuration files outside the store, network
-  repositories or key rotation. Physical hardware, SMP guests and release
-  mode are not claimed.
+Round 1 used a host-prepared journalled volume, full paths for exported
+commands and a power cut after the package commits. Round 2 added guest
+formatting, a clean recovery halt and command lookup in `/usr/pkg/bin`.
+The [current package guide](../PACKAGES.md) covers HTTP repositories
+and key rotation. Those features, physical hardware, SMP guests and
+release mode were outside round 1.
 
 ### Ordered cut and contention model
 

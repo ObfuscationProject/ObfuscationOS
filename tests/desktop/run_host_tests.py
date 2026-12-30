@@ -2,7 +2,7 @@
 """Hosted model tests of the WT3.3 desktop applications (scope=model).
 
   run_host_tests.py --archives DIR --fonts DIR --scanner DIR --output NEW_DIR
-                    [--cc CC] [--cxx CXX] [--sanitize] [--seeds N]
+                    [--compositor DIR] [--cc CC] [--cxx CXX] [--sanitize] [--seeds N]
 
 Builds FreeType, HarfBuzz, libwayland-client, okgui, wlterm, wledit, the unit
 tests and the reference renderer with the host compilers
@@ -26,10 +26,13 @@ tests and the reference renderer with the host compilers
              editor's text is pasted back into `cat > file` with and without
              bracketed paste, and undo removes a paste; every frame of both
              replayed; then a 300 KB document crosses from the editor to the
-             terminal byte for byte, and a paste too large is refused;
+             terminal byte for byte, then pastes take the document over 1 MiB;
+  packages   catalogue, review, admin exchange and opening frames;
+  calc       decimal comparisons, input, clipboard and history, then frame replay;
   editor     compositor -> wledit in a scratch directory: type, Ctrl+S (the
              durable save), Ctrl+Q; reopen and compare; open the CJK sample
              through Ctrl+O; every frame replayed by the reference;
+  viewer     image format and mutation tests, controls and reference frames
   ime        unit tests of the pinyin engine (tests/desktop/ime_tests.c), then
              wlime with the editor and the terminal in one session: a sentence
              composed in the editor with its candidate window at the caret, a
@@ -39,7 +42,7 @@ tests and the reference renderer with the host compilers
              restart, damaged ones included.
 
 With --backend native --kernel-sdk DIR instead of --scanner, run the native
-service model, program and shell unit tests and all eight repaint comparisons.
+service model, program and shell unit tests and all repaint comparisons.
 The native programs use their actual backend on the hosted service.
 
 With --sanitize everything is built with ASan and UBSan. No guest and no
@@ -48,7 +51,6 @@ kernel code run here; the guest gate is scripts/test_desktop_apps.py.
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 from pathlib import Path
@@ -59,6 +61,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -188,22 +191,6 @@ class Session:
         return code
 
 
-def eventually(check):
-    """A comparison of the screen with the replay of the trace so far. On a slow
-    machine silence does not mean that every frame arrived, so a difference
-    counts only once it stays."""
-    @functools.wraps(check)
-    def repeated(*args, **kwargs):
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                return check(*args, **kwargs)
-            except AssertionError:
-                if time.monotonic() > deadline:
-                    raise
-    return repeated
-
-
 def last_dump(session: Session) -> Path:
     """The screen with the pointer out of the windows' way, in the corner."""
     session.move(9998, 9998)
@@ -217,22 +204,21 @@ def last_dump(session: Session) -> Path:
     dumps = sorted(session.work.glob("dump/frame-*.ppm"), key=lambda p: int(re.search(r"(\d+)", p.name).group(1)))
     if not dumps:
         raise AssertionError("the compositor dumped no frame")
-    while dumps[-1].stat().st_size < 3 * session.mode[0] * session.mode[1] + len("P6\n640 480\n255\n"):
-        # still being written
-        session.pump(0.05)
+    width, height = session.mode
+    size = 3 * width * height + len(f"P6\n{width} {height}\n255\n")
+    session.until(lambda _: dumps[-1].stat().st_size >= size, "the complete frame dump", timeout=30)
     return dumps[-1]
 
 
-@eventually
 def check_reference(name: str, parse, session: Session, tools: dict,
                     window: re.Match | tuple[int, int, int, int]) -> tuple[dict, dict]:
     """The window shows the replay of what `parse` finds in the trace; the
     replay's counts and the summary `parse` gives."""
+    screen = read_ppm(last_dump(session))
     script, summary = parse(session.text())
     replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
     if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
         raise AssertionError(f"{name}: reference replay failed: {replay['output']}")
-    screen = read_ppm(last_dump(session))
     x, y = (int(window.group(3)), int(window.group(4))) if isinstance(window, re.Match) else window[:2]
     differing = ds.compare_window(screen, read_ppm(replay["ppm"]), x, y)
     if differing:
@@ -254,6 +240,10 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     session.until(lambda t: any(r["text"].startswith("中文显示测试") for r in ds.terminal_script(t)[1]["screen"].values()),
                   "the CJK sample on the screen")
     session.settle()
+    session.tap("f", ("ctrl", "shift"))
+    session.type("desk42")
+    session.until(lambda t: re.search(r"OK_TERM find=.* 6465736b3432\n", t), "the terminal find bar")
+    session.settle()
     replay, summary = check_reference("terminal", ds.terminal_script, session, tools, ds.MAPPED.search(session.text()))
     first = next(row for row in summary["screen"].values() if row["text"].startswith("中文显示测试"))
     if first["wide"] != [0, 2, 4, 6, 8, 10] or ds.column_of(first, "ABC") != 13:
@@ -261,28 +251,46 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     if {k: v for k, v in replay["rows"].items() if v["text"]} != \
             {k: v for k, v in summary["screen"].items() if v["text"]}:
         raise AssertionError("the reference's screen differs from the terminal's report")
-    session.type("exit\n")
+    if summary["frames"][-1]["select"] == "-":
+        raise AssertionError("the terminal did not select the match")
+    session.tap("esc")
+    # A job that keeps the terminal open does not keep the window.
+    session.type("sleep 60 &\nexit\n")
     session.until(lambda t: "OK_TERM child=exited status=0" in t, "the shell's exit")
     code = session.finish()
     if code != 0 or "OK_COMPOSITOR exit=0 client_exit=0" not in session.text():
         raise AssertionError(f"terminal session ended with {code}")
+    # A program that ignores the hangup does not either, once the user confirmed.
+    stubborn = Session(work / "stubborn", compositor, [str(tools["bin"] / "wlterm"), "--font-dir", str(tools["fonts"]),
+                                                       "--", "/bin/sh", "-c", "trap '' HUP; echo deaf; sleep 20"], env)
+    stubborn.until(lambda t: "OK_TERM ready" in t and any(r["text"] == "deaf" for r in ds.terminal_script(t)[1]["screen"].values()),
+                   "the program that ignores SIGHUP")
+    stubborn.settle()
+    stubborn.tap("q", ("ctrl", "shift"))
+    stubborn.settle()
+    stubborn.tap("q", ("ctrl", "shift"))
+    stubborn.until(lambda t: "OK_TERM child=left" in t, "the terminal leaving")
+    if stubborn.finish() != 0:
+        raise AssertionError("the terminal failed after leaving its program")
+    if re.search(r"OK_TERM key=\d|OK_COMPOSITOR input=key code=\d", session.text()):
+        raise AssertionError("terminal keys leaked into the trace")
     digests = {frame["digest"] for frame in summary["frames"]}
     return {"frames": replay["frames"], "pty_bytes": summary["pty_bytes"], "cjk_row": first,
             "compositor": ds.compositor_matches(session.text(), digests)}
 
 
-@eventually
 def editor_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """Replay the editor's markers so far; the last dumped frame must show the
     reference's last frame (taken before the editor quits and unmaps)."""
     session.settle()
+    screen = read_ppm(last_dump(session))
     text = session.text()
     script, summary = ds.editor_script(text)
     replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
     if replay["status"] != 0 or replay["mismatched"]:
         raise AssertionError(f"{name}: editor replay failed: {replay['output']}")
     window = ds.MAPPED.search(text)
-    differing = ds.compare_window(read_ppm(last_dump(session)), read_ppm(replay["ppm"]), int(window.group(3)),
+    differing = ds.compare_window(screen, read_ppm(replay["ppm"]), int(window.group(3)),
                                   int(window.group(4)))
     if differing:
         raise AssertionError(f"{name}: the presented frame differs from the reference in {differing} pixels")
@@ -312,6 +320,39 @@ def editor_session(work: Path, compositor: Path, tools: dict, env: dict, path: P
     return {"frames": replay["frames"], "io": summary["io"], "events": summary["events"], "checkpoints": checkpoints}
 
 
+def scenario_packages(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    session = Session(work, compositor, [str(tools["bin"] / "wlpkg"), "--font-dir", str(tools["fonts"])], env)
+    session.until(lambda t: " browse=1 " in t, "package list or unavailable message")
+    result = app_checkpoint(session, tools, "OK_PACKAGES", "packages")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_PACKAGES exit=0" in t, "package manager exit")
+    if session.finish() or re.search(r"^OK_PACKAGES .*key=", session.text(), re.M):
+        raise AssertionError("package manager failed or reported keys")
+    return result
+
+
+def scenario_calc(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    session = Session(work, compositor, [str(tools["bin"] / "wlcalc"), "--font-dir", str(tools["fonts"])], env)
+    session.until(lambda t: "OK_CALC frame=" in t, "calculator window")
+    session.type("0.1+0.2\n")
+    session.until(lambda t: "result=0.3 error=0" in t, "exact decimal sum")
+    session.tap("c", "ctrl")
+    session.until(lambda t: "OK_CALC copy result=0" in t, "calculator copy")
+    session.tap("v", "ctrl")
+    session.until(lambda t: "paste=302e33 " in t, "calculator paste")
+    session.type("*10\n")
+    session.until(lambda t: "result=3 error=0 base=0 history=2" in t, "pasted expression")
+    session.tap("up")
+    session.tap("up")
+    session.until(lambda t: "result=0.3 error=0 base=0 history=2" in t, "history recall")
+    result = app_checkpoint(session, tools, "OK_CALC", "calc")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_CALC exit=0" in t, "calculator exit")
+    if session.finish():
+        raise AssertionError("calculator failed")
+    return result
+
+
 def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     documents = work / "documents"
     documents.mkdir(parents=True)
@@ -326,6 +367,12 @@ def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dic
 
     def reopen(session: Session):
         reopened = editor_checkpoint(session, tools, "reopened")
+        session.tap("h", "ctrl")
+        session.type("desktop\twindow")
+        session.tap("ret", "ctrl")
+        replaced = editor_checkpoint(session, tools, "replaced")
+        session.tap("z", "ctrl")
+        session.tap("esc")
         session.tap("o", "ctrl")
         entry = str(tools["share"] / "desktop-apps/cjk-sample.txt")
         # The caret is at the end of the old path: erase it.
@@ -333,7 +380,7 @@ def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dic
             session.tap("backspace")
         session.type(entry + "\n")
         session.until(lambda t: t.count("OK_EDIT io=load") >= 2, "the CJK sample's load")
-        return [reopened, editor_checkpoint(session, tools, "cjk")]
+        return [reopened, replaced, editor_checkpoint(session, tools, "cjk")]
 
     first = editor_session(work / "write", compositor, tools, env, path, write)
     if path.read_text() != content or list(documents.iterdir()) != [path]:
@@ -345,18 +392,20 @@ def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     return {"write": first, "reopen": second, "fnv": f"0x{ds.fnv1a(content.encode()):08x}"}
 
 
-@eventually
 def app_checkpoint(session: Session, tools: dict, marker: str, name: str) -> dict:
-    """Replay a wlfiles or wllogs session so far; the last dumped frame must
-    show the reference's last frame."""
+    """Replay the application session and compare the last frame with the dump."""
     session.settle(marker=marker + " frame=")
+    screen = read_ppm(last_dump(session))
     text = session.text()
-    script, summary = ds.app_script(text, marker)
+    if marker == "OK_VIEWER":
+        script, summary = ds.viewer_script(text, (tools["share"] / "desktop-apps/ridge.ppm").read_bytes())
+    else:
+        script, summary = ds.app_script(text, marker)
     replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
     if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
         raise AssertionError(f"{name}: replay failed: {replay['output']}")
     window = ds.MAPPED.search(text)
-    differing = ds.compare_window(read_ppm(last_dump(session)), read_ppm(replay["ppm"]), int(window.group(3)),
+    differing = ds.compare_window(screen, read_ppm(replay["ppm"]), int(window.group(3)),
                                   int(window.group(4)))
     if differing:
         raise AssertionError(f"{name}: the presented frame differs from the reference in {differing} pixels")
@@ -533,9 +582,15 @@ def scenario_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> 
     second, edit = check_reference("clip-editor", ds.editor_script, session, tools, where.editor)
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
+    back = work / "after-close.txt"
+    session.type(f"cat > {back}\n")
+    session.settle()
+    into_terminal(3)
+    session.type("\n")
+    session.tap("d", "ctrl")
     session.type("exit\n")
-    if session.finish() != 0:
-        raise AssertionError("the clipboard session failed")
+    if session.finish() != 0 or back.read_bytes() != content + b"\n":
+        raise AssertionError("paste after closing the editor failed")
     return {"terminal_frames": first["frames"], "editor_frames": second["frames"], "editor_events": edit["events"],
             "pastes": [item.decode() for item in expected], "large": large_clipboard(work, compositor, tools, env)}
 
@@ -563,7 +618,7 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
         raise AssertionError(f"the large paste arrived as {back.stat().st_size} of {len(content)} bytes")
     session.tap("d", "ctrl")
     session.type("stty echo\n")
-    # The document would exceed its limit: refused, unchanged.
+    # The third paste crosses the old 1 MiB boundary.
     session.click(*where.corner(where.editor))
     for count in range(1, 4):
         session.tap("end", "ctrl")
@@ -572,7 +627,7 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
                       f"large paste {count} in the editor")
     session.settle()
     sizes = [int(size) for size in re.findall(r"OK_EDIT frame=\d+ events=\d+ bytes=(\d+) ", session.text())]
-    if max(sizes) != 3 * len(content) or sizes[-1] != 3 * len(content):
+    if max(sizes) != 4 * len(content) or sizes[-1] != 4 * len(content):
         raise AssertionError(f"document sizes after the pastes: {sorted(set(sizes))}")
     frames = session.text().count("OK_EDIT frame=")
     session.tap("q", "ctrl")
@@ -585,13 +640,36 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     return {"bytes": len(content), "document": sizes[-1]}
 
 
+def files_replay(work: Path, tools: dict) -> None:
+    tree = work / "tree"
+    tree.mkdir(parents=True)
+    (tree / " a").touch()
+    (tree / "link").symlink_to(".")
+    (work / "via").symlink_to("tree")
+    with zipfile.ZipFile(tree / "bundle.zip", "w") as archive:
+        archive.writestr("note", "hi")
+        archive.writestr("docs/", "")
+    (work / "settings").write_text("locale=zh\n")
+    env = dict(os.environ, OKGUI_TRACE="1", HOME=str(work), XDG_RUNTIME_DIR=str(work), VIA=str(work / "via"),
+               OKGUI_SETTINGS=str(work / "settings"), OKGUI_NAMES=str(tools["share"] / "okgui/names.tsv"))
+    report = subprocess.check_output([tools["bin"] / "files_client_tests", tools["fonts"], "--replay"],
+                                     cwd=work, env=env, text=True, timeout=30)
+    script, summary = ds.app_script(report, "OK_FILES")
+    replay = ds.run_reference(tools["reference"], tools["fonts"], script, work, "files")
+    if replay["status"] or replay["mismatched"] or replay["frames"] != 7 or "blur" not in script:
+        raise AssertionError(f"Files replay failed: {replay['output']}")
+    if [item["op"] for item in summary["io"] if item["op"] != "list"] != ["info", "extract", "remove", "restore"]:
+        raise AssertionError(f"Files results differ: {summary['io']}")
+
+
 def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     root = work / "tree"
     (root / "docs").mkdir(parents=True)
     (root / "notes.txt").write_text("Hello durable desktop\nLine 2: 42")
+    (work / "via").symlink_to("tree")       # the window works on the folder that the link names
     long_name = "renamed-with-a-name-longer-than-the-old-31-byte-limit.txt"
     session = Session(work / "session", compositor, [str(tools["bin"] / "wlfiles"), "--font-dir", str(tools["fonts"]),
-                                                     "--editor", str(tools["bin"] / "wledit"), str(root)], env)
+                                                     "--editor", str(tools["bin"] / "wledit"), str(work / "via")], env)
     session.until(lambda t: "OK_FILES io=list" in t and "OK_FILES frame=" in t, "the file manager's first frame")
     session.settle()
     session.tap("end")                      # notes.txt (after the folder)
@@ -614,6 +692,8 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     io = ds.app_script(text, "OK_FILES")[1]["io"]
     if [entry["result"] for entry in io if entry["op"] in ("copy", "rename")] != [0, 0]:
         raise AssertionError(f"files operations failed: {io}")
+    if f"OK_FILES cwd={str(root).encode().hex()}" not in text or any("/via" in entry.get("path", "") for entry in io):
+        raise AssertionError(f"files stayed on the link: {io}")
     if sorted(p.name for p in root.iterdir()) != sorted(["docs", "notes.txt", long_name]) or \
             (root / long_name).read_text() != "Hello durable desktop\nLine 2: 42":
         raise AssertionError(f"tree after copy and rename: {sorted(p.name for p in root.iterdir())}")
@@ -624,6 +704,42 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     if code != 0:
         raise AssertionError(f"files session ended with {code}")
     return {"checkpoint": checkpoint, "title": title}
+
+
+def scenario_screenshot(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    session = Session(work, compositor, [str(tools["bin"] / "wlshot"), "--font-dir", str(tools["fonts"])], env)
+    session.until(lambda t: "OK_SHOT frame=" in t, "the chooser")
+    for key in ("right", "right", "tab", "right"):
+        session.tap(key)
+    session.until(lambda t: "mode=2 delay=1" in t, "rectangle with delay")
+    result = app_checkpoint(session, tools, "OK_SHOT", "chooser")
+    session.tap("ret")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_SHOT exit=0" in t, "the chooser's exit")
+    if session.finish() or "OK_SHOT saved=" in session.text():
+        raise AssertionError("a standalone client has no capture grant")
+    return result
+
+
+def scenario_viewer(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    work.mkdir(parents=True)
+    picture = work / "picture.txt"
+    picture.write_bytes((tools["share"] / "desktop-apps/ridge.ppm").read_bytes())
+    session = Session(work / "session", compositor, [str(tools["bin"] / "wlviewer"), "--font-dir",
+                      str(tools["fonts"]), str(picture)], env)
+    session.until(lambda t: "image=16x12" in t, "the picture")
+    session.tap("r")
+    session.tap("1")
+    session.until(lambda t: "turns=1 zoom=65536" in t, "actual size")
+    session.tap("f")
+    session.tap("equal")
+    session.drag((320, 240), (360, 260))
+    checkpoint = app_checkpoint(session, tools, "OK_VIEWER", "viewer")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_VIEWER exit=0" in t, "the viewer's exit")
+    if session.finish():
+        raise AssertionError("viewer session failed")
+    return {"checkpoint": checkpoint}
 
 
 def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
@@ -638,6 +754,10 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
             stream.write(f"appended line {index}\n")
         session.until(lambda t, index=index: re.search(rf"OK_LOGS frame=\d+ events=\d+ source=3 lines={index} ", t)
                       is not None, f"line {index} followed")
+    session.tap("l", "ctrl")
+    session.type("appended")
+    session.tap("f", "ctrl")
+    session.type("line\n")
     checkpoint = app_checkpoint(session, tools, "OK_LOGS", "logs")
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_LOGS exit=0" in t, "the log viewer's exit")
@@ -647,7 +767,6 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
 
 
-@eventually
 def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """app_checkpoint between two samples: the screen first, then its replay."""
     def digests(pattern: str) -> str:
@@ -701,16 +820,15 @@ def scenario_tasks(work: Path, compositor: Path, tools: dict, env: dict) -> dict
             session.type(name)
             session.until(lambda t: re.findall(r"OK_TASKS frame=\d+ events=\d+ tasks=\d+ shown=(\d+) ", t)[-1] == str(count),
                           f"the search for {name}")
-            session.tap("tab")  # the button is disabled: nothing is selected
             session.tap("down")
 
         def kills() -> list[dict]:
             return [item for item in ds.app_script(session.text(), "OK_TASKS")[1]["io"] if item["op"] == "kill"]
 
-        # The button is disabled for PID 1, so Tab goes from the search to the list.
+        # Down goes from the search to the first task found; Tab would go over the buttons.
         session.tap("f", "ctrl")
         session.type("1")
-        session.tap("tab")
+        session.tap("down")
         session.tap("2", "ctrl")
         session.tap("home")
         session.until(lambda t: re.search(r"OK_TASKS frame=\d+ .* selected=1 ", t) is not None, "PID 1 selected")
@@ -797,6 +915,18 @@ def scenario_settings(work: Path, compositor: Path, tools: dict, env: dict) -> d
     title, retitles = prefs_titles(session.text())
     if (title, retitles) != ("Settings", ["Upsettings", "Settings"]):
         raise AssertionError(f"settings window titles: {title!r} then {retitles}")
+    session.tap("tab", "shift")
+    session.tap("ret")
+    session.until(lambda t: "OK_PREFS password-frame=" in t, "the password page")
+    before = session.text().count("OK_PREFS password-frame=")
+    session.type("x")
+    session.until(lambda t: t.count("OK_PREFS password-frame=") > before, "one hidden character")
+    text = session.text()
+    page = text.split("OK_PREFS password-frame=", 1)[1]
+    if re.search(r"OK_COMPOSITOR input=key code=\d", text) or re.search(r"OK_PREFS ev=.* key=", page):
+        raise AssertionError("Settings keys leaked into the trace")
+    if settings.read_text() != plain_file:
+        raise AssertionError("password entry changed the settings file")
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_PREFS exit=0" in t, "the settings window's exit")
     if session.finish() != 0:
@@ -866,7 +996,6 @@ class PanelStub(threading.Thread):
         self.peer.sendall(b"OKPANEL1 TOGGLE\n")
 
 
-@eventually
 def ime_popup(session: Session, tools: dict, learned: Path | None, name: str) -> dict:
     """The candidate window on the screen shows the replayed engine's."""
     def composed(text: str) -> bool:  # the last key's candidates are on the screen
@@ -915,9 +1044,7 @@ def ime_end(session: Session, where: Windows, tools: dict, learned: Path | None)
     session.type("exit\n")
     if session.finish() != 0:
         raise AssertionError("the session failed")
-    deadline = time.monotonic() + 10
-    while "OK_IME exit=0" not in session.text() and time.monotonic() < deadline:
-        time.sleep(0.1)
+    # finish() has waited for exit and drained stdout to EOF.
     text = session.text()
     if "OK_IME exit=0" not in text or "OK_IME fail" in text:
         raise AssertionError("wlime did not end with the session:\n" + text[-2000:])
@@ -985,7 +1112,7 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     panel.toggle()
     session.until(lambda t: t.count("OK_IME mode=chinese") == 2, "Chinese by the panel")
     # Only the native backend can protect a program that reads a hidden line, so here the
-    # terminal is no text field: its keys are the program's even in Chinese mode.
+    # PTY keys go directly to the program even in Chinese mode.
     session.type("nihao\n")
     session.until(lambda t: any(r["text"] == "nihao" for r in ds.terminal_script(t)[1]["screen"].values()),
                   "nihao echoed in the terminal")
@@ -1034,6 +1161,7 @@ def main() -> int:
     parser.add_argument("--backend", choices=("wayland", "native"), default="wayland")
     parser.add_argument("--kernel-sdk", type=Path)
     parser.add_argument("--scanner", type=Path)
+    parser.add_argument("--compositor", type=Path, help="reuse the compositor built by the hosted model tests")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--cxx", default="c++")
@@ -1054,26 +1182,53 @@ def main() -> int:
     status = 0
     sanitize = ["--sanitize"] if args.sanitize else []
     backend = ["--backend", "native", "--kernel-sdk", str(args.kernel_sdk)] if native else ["--scanner", str(args.scanner)]
+    compositor_build = args.compositor.resolve() if args.compositor else out / "compositor"
+    if args.compositor:
+        manifest = json.loads((compositor_build / "manifest.json").read_text())
+        if (native or manifest.get("name") != "compositor-host" or manifest.get("cc") != args.cc or
+                manifest.get("sanitize") is not args.sanitize):
+            parser.error("the hosted compositor must match the Wayland model compiler and sanitizer configuration")
     try:
         run([sys.executable, "-B", str(ROOT / "tools/build_desktop.py"), "host", *backend,
              "--archives", str(args.archives), "--fonts", str(args.fonts), "--cc", args.cc, "--cxx", args.cxx,
              "--out", str(out / "build"), *sanitize], log)
-        if not native:
+        if not native and not args.compositor:
             run([sys.executable, "-B", str(ROOT / "tools/build_compositor.py"), "host", "--scanner", str(args.scanner),
-                 "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "compositor"), *sanitize], log)
+                 "--archives", str(args.archives), "--cc", args.cc, "--out", str(compositor_build), *sanitize], log)
         build = out / "build"
         tools = {"bin": build / "stage/bin", "share": build / "stage/share", "fonts": build / "stage/share/fonts/okgui",
                  "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
                  "dictionary": build / "stage/share/okgui/pinyin.dat"}
+        run([str(tools["bin"] / "packages_tests"), str(tools["fonts"])], log, cwd=out)
+        scratch = out / "appkit"
+        scratch.mkdir()
+        run([str(tools["bin"] / "appkit_tests"), str(tools["fonts"])], log, cwd=scratch)
+        run([str(tools["bin"] / "disk_pictures"), str(tools["fonts"])], log)
+        run([str(tools["bin"] / "appkit_pixels"), str(tools["fonts"])], log)
+        run([str(tools["bin"] / "calc_tests"), str(tools["fonts"])], log)
+        run([sys.executable, str(ROOT / "tests/desktop/calc_decimal.py"), str(tools["bin"] / "calc_tests")], log)
+        run([sys.executable, str(ROOT / "tests/desktop/archive_tests.py"), str(tools["bin"] / "archive_tests")], log, cwd=out)
+        run([str(tools["bin"] / "files_operations_tests")], log, cwd=out)
+        run([str(tools["bin"] / "files_client_tests"), "--readers"], log, cwd=out)
+        files_replay(out / "files-replay", tools)
         run([str(tools["bin"] / "files_client_tests"), str(tools["fonts"])], log, cwd=out)
+        run([str(tools["bin"] / "program_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "logs_client_tests"), str(tools["fonts"])], log, cwd=out)
+        run([str(tools["bin"] / "viewer_tests"), str(tools["fonts"]), str(tools["share"] / "desktop-apps/ridge.ppm")], log, cwd=out)
+        run([sys.executable, str(ROOT / "tests/desktop/image_tests.py"), str(tools["bin"] / "image_tests")], log, cwd=out)
         programs = repaint_programs.APPLICATIONS
         if native:
             scratch = out / "shell"
             scratch.mkdir()
             run([str(tools["bin"] / "native_tests")], log, timeout=60)
+            chooser = subprocess.run([tools["bin"] / "shot_client_tests", tools["fonts"]], cwd=scratch,
+                                     env=dict(os.environ, OKGUI_TRACE="1"), capture_output=True, text=True, check=True)
+            script, _ = ds.app_script(chooser.stdout, "OK_SHOT")
+            replay = ds.run_reference(tools["reference"], tools["fonts"], script, scratch, "chooser")
+            if replay["status"] or replay["mismatched"] or replay["frames"] != 2:
+                raise AssertionError(f"chooser replay failed: {replay['output']}")
             run([str(tools["bin"] / "desktop_client_tests"), str(tools["fonts"])], log, cwd=scratch)
             run([str(tools["bin"] / "shell_tests"), str(tools["fonts"]), str(tools["share"] / "okgui/names.tsv"),
                  str(tools["share"] / "applications"), str(scratch)], log)
@@ -1099,19 +1254,25 @@ def main() -> int:
             return 0
         env = {"OKGUI_TRACE": "1", "PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
                "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
-               "XKB_ROOT": str(out / "compositor/stage/share/X11/xkb"),
+               "XKB_ROOT": str(compositor_build / "stage/share/X11/xkb"),
                "OKGUI_NAMES": str(tools["share"] / "okgui/names.tsv"),
                "OKGUI_SETTINGS": str(out / "no-settings.conf")}
-        compositor = out / "compositor/stage/bin/compositor"
+        compositor = compositor_build / "stage/bin/compositor"
         result["results"]["terminal"] = scenario_terminal(out / "terminal", compositor, tools, env)
         result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, tools, env)
+        result["results"]["packages"] = scenario_packages(out / "packages", compositor, tools, env)
+        result["results"]["calc"] = scenario_calc(out / "calc", compositor, tools, env)
         result["results"]["editor"] = scenario_editor(out / "editor", compositor, tools, env)
         result["results"]["ime"] = scenario_ime(out / "ime", compositor, tools, env)
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
+        result["results"]["screenshot"] = scenario_screenshot(out / "screenshot", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
+        result["results"]["viewer"] = scenario_viewer(out / "viewer", compositor, tools, env)
         chinese = out / "chinese.conf"
         chinese.write_text("locale = zh\n")
-        for name, scenario in (("editor", scenario_editor), ("files", scenario_files), ("logs", scenario_logs)):
+        for name, scenario in (("calc", scenario_calc), ("editor", scenario_editor), ("files", scenario_files), ("logs", scenario_logs),
+                               ("screenshot", scenario_screenshot), ("viewer", scenario_viewer),
+                               ("packages", scenario_packages)):
             result["results"][f"{name}-zh"] = scenario(out / f"{name}-zh", compositor, tools,
                                                        dict(env, OKGUI_SETTINGS=str(chinese)))
             if not all(" language=1 " in path.read_text(errors="replace")
@@ -1122,7 +1283,7 @@ def main() -> int:
         result["results"]["settings"] = scenario_settings(out / "settings", compositor, tools, env)
         result["status"] = "passed"
         print(f"PASS scope=model desktop host tests: unit {counts.group(1)} checks, terminal "
-              f"{result['results']['terminal']['frames']} frames, clipboard "
+              f"{result['results']['terminal']['frames']} frames, calculator {result['results']['calc']['frames']} frames, clipboard "
               f"{result['results']['clipboard']['terminal_frames']}+{result['results']['clipboard']['editor_frames']} "
               f"frames and {result['results']['clipboard']['large']['bytes']} bytes, editor "
               f"{result['results']['editor']['write']['frames']}+{result['results']['editor']['reopen']['frames']} frames, files "

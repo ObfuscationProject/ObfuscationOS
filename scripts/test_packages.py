@@ -41,8 +41,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from qemu_distro import command_for  # noqa: E402
-from test_durable_ext4 import STORAGE, debugfs, fsck  # noqa: E402
+from qemu_distro import command_for, storage_options  # noqa: E402
+from test_durable_ext4 import storage_pattern, debugfs, fsck  # noqa: E402
 
 PROMPT = b"oksh> "
 GREET = "/usr/pkg/bin/greet"
@@ -56,7 +56,7 @@ class Guest:
         self.serial = bytearray()
         self.transcript: list[dict] = []
         command = command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, "none",
-                              native_profile=args.arch == "ppc")
+                              native_profile=args.arch == "ppc", storage=getattr(args, "storage", "virtio"))
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT)
 
@@ -81,7 +81,7 @@ class Guest:
 
     def boot(self) -> re.Match:
         self.wait_for(lambda: PROMPT in self.serial)
-        match = STORAGE.search(self.serial)
+        match = storage_pattern(getattr(self.args, 'storage', 'virtio')).search(self.serial)
         if not match:
             raise RuntimeError("guest did not mount the journalled root with the durable writer")
         return match
@@ -98,8 +98,10 @@ class Guest:
         for text in expected:
             if text not in output:
                 raise RuntimeError(f"{command!r}: expected {text!r} in:\n{output}")
+        # Not in the kernel's reports: "controller_errors=0" is no error.
+        printed = "\n".join(line for line in output.splitlines() if not re.match(r"OK_(?!PKG)", line))
         for text in refused:
-            if text in output:
+            if text in printed:
                 raise RuntimeError(f"{command!r}: unexpected {text!r} in:\n{output}")
         return output
 
@@ -137,6 +139,7 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--timeout", type=float, default=240)
+    storage_options(parser, extras=False)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     summary = {"arch": args.arch, "scope": "hardware", "platform": "qemu", "boots": [], "result": "fail"}

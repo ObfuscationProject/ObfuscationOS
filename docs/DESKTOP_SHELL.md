@@ -4,8 +4,9 @@
 wallpaper, the panel with the launcher and the task list, the power menu and
 notices. They are static musl programs on okgui (docs/DESKTOP_APPS.md), built for native
 windows by default or as Wayland clients,
-in the look of docs/design/ART_DIRECTION.md. How they meet the compositor and
-`sessiond` is fixed in docs/plans/DESKTOP_CONTRACT.md. In a fresh install the
+in the look of docs/design/ART_DIRECTION.md. See [the native session](SEAT_SESSION.md#native-windows)
+and the [Wayland contract](plans/DESKTOP_CONTRACT.md) for their interfaces.
+In a fresh install the
 names are plain and the desktop is 桌面 / Desktop (docs/NAMING.md).
 
 ## Native windows
@@ -53,26 +54,26 @@ asks each listed window to close once. Desktop keeps dispatching input
 but blocks launches while asking, waiting and requesting teardown.
 Until enumeration completes, or after overflow, the window count is
 unknown. The panel and direct children cannot establish session membership.
-Until the session manager can check a session job, the process count is
-unknown even with an empty panel. When the last window closes, or after
-five seconds, a separate warning offers Force exit with Cancel selected.
+The shell has no count of all processes in the session. When the last
+window closes, or after five seconds, a separate warning offers Force exit with Cancel selected.
 Only explicit force consent can end a session with an unknown count.
 Force exit requires fresh input after the warning frame completes.
 On native connections, the toolkit defers presentation callbacks and the
 next draw until reads reach EAGAIN, even across a full dispatch quota.
-This also keeps older Ctrl+Q presses from confirming an editor or
-terminal warning.
+This keeps older Ctrl+Q and Ctrl+W presses from confirming an editor
+warning and older Ctrl+Shift+Q presses from closing a busy terminal tab.
 A frame callback cannot establish physical scanout. Only an explicit
 force decision accepts loss of unsaved work.
 On native desktops the root session service owns the programs. A shell
-requests launches, lock and explicit logout on its private stream.
+requests launches, lock, logout, restart and shutdown on its private stream.
 The manager checks the observed desktop, shell PID and generation
 before forwarding a launch or accepting a session action. Programs
 start with the account's credentials and environment. Retiring the
 shell or losing its stream leaves them running. After explicit logout
 the manager retries END_DESKTOP while display retirement is pending,
 then the owner stops and reaps its application children. A failed lock
-leaves the session alive. Native power control is unavailable.
+leaves the session alive. For Restart and Shut down, `sessiond` checks
+the shell request and starts the power sequence through PID 1.
 
 On Wayland sessiond accepts ordinary logout and power requests for a graphical
 session only from its leader. A lock greeter must unlock first.
@@ -105,8 +106,9 @@ that dies ends its session; `sessiond` sees to both.
 | `names.c` | settings of the system and of the user (below); `gui_text(en, zh)` picks a string by the locale |
 
 A password field (`GUI_SECRET`) draws dots, takes no input method, and offers
-nothing to the clipboard. The keyboard uses the US layout. A password takes
-1–128 ASCII bytes. Extra keystrokes count as overflow and prevent enrolment,
+nothing to the clipboard. The keyboard defaults to US. First start after installation
+also offers UK ASCII punctuation. A password takes 1–128 printable ASCII
+bytes. Extra keystrokes count as overflow and prevent enrolment,
 login and unlocking. Backspace removes excess characters first. Ctrl+U
 clears the field. A first account name takes 1–31 characters, starting with
 `a-z` or `_`, followed by `a-z`, `0-9`, `_` or `-`.
@@ -125,8 +127,20 @@ greeter's own socket, with exclusive keyboard focus.
 | opening | after a success, until the compositor shows the session |
 | power | shutting down or restarting |
 
-The greeter waits for `END` before showing a form. An empty snapshot selects
-enrollment. Otherwise the list starts with the administrator. An interrupted
+On [installation media](INSTALLING.md), sessiond admits a temporary
+`live` user only with the boot-created RAM marker. It starts the installer
+as that user when the session is first shown. On the installed image the
+greeter collects language, keyboard, time zone and background before the
+first account. It offers networking before sending `ENROLL_LOGIN`.
+A root-only snapshot opens the first-user form directly during setup.
+
+The greeter waits for `END` before showing an account form. An empty snapshot selects
+enrollment. Otherwise the list starts with the administrator. When only
+`root` is listed, **Create account** opens the first-user form alongside the
+option to return to login. Enter the existing root password twice. Sessiond
+checks it and allows creation only before the first ordinary account exists
+and with no pending change, except for [resumption of the original
+setup addition](native-users.md#login-and-session-entry). An interrupted
 reply is discarded and never enables enrollment. Escape can dismiss a
 discovery error without cancelling the next retry. Idle enrollment and login
 refresh every ten seconds, on `created` and when `WATCH` reconnects. This
@@ -160,8 +174,10 @@ the secrets, stops issuing requests and exits with an error. The supervisor
 can restart it while the session remains locked.
 
 `OK_GREETER_MODE=lock`, `OK_SESSION_ID` and `OK_GREETER_USER` start it as the
-lock screen of a session; a running greeter also follows `sessiond`'s `WATCH`
-events. The core (`greeter.c`) is pure: calls go out through `gr_take`, replies
+lock screen of a session. The optional `OK_GREETER_LOOK` supplies the session's
+appearance. A running greeter gets the same choices with the `locked` event
+on `WATCH` and restores its system settings when the session ends.
+The core (`greeter.c`) is pure: calls go out through `gr_take`, replies
 come in through `gr_reply` and `gr_event`.
 
 Passwords: the bytes live in `gui_secret` buffers, go to `sessiond` as the
@@ -181,27 +197,149 @@ above standard error, and clears the variable. It waits there for `G` before it
 opens a window or starts an application, and closes the descriptor. End of file
 means that the login was given up; the shell then exits (failure code `start`).
 
-Sessiond owns the graphical session. Today it ends the session when
-the shell leader exits. The planned job-based design keeps applications
-in the service's session across replacement of the shell.
+On Wayland the session ends with its shell leader. On native windows
+sessiond replaces the shell and retains the programs it launched.
+
+### Native desktop controls
+
+Tap Super to open the launcher. A chord using Super cancels the tap.
+Super+P opens a keyboard menu for the panel, including window actions,
+pin menus, the input method, sound, network, clock, power and actions
+on a fault notice. Tab and Shift+Tab or the arrows move the visible
+selection. Home, End and Page Up/Down also work in lists. Enter chooses
+and Escape cancels. In the volume popup, Tab moves the focus ring between
+mute and the slider. Type the first letters of a label to select a panel
+action, a power option or a notification title. D is reserved for Do not
+disturb in Notifications. Tab and Shift+Tab cycle through notifications.
+Home and End jump to the boundaries and the page keys move by five.
+
+Terminal, Files and Settings start pinned. Right-click a program in the
+launcher or press Shift+F10 to open its menu. Use the menu to pin or
+unpin it or to move a pin left or right. The shell edits the saved order under the settings
+lock and closes an open program list when its pin order changes.
+Up to nine launcher IDs are stored as
+`pin1` through `pin9` in the user's settings. Super+1 through Super+9
+activate or start pins in order, then activate tasks on the current
+desktop. Narrow panels leave room for the task list. Super+P still lists
+all pins. Hover over a task for 350 ms to see its picture. The clock opens
+a calendar. The arrows browse months and the highlighted day is today.
+
+Files, Text Editor and Picture Viewer each remember three recent paths in
+the user's runtime directory. The list drops duplicate paths and stays out
+of the settings file. A `NATIVE_DOCUMENT` message on the private shell
+stream selects one of those readers by ID. Sessiond passes an absolute
+path as a single argument, preserving spaces. Other IDs are refused.
+
+Use the desktop number on the panel, the wheel over it, or Super+Ctrl+Left
+and Right to change desktops. Add Shift to send the active window there.
+Super+Ctrl+A toggles visibility on every desktop. The same controls are
+in the window menu. **Settings → Desktop keys** selects two to eight
+desktops. Reducing the count moves displaced windows to the last desktop.
+Removing the current desktop also ends Show Desktop.
+The shell minimises windows that are away and records which ones it hid.
+Super+D shows the desktop and restores only windows hidden by the shell.
+Restoring a window from the panel releases that claim. A later manual
+minimise survives Super+D. Changing desktops dismisses the old menus and
+previews. A click on a task from an older panel frame is ignored if the
+window now belongs elsewhere.
+The session still counts all windows for logout. Membership belongs to
+one running shell and resets on shell replacement.
+
+Super+E opens Files and Super+L requests a lock. While a program or document
+is starting, the shell remembers a lock request from the shortcut or the
+power menu. It sends one lock after the launch reply, even on failure.
+Other desktop controls stay usable. The shell asks the user to retry a
+second launch or logout after the first reply.
+
+Hold Alt and tap Tab to cycle through local windows, including windows on
+all desktops. Shift reverses direction. When the local switch preview
+has keyboard focus, the arrows also cycle through windows. The preview stays up while Alt is
+held. Release Alt to activate the selection or press Escape to cancel.
+A focus change or input cancellation ends the switch without activation. Alt+F4 uses the application's normal close request, including
+its unsaved changes prompt. Hover and switch previews use the native
+[scene](WINDOW_COMPOSITOR.md#window-previews-and-sizing). A minimised
+window without a picture still has a title.
+
+Native okgui and the optional bridge interpret the same saved
+[shortcut table](../lib/gui/shortcuts.h). Only physical codes that fit in
+eight bits can form a chord. Native clients suppress the release paired
+with a handled press by code and serial. A modifier delivered to the
+program also reaches it on release, even when it accepts a switch.
+A keyboard action for the
+shell is one byte on `$XDG_RUNTIME_DIR/keys.sock`. The shell checks the
+peer UID and compares its PID with the active task in a fresh enumeration.
+It drops incomplete requests after 250 ms. The panel requests keyboard
+focus while no program window is visible. Modal confirmations take
+precedence. Window v3 supplies no global key subscription. Clients using
+the protocol directly must participate to get these shortcuts. The
+standalone Wayland backend keeps its own keyboard handling.
+
+### Common shell controls
 
 - **Panel** (34 px, along the top): the menu button; one button per window
   (click: activate, or minimise the active one; the x or the middle button
   closes; `+N` pages when they do not fit); the input method's label
-  (`OKPANEL1`, hidden without an engine); the network (`/run/netd/state` and
-  the interface's carrier); date and time; the power button.
-- **Launcher**: the entries of `/usr/share/applications` in their order, by
-  pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
-  in the contract; `apps/gui/entries` holds the entries.
+  (`OKPANEL1`, hidden without an engine), the speaker, the network (`/run/netd/state`,
+  with an interface lookup if unavailable), date and time and the power button.
+  Click Network for the first address and router of each family. Settings
+  lists additional addresses and routers. A down or unplugged link
+  shows the offline icon even if addresses remain configured.
+- **Speaker** shows a disabled icon without an active mixer. Click to
+  open the volume slider, middle-click to toggle mute or scroll over it
+  for five-point steps. In the popup use Left/Right, Enter for mute
+  and Escape to close. The native toolkit also handles volume down,
+  volume up and mute keys in the focused window. Window v3 sends these
+  keys to the focused client, so other toolkits may handle them differently.
+  The panel subscribes to master changes. If a subscription fails it
+  checks every five seconds, or every second with Settings open.
+  Opening the volume slider also requests current levels.
+- **Launcher** merges the image's `/usr/share/applications` with
+  [store launcher entries](PACKAGES.md#store-launcher-entries) in numeric
+  order, then by ID. Each page holds up to nine programs at 640×480 and
+  above. Click Previous or Next, scroll, or press Page Up or Page Down.
+  Arrows, Home, End and Tab move the selection across pages. Type the
+  beginning of a displayed program name to select it. Click a
+  program or press Enter to start it. Escape closes the launcher.
+  **Help** opens the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
+  in English or Chinese.
+  The normal image has 13 entries, including Help, About and Disks. The live
+  installer adds its own entry.
+  The shell grows its image entry list as it reads the launchers at startup.
+  The first menu, surviving task or program fault triggers a package scan.
+  A saved native panel pin missing from the image also triggers a scan so
+  it appears before the first menu opens. The shell checks again at each menu opening and on subsequent
+  inotify changes to `/var/pkg/txn`. The package manager clears this transaction
+  after switching the active generation and updating exports.
+  Install, removal, update and rollback
+  take effect without a new session or another timer. For a new generation
+  it reads the manifest, checks the declaration and picture hashes and
+  decodes the bounded PNG as the desktop user. It reuses the entry and
+  picture while the owner, version and device and inode of `info` match.
+  Refresh still checks that the exact public export link resolves to the
+  declared executable. The shell checks the generation, manifest identity,
+  link and executable identity again before launch. A bad declaration,
+  picture or inactive command drops only that entry. The combined list
+  holds up to 512 entries. Image entries take precedence on duplicate IDs.
+  A custom `--entries` directory is a self-contained image fixture.
+  With a native menu focused, Print, Alt+Print and Shift+Print close the
+  menu and start [Screenshot](DESKTOP_APPS.md#wlshot-appsguiscreenshot)
+  for the screen, active window or rectangle. Confirmation dialogs ignore
+  these shortcuts.
 - **Power menu**: Lock acts at once. Log out, Restart and Shut down ask, say
   how many windows are open when known, and keep the focus on Cancel, so a bare Enter
   never ends the session. Confirmation requires a fresh key press or a
   completed click. Losing the pointer or keyboard focus cancels a held
   button without activating it.
-- **Notices**: six seconds, at the top right, for a program that did not
-  start, failed or was killed, and for a refused request.
+- **Notices** appear at the top right without taking focus. Their short
+  sound can be switched off in **Settings → Sound**. A failed
+  launch or refused request stays for six seconds. A fault stays until
+  the user chooses Open again or Close. If the launcher entry has gone
+  stale, Open again refreshes once and retries with the same package owner
+  and ID. If no active match remains, the shell reports the change.
+  Close dismisses just that message. Each program has at most
+  one place in the queue. The lock screen shows none of them.
 - **Programs** start in the home directory with the session's environment
-  and a clean descriptor table and signal state. The leader reaps every
+  and a clean descriptor table and signal state. On Wayland the leader reaps every
   child, its orphans too. On SIGTERM it sends SIGTERM to its programs, waits
   two seconds, sends SIGKILL, reaps without waiting and exits with 0.
   Sessiond reports processes that outlive the KILL once and keeps the
@@ -211,17 +349,82 @@ in the service's session across replacement of the shell.
   comes: the lost connection then ends the leader the same way. The input method's engine
   (`/bin/wlime`, when the image has it) is started once, as the first of them.
 
-It follows its settings files (one-second poll) and the network state
-(five seconds) without a restart. New names and a new language reach the
-panel and every open popup; an open notice keeps what it said.
+The shell watches the system and user settings in their parent directories
+on both backends. A replacement or write triggers a settings read and an
+appearance report if needed. Queue overflow also triggers a fresh read.
+The shell also watches the network report and the
+[system time zone](time-service.md#system-time-zone). The panel and
+calendar use the same libc conversion as the greeter and lock screen.
+The clock checks the zone file once per minute even without a watch.
+The shell retries missing watches every five seconds, or every second
+while Settings is open. If the package watch fails, the open menu uses
+that interval too.
+It reads a changed network report even if the size stayed the same.
+The shell stops at a complete set of interface, method, address and
+gateway lines. A report without all four is read to the end within 4 KiB.
+The shell and greeter load language, name style and wallpaper from the
+same settings snapshot on each refresh.
+The next clock minute, notice expiry and close deadline can wake the
+shell sooner. See the [hosted idle measurements](qualification/IDLE_WAKEUPS.md).
+
+### Notifications
+
+Right-click the panel clock on native or click it on Wayland.
+Ctrl+Alt+N opens notifications from an okgui window. F8 works
+from a shell menu. Up and Down browse the 16 most recent messages.
+Enter reopens the sender when offered, Delete dismisses one and Esc closes
+the list. D toggles Do not disturb. It suppresses popups while retaining
+history. Gold beside the clock marks unread messages and grey marks quiet
+mode. Both history and quiet mode belong to the current session.
+
+Programs call GUI helper gui_notify in lib/gui/notify.h. The per-user
+stream socket at $XDG_RUNTIME_DIR/notify.sock accepts one line per connection.
+Send OKNOTE1, a space, O to offer reopening or - for no action, a space,
+1–159 bytes of UTF-8 message and LF. The shell drops controls, invalid
+UTF-8, unmatched peers and incomplete requests after 500 ms. It takes the
+UID and PID from SO_PEERCRED and resolves the launcher from its child table
+on Wayland or the private sessiond channel on native windows. The client
+supplies neither a display name nor a command. Each launcher gets four
+messages per ten-second window and the desktop admits sixteen overall.
+Delivery is best effort. OKNOTE1 PANEL opens the history from the toolkit.
+
+Package changes and screenshot saves post results. Program faults use
+the same history. The shell checks free space on / once a minute. It warns
+at 5% available or below and rearms above 10%.
+
+### Program faults
+
+A launcher child that dies from SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE
+or SIGSEGV gets a notice with its current display name. Language and
+name changes reach an open fault notice. Ordinary exits, including nonzero
+statuses, and termination by HUP, INT, TERM or KILL stay quiet. The wait
+status cannot distinguish a deliberately sent fault signal from a trap.
+The service records the launcher ID and signal in the
+[system log](SEAT_SESSION.md#native-windows). No file name, command line,
+window title or account name is part of the report.
 
 ## Settings
 
 `/etc/okgui/settings.conf` is the system's; every user but root also has
 `$HOME/.config/okgui/settings.conf`, which wins key by key and is the file
-written. A program that saves one key keeps the lines it does not know. The
-greeter reads the system's file only. `wlsettings` chooses names, language and
-wallpaper. Its Display page uses the compositor's `ok_display_v1` global.
+written. A program that saves one key keeps the lines it does not know.
+`wlsettings` chooses names, language and wallpaper.
+
+Login uses the system settings. The lock screen uses the desktop's current
+language, name style and wallpaper, including on an idle lock or a greeter
+restart. On both window backends the shell reports these choices at startup
+and when they change, over [OKSESS1](SEAT_SESSION.md). Only the session's
+leader can set them. The greeter reads only the system file and accepts
+only the three enumerated choices. Missing or invalid choices leave the
+system appearance in place. A lock never waits for a settings report.
+
+The Network page edits system-wide policy through admind. It reads live
+addresses and gateways from netd, separately from saved preferences.
+See [network controls](qualification/astra-net6os.md) for activation and
+kernel support.
+
+The Password page changes the current account through [admind](ADMIN.md).
+The Display page uses the compositor's `ok_display_v1` global.
 The compositor keeps the confirmed screen size in `/var/display/size` for
 all accounts. The greeter and panel resize with the output, including
 during a trial and its 15-second rollback.
@@ -236,8 +439,9 @@ A minute change repaints the panel clock when its bounds stay fixed.
 If the date moves neighbouring controls the whole panel is repainted.
 Resizing the greeter keeps the focused field and clears pending gestures
 and preedit. It builds the replacement form before releasing the old one.
-The first layer draw may cache up to 786,432 wallpaper pixels. A larger
-layer or a failed allocation uses a solid background. A failed form
+The greeter draws the wallpaper directly into each damaged area of the
+layer. The native shell releases spare wallpaper storage after the window
+service returns the picture. A failed form
 ends the greeter without submitting the incomplete native picture.
 
 The greeter updates both old and new clock bounds and clips field edits
@@ -263,15 +467,18 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
   Chinese strings, marker parsing.
 - `scripts/test_desktop_shell.py` (scope=hardware): the shipped image from
   power on in QEMU, with the real sessiond: the first account, login, the
-  launcher, the terminal, Settings (language and wallpaper), Files in the
+  launcher, the terminal, Settings (names, language and wallpaper), Files in the
   chosen language, lock, a refused and a right password, log out, login, shut
-  down. The frames are replayed by the hosted reference and the file system is
+  down. The native x86_64 CI job runs this gate separately. It also checks
+  `stty`, `reset`, user and group names and a paste after closing Help.
+  The frames are replayed by the hosted reference and the file system is
   checked at the end. It waits for a menu's first frame before it sends keys:
   a key that comes before the menu has the keyboard does not reach the menu.
 
 - `scripts/test_desktop_workflow.py` (scope=hardware): the whole day of a new
   user in the same image, with a network, Chinese input, the clipboard, a
-  runaway program, a second account and a second boot. Both guest tests
+  runaway program, a Files fault and reopen, a second account and a second
+  boot. The first disk check looks for the fault in the system log. Both guest tests
   enable [private reports](DESKTOP_APPS.md#markers-and-the-reference-renderer)
   on a disposable disk copy
   ([results](qualification/DESKTOP_SESSION.md)).
@@ -289,15 +496,15 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
   at once.
 - A key pressed after a click on the launcher or the power button, but before
   the menu is shown, does not reach the menu.
-- Where the kernel cannot read a hardware clock (ppc) the panel and the greeter
+- Where the kernel cannot read a hardware clock (ppc and loongarch64) the panel and the greeter
   show the time the kernel starts from, the root file system's last write,
   until the clock is set. With networking, `admin sntp SERVER` sets it from a
   reachable NTP host; `admin sntp` is enough if DHCP supplied one.
 - The greeter's language is saved once, as the system's, by the enrollment of
   the first account. Later its button changes only the screen in front: a file
   the greeter may write (uid 72) would have to outrank the administrator's.
-- The login and lock screens use the system's settings, not those of the user
-  who locked. `admin desktop-settings locale zh|en` changes the language.
+  `admin desktop-settings locale zh|en` changes the login language.
 - A further account is made on the serial console (`:useradd`).
-- One output, one graphical session, no user switching.
-- No desktop icons, no search in the launcher, no calendar behind the clock.
+- One logical output and one graphical session. Native secondary displays
+  mirror the first. User switching and extended layouts are unavailable.
+- No desktop icons or search in the launcher. The calendar is native only.

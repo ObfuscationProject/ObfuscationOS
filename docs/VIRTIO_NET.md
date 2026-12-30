@@ -7,6 +7,12 @@ mips, mips64 and ppc. The Ethernet queue, DMA ownership ledger, frame bounds,
 restart and error retirement logic is shared without a runtime virtual
 interface.
 
+The desktop network service configures one interface, `eth0`. The
+optional [wired PCI drivers](qualification/WIRED_NICS.md) are disabled
+by default. Adding a second card does not provide a second managed link.
+See [network settings](qualification/astra-net6os.md) for persistent
+configuration and the difference between carrier and address state.
+
 PCI discovery scans bus zero, slots 0–31 and functions 0–7 through the kernel's
 serialized configuration service. The driver
 requires a Virtio net ID, an explicit mapped memory BAR window, valid and
@@ -15,7 +21,10 @@ bounded queue notification offset. It rejects legacy-only devices. If BAR
 placement or capability validation fails, discovery restores the original
 BARs and command and clears tentative mappings before returning. Both
 transports require VERSION_1 and a stable MAC, negotiate no checksum or
-segmentation offloads, and use two eight-entry split rings. Once the kernel's
+segmentation offloads, and use two eight-entry split rings. VIRTIO_NET_F_STATUS
+is optional: with it the driver reads the link state after a configuration
+interrupt, or on every poll without a line, and reports it as the carrier.
+Without it the link counts as up. Once the kernel's
 interrupt service runs, the kernel network service gate protects start
 and delayed attachment of the typed transmit binding
 (`virtio_mmio_line`, `pci_intx_line`), clears `VIRTQ_AVAIL_F_NO_INTERRUPT`

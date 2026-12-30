@@ -86,6 +86,9 @@ static const struct
     {"REVOKED", SP_REVOKED},
     {"DISABLED", SP_DISABLED},
     {"STATUS", SP_STATUS},
+    {"KEYBOARD", SP_KEYBOARD},
+    {"MOUSE", SP_MOUSE},
+    {"DEFAULTS", SP_DEFAULTS},
     {"SWITCH", SP_SWITCH},
     {"REVOKE", SP_REVOKE},
     {"OPENED", SP_OPENED},
@@ -129,6 +132,15 @@ int sp_parse(const char* line, size_t size, struct sp_message* message)
     }
     switch (kind)
     {
+        case SP_KEYBOARD:
+        case SP_MOUSE:
+        case SP_DEFAULTS:
+            if (field(line, end, &at, "first", 1, &message->first)
+                || field(line, end, &at, "second", kind == SP_DEFAULTS ? 1 : 2, &message->second))
+            {
+                return -1;
+            }
+            break;
         case SP_OPEN:
         case SP_STATUS:
         case SP_REVOKE:
@@ -248,6 +260,12 @@ size_t sp_encode(const struct sp_message* message, char* out, size_t capacity)
     int failed = 0;
     switch (message->kind)
     {
+        case SP_KEYBOARD:
+        case SP_MOUSE:
+        case SP_DEFAULTS:
+            failed = number(out, capacity, &size, " first=", message->first)
+                     || number(out, capacity, &size, " second=", message->second);
+            break;
         case SP_ACQUIRED:
             failed = number(out, capacity, &size, " grant=", message->grant)
                      || number(out, capacity, &size, " generation=", message->generation);

@@ -17,6 +17,7 @@ int __popcountdi2(unsigned long value)
 }
 #else
 #include <sched.h>
+
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -43,7 +44,12 @@ static void unlock(void)
 uint64_t load_8(const volatile void* object, int order) NAMED(__atomic_load_8);
 void store_8(volatile void* object, uint64_t value, int order) NAMED(__atomic_store_8);
 _Bool compare_exchange_8(
-    volatile void* object, void* expected, uint64_t value, _Bool weak, int success, int failure
+    volatile void* object,
+    void* expected,
+    uint64_t value,
+    _Bool weak,
+    int success,
+    int failure
 ) NAMED(__atomic_compare_exchange_8);
 
 void load_any(size_t size, const void* object, void* result, int order) NAMED(__atomic_load);
@@ -82,9 +88,7 @@ void store_8(volatile void* object, uint64_t value, int order)
     unlock();
 }
 
-_Bool compare_exchange_8(
-    volatile void* object, void* expected, uint64_t value, _Bool weak, int success, int failure
-)
+_Bool compare_exchange_8(volatile void* object, void* expected, uint64_t value, _Bool weak, int success, int failure)
 {
     (void)weak;
     (void)success;
@@ -120,6 +124,7 @@ _Bool compare_exchange_8(
 CHANGE(exchange_8, __atomic_exchange_8, value)
 CHANGE(fetch_add_8, __atomic_fetch_add_8, old + value)
 CHANGE(fetch_sub_8, __atomic_fetch_sub_8, old - value)
-CHANGE(fetch_and_8, __atomic_fetch_and_8, old & value)
+CHANGE(fetch_and_8, __atomic_fetch_and_8, old& value)
 CHANGE(fetch_or_8, __atomic_fetch_or_8, old | value)
+CHANGE(fetch_xor_8, __atomic_fetch_xor_8, old ^ value)
 #endif

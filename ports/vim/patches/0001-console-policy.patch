@@ -1,0 +1,25 @@
+SPDX-License-Identifier: Vim
+
+Vim enables clipboard providers with +eval even without a clipboard.
+Require clipboard support so the console build has neither interface.
+
+Vim has no option to prevent chmod of a new swap file to match the
+edited file, or inheritance of an old viminfo file's permissions.
+Keep both private even while reading a world-readable file.
+
+--- a/src/fileio.c
++++ b/src/fileio.c
+@@ -458 +458,2 @@
+-	    swap_mode = (st.st_mode & 0644) | 0600;
++	    // ObfuscationOS keeps recovery data private to the editor user.
++	    swap_mode = 0600;
+--- a/src/viminfo.c
++++ b/src/viminfo.c
+@@ -3271 +3271 @@
+-					(int)((st_old.st_mode & 0777) | 0600));
++					0600);
+--- a/src/vim.h
++++ b/src/vim.h
+@@ -2052 +2052 @@
+-#if defined(FEAT_CLIPBOARD) || defined(FEAT_EVAL)
++#if defined(FEAT_CLIPBOARD)

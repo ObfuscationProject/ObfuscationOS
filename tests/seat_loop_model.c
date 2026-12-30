@@ -594,7 +594,7 @@ static int model_accept(void)
     return fd;
 }
 
-void model_close(int fd)
+int model_close(int fd)
 {
     int end;
     struct socket* s = socket_of(fd, &end);
@@ -611,6 +611,7 @@ void model_close(int fd)
         CHECK(holder != s->owner, "a client hangs up with the lease");
         s->owner->standing = s->owner->standing == NOTHING ? NOTHING : RELEASED;
     }
+    return 0;
 }
 
 /* A client on another processor that sends as fast as seatd reads. */

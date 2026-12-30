@@ -14,28 +14,61 @@ on:
 #
 # The static musl userland (BusyBox on musl as /bin, docs/qualification/
 # MUSL_USERLAND.md) runs in `musl-userland` on x86_64 and arm32 only. ppc runs
-# the okcrt lane alone: the SysToolchain 0.1.1 powerpc-eabi archive is built
+# only the okcrt guest lane. The SysToolchain 0.1.1 powerpc-eabi archive is built
 # --disable-multilib, so it has no soft-float `nof` libgcc and tools/ports.py
 # refuses it for ports (SysToolchain issue #1, ObfuscationOS issue #7).
+# The ten-profile store build supplies its own multilib GCC on ppc.
 #
 # The Wayland compositor and the desktop applications (docs/COMPOSITOR.md,
-# docs/DESKTOP_APPS.md) have two jobs: `desktop-host` runs the hosted model
+# docs/DESKTOP_APPS.md) share assets and references. `desktop-host` runs the model
 # tests under ASan and UBSan, `desktop-guest` cross-builds them for x86_64 and
 # arm32 and runs the QEMU gates, the last of them on the desktop image with the
 # Wayland backend. `desktop-native` does the same for the image that ships, on
 # the kernel's own windows. ppc stays local for the reason above.
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Multi-source object groups are independent. Keep link and manifest order.
+  OK_GUI_JOBS: '2'
+
 jobs:
   source-format:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: formatter
+        with:
+          path: ~/format-wheels
+          key: clang-format-22.1.8-ubuntu-24.04-${{ runner.arch }}
       - name: Check the source format
+        id: format
         run: |
           python3 -m venv "$RUNNER_TEMP/format"
-          "$RUNNER_TEMP/format/bin/pip" install --quiet clang-format==22.1.8
+          pip="$RUNNER_TEMP/format/bin/pip"
+          if [[ '${{ steps.formatter.outputs.cache-hit }}' != true ]]; then
+            "$pip" download --only-binary=:all: -d "$HOME/format-wheels" clang-format==22.1.8
+          fi
+          "$pip" install --quiet --no-index --find-links "$HOME/format-wheels" clang-format==22.1.8
           CLANG_FORMAT="$RUNNER_TEMP/format/bin/clang-format" python3 scripts/format.py --check
+      - name: Summarize checks
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          - Check the source format — ${{ steps.format.outcome }}
+          SUMMARY
   kernel-sdk:
+    outputs:
+      x86_64: ${{ steps.pin.outputs.x86_64 }}
+      arm32: ${{ steps.pin.outputs.arm32 }}
+      ppc: ${{ steps.pin.outputs.ppc }}
+      key_x86_64: ${{ steps.pin.outputs.key_x86_64 }}
+      key_arm32: ${{ steps.pin.outputs.key_arm32 }}
+      key_ppc: ${{ steps.pin.outputs.key_ppc }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -51,21 +84,108 @@ jobs:
           xmake-version: latest
       - name: Install QEMU runtime libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+          # This job checks out only the kernel, so .github/apt.sh is not here.
+          packages=(libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0)
+          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          for attempt in 1 2 3; do
+            dpkg-query -W -f='${db:Status-Status}\n' "${packages[@]}" 2>/dev/null | grep -xc installed | grep -qx 3 && break
+            sudo timeout -k 10 180 apt-get "${options[@]}" update &&
+              sudo timeout -k 10 300 apt-get "${options[@]}" install -y "${packages[@]}" && break
+            [[ $attempt != 3 ]]
+          done
+      - name: Key the binary package by release, host and target
+        id: recipe
+        run: echo "key=systoolchain-0.1.1-ubuntu-24.04-${{ runner.arch }}-${{ matrix.arch }}-binary-v1" >> "$GITHUB_OUTPUT"
       - name: Cache SysToolchain package
         uses: actions/cache@v4
         with:
           path: ~/.xmake/packages/s/systoolchain
-          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
+          key: ${{ steps.recipe.outputs.key }}
       - name: Build independent kernel SDK
         run: |
           xmake f -y -m debug -a ${{ matrix.arch }}
           xmake -y -b kernel-sdk
+      - name: Pin the exported inventory
+        id: pin
+        run: |
+          digest=$(sha256sum build/sdk/${{ matrix.arch }}/debug/manifest.json | cut -d' ' -f1)
+          echo "${{ matrix.arch }}=$digest" >> "$GITHUB_OUTPUT"
+          echo "Kernel SDK ${{ matrix.arch }}/debug manifest SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"
+          echo "key_${{ matrix.arch }}=${{ steps.recipe.outputs.key }}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: kernel-sdk-${{ matrix.arch }}-debug
           path: build/sdk/${{ matrix.arch }}/debug
+          if-no-files-found: error
+  tool-tests:
+    needs: kernel-sdk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm32, ppc]
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-sdk
+        with:
+          arch: ${{ matrix.arch }}
+          sha256: ${{ needs.kernel-sdk.outputs[matrix.arch] }}
+      - name: Install host dependencies
+        run: |
+          .github/apt.sh build-essential gcc-multilib e2fsprogs
+      - name: Locate the archive-backed notice check
+        id: notices
+        run: |
+          owner=$(python3 -B tests/run_tool_tests.py plan --owner test_release_notices.py)
+          echo "owner=$owner" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/archives
+        with:
+          group: notices
+        if: matrix.arch == 'x86_64' && matrix.shard == fromJSON(steps.notices.outputs.owner)
+      - name: Run hosted modules
+        shell: bash
+        env:
+          OK_TEST_KERNEL_SDK: ${{ github.workspace }}/kernel-sdk
+          OK_TEST_KERNEL_ARCH: ${{ matrix.arch }}
+          OK_TEST_KERNEL_MODE: debug
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          if [[ ${{ matrix.arch }} = x86_64 && ${{ matrix.shard }} = ${{ steps.notices.outputs.owner }} ]]; then
+            export RELEASE_ARCHIVES="$HOME/desktop-archives"
+          fi
+          mkdir -p "$RUNNER_TEMP/results"
+          python3 -B tests/run_tool_tests.py run ${{ matrix.shard }} "$RUNNER_TEMP/results" 2>&1 | tee "$RUNNER_TEMP/results/tests.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tool-results-${{ matrix.arch }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          overwrite: true
+  tool-coverage:
+    needs: tool-tests
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tool-results-*
+          path: ${{ runner.temp }}/results
+      - name: Require one completed run per module and SDK
+        id: audit
+        run: |
+          python3 -B tests/run_tool_tests.py verify "$RUNNER_TEMP/results" x86_64 arm32 ppc
+          test "${{ needs.tool-tests.result }}" = success
+      - name: Summarize checks
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          - Require one completed run per module and SDK — ${{ steps.audit.outcome }}
+          SUMMARY
   distro:
     needs: kernel-sdk
     runs-on: ubuntu-24.04
@@ -76,45 +196,43 @@ jobs:
         arch: [x86_64, arm32, ppc]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/setup-sdk
         with:
-          name: kernel-sdk-${{ matrix.arch }}-debug
-          path: kernel-sdk
-      - uses: xmake-io/github-action-setup-xmake@v1
-        with:
-          xmake-version: latest
-      - name: Cache SysToolchain package
-        uses: actions/cache@v4
-        with:
-          path: ~/.xmake/packages/s/systoolchain
-          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
+          arch: ${{ matrix.arch }}
+          sha256: ${{ needs.kernel-sdk.outputs[matrix.arch] }}
+          toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs qemu-system-x86 \
+          extra=()
+          if [[ ${{ matrix.arch }} == x86_64 ]]; then extra=(qemu-system-x86); fi
+          .github/apt.sh build-essential gcc-multilib e2fsprogs "${extra[@]}" \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
       - name: Configure distro using artifacts
         run: xmake f -y -m debug -a ${{ matrix.arch }} --kernel_sdk=kernel-sdk
       - name: Validate artifacts, UAPI and libc
+        id: validate
         run: |
-          xmake -y -b artifact-test
           xmake -y -b kernel-sdk-check
           xmake -y -b uapi-test
           xmake -y -b libc-test
       - name: Host compatibility models (x86_64 host model)
+        id: compat
         if: matrix.arch == 'x86_64'
         run: xmake -y -b compat-test
       - name: Build distribution images and extensions
+        id: images
         run: |
           xmake -y -b distro_image
           xmake -y -b linux-driver-compat
           xmake -y -b rootfs-simplefs
           xmake -y -b rootfs-ext4
       - name: Verify native userland in QEMU
+        id: native
         # posix-check's quota, fork-copy and bulk-mapping probes push the
         # emulated x86_64 boot past 30 s on hosted runners.
         run: xmake qemu-distro --fs=simplefs --require-native --timeout=90
       - name: Verify the frozen renderer fixture in QEMU
+        id: fixture
         # modules/system-gui (docs/GUI.md) is in no distribution image; its
         # model tests run when this image starts.
         if: matrix.arch == 'x86_64'
@@ -123,11 +241,13 @@ jobs:
           xmake qemu-distro --fs=simplefs --timeout=90 \
             --kernel=build/x86_64/debug/fixtures/system-gui/distro/kernel.bin
       - name: Verify terminals, sessions and job control in QEMU
+        id: tty
         # Native probe on its own /dev/ptmx pairs from the maintenance shell
         # of an ext4 root; about 40 s locally per profile, two runs per boot.
         # The task drops the startup acceptance the previous step configured.
         run: xmake tty-sessions-test --timeout=240
       - name: Verify ext4 persistence across boots
+        id: persistence
         if: matrix.arch == 'x86_64'
         run: |
           python3 scripts/test_persistent_ext4.py --arch x86_64 \
@@ -139,50 +259,51 @@ jobs:
         if: matrix.arch == 'ppc'
         run: |
           echo "::notice title=ppc musl userland::ppc runs the okcrt lane only. The SysToolchain 0.1.1 powerpc-eabi archive has no soft-float nof multilib (SysToolchain#1), which ppc ports need; the musl-userland job covers x86_64 and arm32."
-  musl-userland:
-    # Pinned musl 1.2.5 and BusyBox 1.37.0 built for the profile, staged as the
-    # /bin of the full ext4 root, booted with native acceptance, then the guest
-    # gate: sh-acceptance.sh and BusyBox testsuite/runtest against the reviewed
-    # failures in ports/busybox/testsuite-gate.txt. ppc: see the header.
+      - name: Summarize checks
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          - Validate artifacts, UAPI and libc — ${{ steps.validate.outcome }}
+          - Host compatibility models (x86_64 host model) — ${{ steps.compat.outcome }}
+          - Build distribution images and extensions — ${{ steps.images.outcome }}
+          - Verify native userland in QEMU — ${{ steps.native.outcome }}
+          - Verify the frozen renderer fixture in QEMU — ${{ steps.fixture.outcome }}
+          - Verify terminals, sessions and job control in QEMU — ${{ steps.tty.outcome }}
+          - Verify ext4 persistence across boots — ${{ steps.persistence.outcome }}
+          SUMMARY
+  ports:
     needs: kernel-sdk
     runs-on: ubuntu-24.04
-    # About 8 (x86_64) and 12 (arm32) minutes on hosted runners, and x86_64's
-    # package and installer gates.
-    timeout-minutes: 45
+    timeout-minutes: 30
+    outputs:
+      x86_64: ${{ steps.bundle.outputs.x86_64 }}
+      arm32: ${{ steps.bundle.outputs.arm32 }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x86_64, arm32]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/setup-sdk
         with:
-          name: kernel-sdk-${{ matrix.arch }}-debug
-          path: kernel-sdk
-      - uses: xmake-io/github-action-setup-xmake@v1
-        with:
-          xmake-version: latest
-      - name: Cache SysToolchain package
-        uses: actions/cache@v4
-        with:
-          path: ~/.xmake/packages/s/systoolchain
-          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
+          arch: ${{ matrix.arch }}
+          sha256: ${{ needs.kernel-sdk.outputs[matrix.arch] }}
+          toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
       - name: Cache pinned port archives
         # Keyed on the descriptors that pin each archive's URL and SHA-256;
         # tools/ports.py fetch re-verifies cached bytes before any use.
         uses: actions/cache@v4
         with:
           path: ~/port-archives
-          key: port-archives-${{ hashFiles('ports/musl/port.json', 'ports/busybox/port.json', 'ports/e2fsprogs/port.json', 'ports/python/port.json', 'ports/zlib/port.json') }}
+          key: port-archives-${{ hashFiles('ports/musl/port.json', 'ports/busybox/port.json', 'ports/vim/port.json', 'ports/ncurses/port.json') }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bzip2 \
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bzip2 \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
-      - name: Fetch pinned musl and BusyBox archives
+      - name: Fetch pinned musl, BusyBox, Vim and ncurses archives
         id: archives
         run: |
-          for name in musl busybox; do
+          for name in musl busybox vim ncurses; do
             archive=$(python3 -B tools/ports.py fetch --name $name --dir "$HOME/port-archives")
             echo "$name=$archive" >> "$GITHUB_OUTPUT"
           done
@@ -199,17 +320,269 @@ jobs:
             --archive=${{ steps.archives.outputs.busybox }} \
             --musl-build=build/ports/musl-${{ matrix.arch }}-debug \
             --out=build/ports/busybox-${{ matrix.arch }}-debug --jobs=$(nproc)
+      - name: Build Vim and network programs and pack the shared outputs
+        id: bundle
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          musl=build/ports/musl-$ARCH-debug
+          busybox=build/ports/busybox-$ARCH-debug
+          vim=build/ports/vim-$ARCH-debug
+          xmake port-build --name=vim --arch=$ARCH --mode=debug --musl-build="$musl" \
+            --archives="$HOME/port-archives" --out="$vim" --jobs=$(nproc)
+          if [ "$ARCH" = x86_64 ]; then
+            source .github/checks.sh
+            start_check "BusyBox and Vim interactive PTY tests" python3 -B tests/userland/interactive.py "$busybox/stage/bin/busybox" "$vim/stage/bin/vim"
+            finish_checks
+          fi
+          python3 -B tools/build_net_services.py --arch "$ARCH" --mode debug --musl-build "$musl" \
+            --toolchain "$(xmake toolchain-dir | tail -1)" --out build/desktop/net
+          tar -cf "$RUNNER_TEMP/bundle.tar" "$musl"/{manifest.json,sysroot,build.log} \
+            "$vim"/{manifest.json,stage,build.log} \
+            "$busybox"/{manifest.json,stage,build.log,config.log} build/desktop/net/{stage,manifest.json,build.log}
+          digest=$(sha256sum "$RUNNER_TEMP/bundle.tar" | cut -d' ' -f1)
+          echo "$ARCH=$digest" >> "$GITHUB_OUTPUT"
+          echo "ports-$ARCH-debug bundle SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ports-${{ matrix.arch }}-debug
+          path: ${{ runner.temp }}/bundle.tar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: port-logs-${{ matrix.arch }}
+          path: |
+            build/ports/*/*.log
+            build/ports/*/manifest.json
+            build/desktop/net/build.log
+  store-inputs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/archives
+        with:
+          group: store
+  store-packages:
+    needs: store-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [i386, aarch64, rv64, rv32, loongarch64, mips, mips64, ppc]
+    env:
+      ARCH: ${{ matrix.arch }}
+      GUEST: 'false'
+    steps: &store-steps
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-sdk
+        if: env.GUEST == 'true'
+        with:
+          arch: ${{ matrix.arch }}
+          sha256: ${{ needs.kernel-sdk.outputs[matrix.arch] }}
+          toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
+      - uses: ./.github/actions/restore-build
+        if: env.GUEST == 'true'
+        with:
+          name: ports-${{ matrix.arch }}-debug
+          sha256: ${{ needs.ports.outputs[matrix.arch] }}
+      - uses: xmake-io/github-action-setup-xmake@v1
+        if: env.GUEST != 'true'
+        with:
+          xmake-version: latest
+      - uses: actions/cache@v4
+        if: env.GUEST != 'true'
+        with:
+          path: ~/.xmake/packages/s/systoolchain
+          key: systoolchain-0.1.1-ubuntu-24.04-${{ runner.arch }}-${{ matrix.arch }}-binary-v1
+      - uses: ./.github/actions/archives
+        with:
+          group: store
+      - uses: actions/cache@v4
+        if: matrix.arch == 'ppc' || matrix.arch == 'mips64'
+        with:
+          path: ~/store-gcc
+          key: store-gcc-${{ hashFiles('docs/plans/contracts/mips64-softfp.json') }}
+      - name: Install host tools and resolve the compiler
+        run: |
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bzip2 libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+          if [[ $GUEST == true ]]; then
+            xmake f -y -m debug -a "$ARCH" --kernel_sdk=kernel-sdk
+          else
+            # Only the guest build needs the distro targets and an SDK.
+            cd "$RUNNER_TEMP"
+            cat > xmake.lua <<'LUA'
+          add_repositories("obfuscation-repo https://github.com/ObfuscationProject/ObfuscationRepo.git")
+          add_requires("systoolchain 0.1.1", {system = false, configs = {build_from_source = false}})
+          includes(path.join(os.getenv("GITHUB_WORKSPACE"), "xmake/tasks.lua"))
+          LUA
+            xmake f -y -m debug -a "$ARCH"
+          fi
+          toolchain=$(xmake toolchain-dir | tail -1)
+          test -d "$toolchain/bin"
+          echo "TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+      - name: Locate musl and verify the optional GCC archive
+        if: env.GUEST != 'true'
+        run: |
+          PYTHONPATH=tools python3 -B - <<'PY' >> "$GITHUB_ENV"
+          import os
+          from pathlib import Path
+          import ports, release_records
+          print("MUSL_ARCHIVE=" + str(ports.fetch(ports.load()["musl"], Path.home() / "store-archives")))
+          if os.environ["ARCH"] in ("mips64", "ppc"):
+              pin = release_records.port(release_records.SOFTFP)
+              archive = ports.fetch({**pin, "download_limit_bytes": 134217728}, Path.home() / "store-gcc")
+              print(f"GCC_ARCHIVE={archive}")
+          PY
+      - uses: actions/cache/restore@v4
+        if: matrix.arch == 'ppc'
+        id: multilib
+        with:
+          path: ~/store-powerpc
+          key: store-powerpc-ubuntu-24.04-${{ runner.arch }}-0.1.1-${{ hashFiles('docs/plans/contracts/mips64-softfp.json', '.github/powerpc.sh') }}
+      - name: Supply the missing PowerPC soft-float multilib
+        if: matrix.arch == 'ppc'
+        run: |
+          .github/apt.sh clang-18
+          CACHE_HIT='${{ steps.multilib.outputs.cache-hit }}' bash .github/powerpc.sh
+      - uses: actions/cache/save@v4
+        if: matrix.arch == 'ppc' && steps.multilib.outputs.cache-hit != 'true'
+        with:
+          path: ~/store-powerpc
+          key: ${{ steps.multilib.outputs.cache-primary-key }}
+      - name: Build every optional store package
+        run: |
+          musl=build/ports/musl-$ARCH-debug
+          extra=()
+          if [[ $ARCH == ppc ]]; then extra=(--ppc-clang=/usr/bin/clang-18); fi
+          if [[ $GUEST != true ]]; then
+            xmake port-build --name=musl --arch="$ARCH" --mode=debug --toolchain="$TOOLCHAIN" \
+              --archive="$MUSL_ARCHIVE" --out="$musl" --jobs="$(nproc)" "${extra[@]}"
+          fi
+          if [[ $ARCH == mips64 ]]; then
+            xmake mips64-softfp --archive="$GCC_ARCHIVE" --toolchain="$TOOLCHAIN" --mode=debug --out=build/softfp
+            extra=(--softfp-build build/softfp --softfp-manifest-sha256 "$(sha256sum build/softfp/manifest.json | cut -d' ' -f1)")
+          fi
+          python3 -B tools/build_store.py --name all --jobs 2 --arch "$ARCH" --mode debug --archives "$HOME/store-archives" \
+            --musl-build "$musl" --toolchain "$TOOLCHAIN" "${extra[@]}" --out build/store --track ci --minimum-abi test
+      - name: Summarize store builds
+        if: always()
+        run: |
+          if [[ -f build/store/report.json ]]; then
+            python3 -B - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          report = json.loads(Path("build/store/report.json").read_bytes())
+          for name, item in report["packages"].items():
+              print(f"- `{name}` {item['status']}")
+          for name in report.get("not_offered", []):
+              print(f"- `{name}` unavailable on {report['architecture']}")
+          PY
+          fi
+      - name: Install, reboot, verify and remove each package in QEMU
+        if: env.GUEST == 'true'
+        run: |
+          pkg=build/ports/packages-$ARCH-debug
+          python3 -B tools/build_packages.py --arch "$ARCH" --mode debug --musl-build "build/ports/musl-$ARCH-debug" \
+            --toolchain "$TOOLCHAIN" --out "$pkg"
+          # Editors start jobs and terminals with /bin/sh, which BusyBox supplies.
+          userland=build/ports/busybox-$ARCH-debug
+          vim=build/ports/vim-$ARCH-debug
+          xmake f -y -m debug -a "$ARCH" --kernel_sdk=kernel-sdk --packages_build="$pkg" \
+            --packages_manifest_sha256="$(sha256sum "$pkg/manifest.json" | cut -d' ' -f1)" \
+            --userland_build="$userland" \
+            --userland_manifest_sha256="$(sha256sum "$userland/manifest.json" | cut -d' ' -f1)" \
+            --vim_build="$vim" --vim_manifest_sha256="$(sha256sum "$vim/manifest.json" | cut -d' ' -f1)"
+          xmake -y -b distro_image
+          xmake -y -b rootfs-ext4
+          out=build/$ARCH/debug
+          qemu=qemu-system-x86_64
+          if [[ $ARCH == arm32 ]]; then qemu=qemu-system-arm; fi
+          source .github/checks.sh
+          suffix=$(python3 -IB tools/oap.py extension)
+          for package in build/store/packages/*"$suffix"; do
+            start_check "Store $(basename "$package" "$suffix")" python3 -B scripts/test_store_package.py --arch "$ARCH" --qemu "$TOOLCHAIN/bin/$qemu" \
+              --kernel "$out/distro/kernel.bin" --rootfs "$out/rootfs.ext4.img" --packages-build "$pkg" \
+              --package "$package" --out "build/store-gate/$(basename "$package" "$suffix")"
+          done
+          finish_checks
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          overwrite: true
+          name: store-${{ matrix.arch }}-debug
+          path: |
+            build/store/report.json
+            build/store/*/build.log
+            build/store-gate
+  store-guests:
+    name: store-packages (${{ matrix.arch }})
+    needs: [store-inputs, kernel-sdk, ports]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm32]
+    env:
+      ARCH: ${{ matrix.arch }}
+      GUEST: 'true'
+    steps: *store-steps
+  musl-userland:
+    # Pinned musl 1.2.5 and BusyBox 1.37.0 built for the profile, staged as the
+    # /bin of the full ext4 root, booted with native acceptance, then the guest
+    # gate: sh-acceptance.sh and BusyBox testsuite/runtest against the reviewed
+    # failures in ports/busybox/testsuite-gate.txt. ppc: see the header.
+    needs: [kernel-sdk, ports]
+    runs-on: ubuntu-24.04
+    # About 8 (x86_64) and 12 (arm32) minutes on hosted runners, and x86_64's
+    # package and installer gates.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm32]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-sdk
+        with:
+          arch: ${{ matrix.arch }}
+          sha256: ${{ needs.kernel-sdk.outputs[matrix.arch] }}
+          toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
+      - name: Cache pinned package archives
+        if: matrix.arch == 'x86_64'
+        # Keyed on the descriptors that pin each archive's URL and SHA-256;
+        # tools/ports.py fetch re-verifies cached bytes before any use.
+        uses: actions/cache@v4
+        with:
+          path: ~/port-archives
+          key: port-archives-${{ hashFiles('ports/e2fsprogs/port.json', 'ports/python/port.json', 'ports/zlib/port.json') }}
+      - name: Install host dependencies
+        run: |
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bzip2 \
+            libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+      - uses: ./.github/actions/restore-build
+        with:
+          name: ports-${{ matrix.arch }}-debug
+          sha256: ${{ needs.ports.outputs[matrix.arch] }}
       - name: Stage the full ext4 root with the musl userland
         run: |
           build=build/ports/busybox-${{ matrix.arch }}-debug
+          vim=build/ports/vim-${{ matrix.arch }}-debug
           xmake f -y -m debug -a ${{ matrix.arch }} --kernel_sdk=kernel-sdk --userland_build=$build \
+            --vim_build=$vim --vim_manifest_sha256=$(sha256sum $vim/manifest.json | cut -d' ' -f1) \
             --userland_manifest_sha256=$(sha256sum $build/manifest.json | cut -d' ' -f1)
           xmake -y -b kernel-sdk-check
+          # Retain maintenance staging before qemu-distro enables startup acceptance.
           xmake -y -b distro_image
           xmake -y -b rootfs-ext4
       - name: Boot the userland image with native acceptance
+        id: acceptance
         run: xmake qemu-distro --fs=ext4 --require-native --timeout=300
       - name: musl sh acceptance and BusyBox gate suite in QEMU
+        id: shell
         run: xmake musl-shell-test --timeout=300
       - name: Package manager and installer in QEMU
         # The packages go through power cuts, then the recovery image formats a
@@ -232,11 +605,14 @@ jobs:
           xmake -y -b rootfs-ext4
           xmake -y -b recovery_image
           out=build/x86_64/debug; qemu=$TOOLCHAIN/bin/qemu-system-x86_64
-          python3 -B scripts/test_packages.py --arch x86_64 --qemu $qemu --kernel $out/distro/kernel.bin \
+          source .github/checks.sh
+          start_check "Package manager in QEMU" python3 -B scripts/test_packages.py --arch x86_64 --qemu $qemu --kernel $out/distro/kernel.bin \
             --rootfs $out/rootfs.ext4.img --out $out/packages-gate
-          python3 -B scripts/test_installer.py --arch x86_64 --qemu $qemu --recovery-kernel $out/recovery/kernel.bin \
+          start_check "Installer in QEMU" python3 -B scripts/test_installer.py --arch x86_64 --qemu $qemu --recovery-kernel $out/recovery/kernel.bin \
             --kernel $out/distro/kernel.bin --format-size 32 --out $out/installer-gate
+          finish_checks
       - name: Python package in QEMU
+        id: python
         # Installs CPython from a signed repository and runs programs with it.
         # The checks start BusyBox's programs, which the image of the step
         # before does not have.
@@ -255,23 +631,28 @@ jobs:
           xmake f -y -m debug -a x86_64 --kernel_sdk=kernel-sdk \
             --packages_build=$ports/packages-x86_64-debug \
             --packages_manifest_sha256=$(pin $ports/packages-x86_64-debug) \
+            --vim_build=$ports/vim-x86_64-debug --vim_manifest_sha256=$(pin $ports/vim-x86_64-debug) \
             --userland_build=$ports/busybox-x86_64-debug \
             --userland_manifest_sha256=$(pin $ports/busybox-x86_64-debug)
           xmake -y -b distro_image
           xmake -y -b rootfs-ext4
+          suffix=$(python3 -IB tools/oap.py extension)
           python3 -B scripts/test_python_package.py --arch x86_64 --qemu $TOOLCHAIN/bin/qemu-system-x86_64 \
             --kernel $out/distro/kernel.bin --rootfs $out/rootfs.ext4.img --packages-build $ports/packages-x86_64-debug \
-            --package $ports/python-x86_64-debug/packages/python-*.okpkg --timeout 900 --out $out/python-gate
+            --package $ports/python-x86_64-debug/packages/python-*"$suffix" --timeout 900 --out $out/python-gate
       - name: Upload port build manifests and guest receipt
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: musl-userland-${{ matrix.arch }}-debug
           if-no-files-found: ignore
           path: |
             build/ports/musl-${{ matrix.arch }}-debug/manifest.json
             build/ports/musl-${{ matrix.arch }}-debug/build.log
             build/ports/busybox-${{ matrix.arch }}-debug/manifest.json
+            build/ports/vim-${{ matrix.arch }}-debug/manifest.json
+            build/ports/vim-${{ matrix.arch }}-debug/build.log
             build/ports/busybox-${{ matrix.arch }}-debug/config.log
             build/ports/busybox-${{ matrix.arch }}-debug/build.log
             build/${{ matrix.arch }}/debug/musl-shell/result.json
@@ -279,57 +660,194 @@ jobs:
             build/${{ matrix.arch }}/debug/packages-gate
             build/${{ matrix.arch }}/debug/installer-gate
             build/${{ matrix.arch }}/debug/python-gate
+      - name: Summarize checks
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          - Boot the userland image with native acceptance — ${{ steps.acceptance.outcome }}
+          - musl sh acceptance and BusyBox gate suite in QEMU — ${{ steps.shell.outcome }}
+          - Python package in QEMU — ${{ steps.python.outcome }}
+          SUMMARY
+  desktop-assets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host dependencies
+        run: |
+          .github/apt.sh build-essential libexpat1-dev
+      - uses: ./.github/actions/archives
+        with:
+          group: assets
+      - name: Identify the subsetter, fonts, glyph inputs and host compilers
+        id: font-key
+        run: |
+          PYTHONPATH=tools python3 -B - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, json, subprocess, sys
+          import build_desktop
+          inputs = [build_desktop.font_inputs(), sys.version, build_desktop.codepoint_sets()]
+          for compiler in ("cc", "c++"):
+              inputs.append(subprocess.check_output([compiler, "--version"], text=True))
+          print("sha256=" + hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest())
+          PY
+      - uses: actions/cache@v4
+        id: fonts
+        with:
+          path: |
+            build/desktop/fonts/manifest.json
+            build/desktop/fonts/share
+          key: fonts-ubuntu-24.04-${{ runner.arch }}-${{ steps.font-key.outputs.sha256 }}
+      - name: Build the scanner and the font subsets
+        run: |
+          python3 -B tools/build_compositor.py scanner --archives "$HOME/desktop-archives" --out "$PWD/build/desktop/scanner"
+          if [[ '${{ steps.fonts.outputs.cache-hit }}' != true ]]; then
+            python3 -B tools/build_desktop.py fonts --archives "$HOME/desktop-archives" --out "$PWD/build/desktop/fonts"
+          fi
+          PYTHONPATH=tools python3 -B - <<'PY'
+          from pathlib import Path
+          import build_desktop
+          build_desktop.admit_fonts(Path("build/desktop/fonts"), None)
+          PY
+      - name: Pack the scanner and fonts
+        id: bundle
+        run: |
+          tar -cf "$RUNNER_TEMP/bundle.tar" build/desktop/scanner/{bin,manifest.json} build/desktop/fonts/{share,manifest.json}
+          digest=$(sha256sum "$RUNNER_TEMP/bundle.tar" | cut -d' ' -f1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "desktop-assets bundle SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-assets
+          path: ${{ runner.temp }}/bundle.tar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: desktop-asset-logs
+          path: build/desktop/*/*.log
   desktop-host:
-    # scope=model: the compositor with its in-memory seat, okgui's unit tests
-    # and wlterm/wledit sessions, all built with the host compiler. No guest.
+    needs: desktop-assets
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Cache pinned desktop archives
-        # The desktop-guest job uses the same key; tools/ports.py fetch
-        # verifies the SHA-256 pins of cached bytes too.
-        uses: actions/cache@v4
-        with:
-          path: ~/desktop-archives
-          key: desktop-archives-${{ hashFiles('ports/*/port.json') }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential bison libexpat1-dev
-      - name: Fetch pinned archives
-        run: |
-          for name in musl busybox wayland wayland-protocols pixman libxkbcommon xkeyboard-config \
-              freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
-            python3 -B tools/ports.py fetch --name $name --dir "$HOME/desktop-archives"
-          done
-      - name: Compare file notices with the pinned archives
-        run: RELEASE_ARCHIVES="$HOME/desktop-archives" python3 -B tests/tools/test_release_notices.py
-      - name: Build the scanner and the font subsets
-        run: |
-          python3 -B tools/build_compositor.py scanner --archives "$HOME/desktop-archives" --out "$PWD/build/desktop/scanner"
-          python3 -B tools/build_desktop.py fonts --archives "$HOME/desktop-archives" --out "$PWD/build/desktop/fonts"
+          .github/apt.sh build-essential bison libexpat1-dev
+      - uses: ./.github/actions/archives
+        with:
+          group: desktop
+      - uses: ./.github/actions/restore-build
+        with:
+          name: desktop-assets
+          sha256: ${{ needs.desktop-assets.outputs.sha256 }}
       - name: Compositor model tests
+        id: compositor
         run: |
-          python3 -B tests/compositor/run_host_tests.py --archives "$HOME/desktop-archives" \
+          python3 -B tests/compositor/run_host_tests.py --scanner "$PWD/build/desktop/scanner" --archives "$HOME/desktop-archives" \
             --fonts "$PWD/build/desktop/fonts" --output "$PWD/build/desktop/host-compositor" --sanitize
       - name: Toolkit and application model tests
+        id: applications
         run: |
           python3 -B tests/desktop/run_host_tests.py --archives "$HOME/desktop-archives" \
             --fonts "$PWD/build/desktop/fonts" --scanner "$PWD/build/desktop/scanner" \
-            --output "$PWD/build/desktop/host-desktop" --sanitize
+            --compositor "$PWD/build/desktop/host-compositor/build" --output "$PWD/build/desktop/host-desktop" --sanitize
       - name: Greeter and desktop shell model tests
+        id: shell
         run: |
           python3 -B tests/desktop/run_shell_tests.py --desktop "$PWD/build/desktop/host-desktop/build" \
-            --compositor "$PWD/build/desktop/host-desktop/compositor" \
+            --compositor "$PWD/build/desktop/host-compositor/build" \
             --fonts "$PWD/build/desktop/fonts/share/fonts/okgui" --output "$PWD/build/desktop/host-shell" \
             --mode 640x480 --mode 1024x768 --locale en --locale zh
-  desktop-native:
-    # desktop-host first: it fills the archive cache, so the upstream sites are
-    # asked once.
-    needs: [kernel-sdk, desktop-host]
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: desktop-host-logs
+          path: build/desktop/**/*.log
+      - name: Summarize checks
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          - Compositor model tests — ${{ steps.compositor.outcome }}
+          - Toolkit and application model tests — ${{ steps.applications.outcome }}
+          - Greeter and desktop shell model tests — ${{ steps.shell.outcome }}
+          SUMMARY
+  desktop-reference:
+    needs: desktop-assets
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 45
+    outputs:
+      wayland: ${{ steps.bundle.outputs.wayland }}
+    strategy:
+      matrix:
+        backend: [wayland]
+    steps: &reference-steps
+      - uses: actions/checkout@v4
+      - name: Install host dependencies
+        run: |
+          .github/apt.sh build-essential bison libexpat1-dev
+      - uses: ./.github/actions/archives
+        with:
+          group: ${{ matrix.backend == 'native' && 'native' || 'desktop' }}
+      - uses: ./.github/actions/restore-build
+        with:
+          name: desktop-assets
+          sha256: ${{ needs.desktop-assets.outputs.sha256 }}
+      - uses: ./.github/actions/setup-sdk
+        if: matrix.backend == 'native'
+        with:
+          arch: x86_64
+          sha256: ${{ needs.kernel-sdk.outputs.x86_64 }}
+      - name: Build the host reference renderer
+        id: bundle
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          desktop="$PWD/build/desktop"
+          options=(--scanner "$desktop/scanner")
+          if [[ $BACKEND = native ]]; then
+            options=(--kernel-sdk "$PWD/kernel-sdk")
+          fi
+          python3 -B tools/build_desktop.py host --backend "$BACKEND" "${options[@]}" \
+            --archives "$HOME/desktop-archives" --fonts "$desktop/fonts" --out "$desktop/reference"
+          headers=()
+          if [[ $BACKEND = native ]]; then
+            headers=(build/desktop/reference/headers.sha256)
+            sha256sum kernel-sdk/include/ok/uapi/{input,window}.h > "$desktop/reference/headers.sha256"
+          fi
+          tar -cf "$RUNNER_TEMP/bundle.tar" build/desktop/reference/{manifest.json,build.log} \
+            build/desktop/reference/stage/{bin/reference,bin/shell_reference,share/fonts/okgui} \
+            "${headers[@]}"
+          digest=$(sha256sum "$RUNNER_TEMP/bundle.tar" | cut -d' ' -f1)
+          echo "$BACKEND=$digest" >> "$GITHUB_OUTPUT"
+          echo "reference-$BACKEND bundle SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference-${{ matrix.backend }}
+          path: ${{ runner.temp }}/bundle.tar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: reference-logs-${{ matrix.backend }}
+          path: build/desktop/reference/*.log
+  native-reference:
+    name: desktop-reference (${{ matrix.backend }})
+    needs: [desktop-assets, kernel-sdk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      native: ${{ steps.bundle.outputs.native }}
+    strategy:
+      matrix:
+        backend: [native]
+    steps: *reference-steps
+  desktop-native:
+    needs: [kernel-sdk, ports, desktop-assets, native-reference]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
     strategy:
       fail-fast: false
       matrix:
@@ -338,59 +856,92 @@ jobs:
       ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/setup-sdk
         with:
-          name: kernel-sdk-${{ matrix.arch }}-debug
-          path: kernel-sdk
-      - uses: xmake-io/github-action-setup-xmake@v1
-        with:
-          xmake-version: latest
-      - name: Cache SysToolchain package
-        uses: actions/cache@v4
-        with:
-          path: ~/.xmake/packages/s/systoolchain
-          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
-      - name: Cache pinned desktop archives
-        uses: actions/cache@v4
-        with:
-          path: ~/desktop-archives
-          key: desktop-archives-${{ hashFiles('ports/*/port.json') }}
+          arch: ${{ matrix.arch }}
+          sha256: ${{ needs.kernel-sdk.outputs[matrix.arch] }}
+          toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
-      - name: Fetch pinned archives
+      - uses: ./.github/actions/archives
+        with:
+          group: native
+      - uses: ./.github/actions/restore-build
+        with:
+          name: desktop-assets
+          sha256: ${{ needs.desktop-assets.outputs.sha256 }}
+      - uses: ./.github/actions/restore-build
+        with:
+          name: ports-${{ matrix.arch }}-debug
+          sha256: ${{ needs.ports.outputs[matrix.arch] }}
+      - uses: ./.github/actions/restore-build
+        with:
+          name: reference-native
+          sha256: ${{ needs.native-reference.outputs.native }}
+      - name: Match the native host renderer to the target UAPI
         run: |
-          for name in musl busybox freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
-            python3 -B tools/ports.py fetch --name $name --dir "$HOME/desktop-archives"
-          done
+          if ! sha256sum --check --strict build/desktop/reference/headers.sha256; then
+            mv build/desktop/reference build/desktop/reference-x86_64
+            python3 -B tools/build_desktop.py host --backend native --kernel-sdk "$PWD/kernel-sdk" \
+              --archives "$HOME/desktop-archives" --fonts "$PWD/build/desktop/fonts" --out "$PWD/build/desktop/reference"
+          fi
       - name: Resolve the toolchain
         # The desktop staging wants the directory itself.
         run: |
           xmake f -y -m debug -a $ARCH --kernel_sdk=kernel-sdk
           echo "TOOLCHAIN=$(xmake toolchain-dir | tail -1)" >> "$GITHUB_ENV"
-      - name: Build musl and BusyBox
-        run: |
-          xmake port-build --name=musl --arch=$ARCH --mode=debug --archive="$HOME/desktop-archives/musl-1.2.5.tar.gz" \
-            --toolchain="$TOOLCHAIN" --out=build/desktop/musl --jobs=$(nproc)
-          xmake port-build --name=busybox --arch=$ARCH --mode=debug --archive="$HOME/desktop-archives/busybox-1.37.0.tar.bz2" \
-            --toolchain="$TOOLCHAIN" --musl-build=build/desktop/musl --out=build/desktop/busybox --jobs=$(nproc)
-      - name: Build fonts, window compositor and desktop
+      - name: Build compositor and desktop
         run: |
           archives="$HOME/desktop-archives"
-          xmake desktop-fonts --archives="$archives" --out=build/desktop/fonts
-          xmake window-compositor-build --arch=$ARCH --mode=debug --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" \
+          xmake window-compositor-build --arch=$ARCH --mode=debug --musl-build=build/ports/musl-$ARCH-debug --toolchain="$TOOLCHAIN" \
             --kernel-sdk=kernel-sdk --archives="$archives" --fonts=build/desktop/fonts --out=build/desktop/compositor
           xmake desktop-build --backend=native --kernel-sdk=kernel-sdk --arch=$ARCH --mode=debug \
-            --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" --archives="$archives" --fonts=build/desktop/fonts \
+            --musl-build=build/ports/musl-$ARCH-debug --toolchain="$TOOLCHAIN" --archives="$archives" --fonts=build/desktop/fonts \
             --fonts-manifest-sha256=$(sha256sum build/desktop/fonts/manifest.json | cut -d' ' -f1) \
             --out=build/desktop/desktop
-          python3 -B tools/build_net_services.py --arch $ARCH --mode debug --musl-build build/desktop/musl \
-            --toolchain "$TOOLCHAIN" --out build/desktop/net
-          python3 -B tools/build_desktop.py host --backend native --kernel-sdk "$PWD/kernel-sdk" --archives "$archives" \
-            --fonts "$PWD/build/desktop/fonts" --out "$PWD/build/desktop/reference"
+      - name: Export the application SDK
+        run: |
+          desktop=build/desktop/desktop
+          xmake app-sdk --arch="$ARCH" --mode=debug --kernel-sdk=kernel-sdk --toolchain="$TOOLCHAIN" \
+            --musl-build="build/ports/musl-$ARCH-debug" --desktop-build="$desktop" \
+            --desktop-manifest-sha256="$(sha256sum "$desktop/manifest.json" | cut -d' ' -f1)" --out=build/app-sdk
+          echo "OK_APP_SHA256=$(sha256sum build/app-sdk/manifest.json | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          tar --sort=name --mtime=@1708128000 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
+            -cf "$RUNNER_TEMP/app-sdk.tar" -C build app-sdk
+          (cd "$RUNNER_TEMP" && sha256sum app-sdk.tar > app-sdk.tar.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-sdk-${{ matrix.arch }}-debug
+          path: |
+            ${{ runner.temp }}/app-sdk.tar
+            ${{ runner.temp }}/app-sdk.tar.sha256
+          if-no-files-found: error
+      - name: Build and pack the examples from the unpacked SDK outside the checkout
+        id: examples
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/consumer.XXXXXXXX")
+          cd "$work"
+          tar -xf "$RUNNER_TEMP/app-sdk.tar"
+          export OK_APP_SDK="$work/app-sdk" OK_APP_ARCH="$ARCH" OK_APP_MODE=debug OK_APP_TOOLCHAIN="$TOOLCHAIN"
+          unset PYTHONPATH CPATH LIBRARY_PATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+          sdk() { python3 -IB "$OK_APP_SDK/tools/app_sdk.py" --interface 1 "$@"; }
+          sdk verify
+          mkdir tutorial
+          (cd tutorial && sed -n '/^```sh$/,/^```$/{/^```/!p;}' "$OK_APP_SDK/docs/SDK_TUTORIAL.md" | sh -e)
+          mkdir project
+          install -m 644 app-sdk/examples/app-sdk/* project/
+          cd project
+          xmake build -P . -j2
+          suffix=$(sdk pkg extension)
+          for name in sdk-button sdk-hello sdk-welcome sdk-notes sdk-pictures sdk-network sdk-gallery; do
+            sdk check "build/bin/$name"
+            sdk pkg inspect "build/repo/$name-1.0$suffix"
+            test -s "build/records/$name-1.0$suffix.json"
+          done
       - name: Native application model tests
+        id: models
         if: matrix.arch == 'x86_64'
         run: |
           python3 -B tests/desktop/run_host_tests.py --backend native --kernel-sdk "$PWD/kernel-sdk" \
@@ -401,35 +952,53 @@ jobs:
           pin() { sha256sum build/desktop/$1/manifest.json | cut -d' ' -f1; }
           xmake f -y -m debug -a $ARCH --systoolchain_dir="$TOOLCHAIN" --kernel_sdk=kernel-sdk \
             --desktop_backend=native --desktop_session=y \
-            --userland_build=build/desktop/busybox --userland_manifest_sha256=$(pin busybox) \
+            --vim_build=build/ports/vim-$ARCH-debug \
+            --vim_manifest_sha256=$(sha256sum build/ports/vim-$ARCH-debug/manifest.json | cut -d' ' -f1) \
+            --userland_build=build/ports/busybox-$ARCH-debug \
+            --userland_manifest_sha256=$(sha256sum build/ports/busybox-$ARCH-debug/manifest.json | cut -d' ' -f1) \
             --compositor_build=build/desktop/compositor --compositor_manifest_sha256=$(pin compositor) \
             --desktop_build=build/desktop/desktop --desktop_manifest_sha256=$(pin desktop) \
             --net_services_build=build/desktop/net --net_services_manifest_sha256=$(pin net)
           xmake -y -b distro_image
           xmake -y -b rootfs-desktop
       - name: Desktop workflow gate in QEMU
-        # The image that ships, from power on to shut down, a second boot and
-        # the recovery of every desktop service.
         run: |
+          source .github/checks.sh
           case $ARCH in arm32) qemu=qemu-system-arm;; *) qemu=qemu-system-$ARCH;; esac
-          python3 -B scripts/test_desktop_workflow.py --arch $ARCH --qemu "$TOOLCHAIN/bin/$qemu" \
+          if [[ $ARCH == x86_64 ]]; then
+            start_check "Standalone desktop shell gate in QEMU" python3 -B scripts/test_desktop_shell.py \
+              --arch "$ARCH" --qemu "$TOOLCHAIN/bin/$qemu" \
+              --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.desktop.img \
+              --reference build/desktop/reference --out build/desktop/gate-shell --timeout 1800
+          fi
+          start_check "Desktop workflow gate in QEMU" python3 -B scripts/test_desktop_workflow.py \
+            --arch "$ARCH" --qemu "$TOOLCHAIN/bin/$qemu" \
             --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.desktop.img \
             --reference build/desktop/reference --out build/desktop/gate-workflow --timeout 3000
+          finish_checks
       - name: Upload build manifests and guest receipts
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: desktop-native-${{ matrix.arch }}-debug
           if-no-files-found: ignore
           path: |
+            build/ports/*/manifest.json
             build/desktop/*/manifest.json
             build/desktop/*/build.log
             build/desktop/host-native/commands.log
+            build/desktop/gate-shell
             build/desktop/gate-workflow
+      - name: Summarize checks
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          - Build and pack the examples from the unpacked SDK outside the checkout — ${{ steps.examples.outcome }}
+          - Native application model tests — ${{ steps.models.outcome }}
+          SUMMARY
   desktop-guest:
-    # desktop-host first: it fills the archive cache, so the upstream sites are
-    # asked once.
-    needs: [kernel-sdk, desktop-host]
+    needs: [kernel-sdk, ports, desktop-assets, desktop-reference]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -440,67 +1009,54 @@ jobs:
       ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/setup-sdk
         with:
-          name: kernel-sdk-${{ matrix.arch }}-debug
-          path: kernel-sdk
-      - uses: xmake-io/github-action-setup-xmake@v1
-        with:
-          xmake-version: latest
-      - name: Cache SysToolchain package
-        uses: actions/cache@v4
-        with:
-          path: ~/.xmake/packages/s/systoolchain
-          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
-      - name: Cache pinned desktop archives
-        uses: actions/cache@v4
-        with:
-          path: ~/desktop-archives
-          key: desktop-archives-${{ hashFiles('ports/*/port.json') }}
+          arch: ${{ matrix.arch }}
+          sha256: ${{ needs.kernel-sdk.outputs[matrix.arch] }}
+          toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
-      - name: Fetch pinned archives
-        run: |
-          for name in musl busybox wayland wayland-protocols pixman libxkbcommon xkeyboard-config \
-              freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
-            python3 -B tools/ports.py fetch --name $name --dir "$HOME/desktop-archives"
-          done
+      - uses: ./.github/actions/archives
+        with:
+          group: desktop
+      - uses: ./.github/actions/restore-build
+        with:
+          name: desktop-assets
+          sha256: ${{ needs.desktop-assets.outputs.sha256 }}
+      - uses: ./.github/actions/restore-build
+        with:
+          name: ports-${{ matrix.arch }}-debug
+          sha256: ${{ needs.ports.outputs[matrix.arch] }}
+      - uses: ./.github/actions/restore-build
+        with:
+          name: reference-wayland
+          sha256: ${{ needs.desktop-reference.outputs.wayland }}
       - name: Resolve the toolchain
         # The desktop staging and the fixture want the directory itself.
         run: |
           xmake f -y -m debug -a $ARCH --kernel_sdk=kernel-sdk
           echo "TOOLCHAIN=$(xmake toolchain-dir | tail -1)" >> "$GITHUB_ENV"
-      - name: Build musl and BusyBox
-        run: |
-          xmake port-build --name=musl --arch=$ARCH --mode=debug --archive="$HOME/desktop-archives/musl-1.2.5.tar.gz" \
-            --toolchain="$TOOLCHAIN" --out=build/desktop/musl --jobs=$(nproc)
-          xmake port-build --name=busybox --arch=$ARCH --mode=debug --archive="$HOME/desktop-archives/busybox-1.37.0.tar.bz2" \
-            --toolchain="$TOOLCHAIN" --musl-build=build/desktop/musl --out=build/desktop/busybox --jobs=$(nproc)
-      - name: Build fonts, compositor and desktop
+      - name: Build compositor and desktop
         run: |
           archives="$HOME/desktop-archives"
-          python3 -B tools/build_compositor.py scanner --archives "$archives" --out "$PWD/build/desktop/scanner"
-          xmake desktop-fonts --archives="$archives" --out=build/desktop/fonts
-          xmake compositor-build --arch=$ARCH --mode=debug --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" \
+          xmake compositor-build --arch=$ARCH --mode=debug --musl-build=build/ports/musl-$ARCH-debug --toolchain="$TOOLCHAIN" \
             --kernel-sdk=kernel-sdk --scanner=build/desktop/scanner --archives="$archives" --out=build/desktop/compositor
-          xmake desktop-build --arch=$ARCH --mode=debug --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" \
+          xmake desktop-build --arch=$ARCH --mode=debug --musl-build=build/ports/musl-$ARCH-debug --toolchain="$TOOLCHAIN" \
             --scanner=build/desktop/scanner --archives="$archives" --fonts=build/desktop/fonts \
             --fonts-manifest-sha256=$(sha256sum build/desktop/fonts/manifest.json | cut -d' ' -f1) \
             --out=build/desktop/desktop
-          xmake window-compositor-build --arch=$ARCH --mode=debug --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" \
+          xmake window-compositor-build --arch=$ARCH --mode=debug --musl-build=build/ports/musl-$ARCH-debug --toolchain="$TOOLCHAIN" \
             --kernel-sdk=kernel-sdk --archives="$archives" --fonts=build/desktop/fonts --out=build/desktop/window-compositor
-          python3 -B tools/build_net_services.py --arch $ARCH --mode debug --musl-build build/desktop/musl \
-            --toolchain "$TOOLCHAIN" --out build/desktop/net
-          python3 -B tools/build_desktop.py host --scanner "$PWD/build/desktop/scanner" --archives "$archives" \
-            --fonts "$PWD/build/desktop/fonts" --out "$PWD/build/desktop/reference"
       - name: Build the compositor fixture and the desktop images
         run: |
           pin() { sha256sum build/desktop/$1/manifest.json | cut -d' ' -f1; }
           xmake f -y -m debug -a $ARCH --systoolchain_dir="$TOOLCHAIN" --kernel_sdk=kernel-sdk \
-            --userland_build=build/desktop/busybox --userland_manifest_sha256=$(pin busybox) \
+            --vim_build=build/ports/vim-$ARCH-debug \
+            --vim_manifest_sha256=$(sha256sum build/ports/vim-$ARCH-debug/manifest.json | cut -d' ' -f1) \
+            --userland_build=build/ports/busybox-$ARCH-debug \
+            --userland_manifest_sha256=$(sha256sum build/ports/busybox-$ARCH-debug/manifest.json | cut -d' ' -f1) \
             --compositor_build=build/desktop/compositor --compositor_manifest_sha256=$(pin compositor) \
             --window_compositor_build=build/desktop/window-compositor \
             --window_compositor_manifest_sha256=$(pin window-compositor) \
@@ -515,6 +1071,7 @@ jobs:
           xmake -y -b rootfs-ext4
           xmake -y -b rootfs-desktop
       - name: Compositor gate in QEMU
+        id: compositor
         run: |
           case $ARCH in arm32) qemu=qemu-system-arm;; *) qemu=qemu-system-$ARCH;; esac
           echo "QEMU=$TOOLCHAIN/bin/$qemu" >> "$GITHUB_ENV"
@@ -522,6 +1079,7 @@ jobs:
             --kernel build/$ARCH/debug/fixtures/compositor/distro/kernel.bin \
             --rootfs build/$ARCH/debug/rootfs.simplefs.img --out build/desktop/gate-compositor --timeout 900
       - name: Window compositor model and gate in QEMU
+        id: window
         run: |
           python3 -B scripts/test_window_compositor_model.py --include kernel-sdk/include --sanitize
           python3 -B scripts/test_window_compositor.py --arch $ARCH --qemu "$QEMU" \
@@ -530,25 +1088,33 @@ jobs:
       - name: Desktop application gate in QEMU
         # Two boots: 2 to 3 minutes locally from a memory disk, up to 11 from a busy one.
         run: |
-          python3 -B scripts/test_desktop_apps.py --arch $ARCH --qemu "$QEMU" \
+          source .github/checks.sh
+          start_check "Desktop application gate in QEMU" python3 -B scripts/test_desktop_apps.py --arch $ARCH --qemu "$QEMU" \
             --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.ext4.img \
             --reference build/desktop/reference --out build/desktop/gate-desktop --timeout 1800
-      - name: Desktop workflow gate in QEMU
-        # The Wayland image, from power on to shut down and a second boot.
-        run: |
-          python3 -B scripts/test_desktop_workflow.py --arch $ARCH --qemu "$QEMU" \
+          start_check "Desktop workflow gate in QEMU" python3 -B scripts/test_desktop_workflow.py --arch $ARCH --qemu "$QEMU" \
             --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.desktop.img \
             --reference build/desktop/reference --out build/desktop/gate-workflow --timeout 3000
+          finish_checks
       - name: Upload build manifests and guest receipts
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: desktop-${{ matrix.arch }}-debug
           if-no-files-found: ignore
           path: |
+            build/ports/*/manifest.json
             build/desktop/*/manifest.json
             build/desktop/*/build.log
             build/desktop/gate-compositor
             build/desktop/gate-window-compositor
             build/desktop/gate-desktop
             build/desktop/gate-workflow
+      - name: Summarize checks
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          - Compositor gate in QEMU — ${{ steps.compositor.outcome }}
+          - Window compositor model and gate in QEMU — ${{ steps.window.outcome }}
+          SUMMARY

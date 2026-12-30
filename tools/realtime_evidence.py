@@ -3,11 +3,11 @@ import calendar
 import datetime
 import re
 
-POSITIVE = {"aarch64", "arm32", "rv64", "rv32", "i386", "x86_64", "mips", "mips64"}
+POSITIVE = {"aarch64", "arm32", "rv64", "rv32", "i386", "x86_64", "mips", "mips64", "loongarch64", "ppc"}
 # Profiles whose long, and so whose native legacy seconds, are 32 bits wide, and
 # those whose Linux ABI also declares the 32-bit clock_gettime.
-NARROW_NATIVE = {"arm32", "rv32", "i386", "mips"}
-NARROW_LINUX = {"arm32", "i386", "mips"}
+NARROW_NATIVE = {"arm32", "rv32", "i386", "mips", "ppc"}
+NARROW_LINUX = {"arm32", "i386", "mips", "ppc"}
 # Malta names no century register: its clock stands for 1970..2069 only.
 WINDOWED = {"mips", "mips64"}
 

@@ -76,8 +76,22 @@ int __wrap_open(const char* path, int flags, ...)
         errno = ENAMETOOLONG;
         return -1;
     }
+    struct stat st;
+    if (getenv("PKG_UNPRIVILEGED")
+        && (strstr(path, "/var/pkg/.lock")
+            || (!(flags & O_CREAT) && !stat(path, &st) && S_ISREG(st.st_mode) && !(st.st_mode & S_IROTH))))
+    {
+        errno = EACCES;
+        return -1;
+    }
     if (!(flags & O_CREAT))
     {
+        const char* denied = getenv("PKG_UNREADABLE");
+        if (denied && strstr(path, denied))
+        {
+            errno = EACCES;
+            return -1;
+        }
         return __real_open(path, flags);
     }
     int create = missing(path);

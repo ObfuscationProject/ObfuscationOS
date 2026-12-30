@@ -79,6 +79,13 @@ class StageRootfsModeTests(unittest.TestCase):
         for name in ('services.conf', 'services-login.conf'):
             self.assertNotIn(b'mountctl', (ROOT / 'config' / name).read_bytes())
 
+    def test_desktop_follows_system_zone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "etc").mkdir()
+            stage.stage_desktop_session(out, ROOT, None)
+            self.assertEqual(os.readlink(out / "etc/localtime"), "okgui/localtime")
+
     def test_exact_guest_modes_ignore_host_umask_sgid_and_source_special_bits(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -114,6 +121,7 @@ class StageRootfsModeTests(unittest.TestCase):
                         name = "init" if app == "init" else "bin/" + app
                         self.assertEqual(stat.S_IMODE((out / name).lstat().st_mode), 0o755, name)
                         self.assertEqual((out / name).read_bytes(), (apps / (app + ".elf")).read_bytes())
+                    self.assertFalse((out / "etc/localtime").is_symlink())
                     for name in ("etc/os-release", "etc/services.conf", "etc/hosts"):
                         self.assertEqual(stat.S_IMODE((out / name).lstat().st_mode), 0o644, name)
                     self.assertEqual(stat.S_IMODE((out / "etc/accounts.db").lstat().st_mode), 0o600)

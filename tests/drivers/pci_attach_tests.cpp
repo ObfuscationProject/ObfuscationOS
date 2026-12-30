@@ -78,7 +78,7 @@ void count_device_wait(DeviceCompletion&)
     std::abort();
 }
 
-bool wait_for_line(IrqLine)
+bool wait_for_event(EventSequence&, usize, u64, IrqLine)
 {
     std::abort();
 }

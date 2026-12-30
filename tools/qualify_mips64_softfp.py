@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from qemu_distro import command_for
 from build_musl_probe import admit_musl_build
-from kernel_sdk import ARCH_TRIPLES
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES
 from musl_source import FLAGS, inspect_elf, ppc_frontend
 from mips64_softfp import admit as admit_softfp
 from object_pressure_evidence import (admit_sdk, admit_sources,
@@ -72,7 +72,7 @@ def run(args):
         raise ValueError('qualification output must be outside the mutable OS source tree')
     out.mkdir(parents=True, exist_ok=False)
     record = dict(schema=1, status='preparing', architecture=args.arch, mode=args.mode,
-                  sdk_abi=31, sdk_only=True, kernel_source_compiled=False, cpus=1,
+                  sdk_abi=MODULE_ABI, sdk_only=True, kernel_source_compiled=False, cpus=1,
                   physical=False, smp=False, executed=False, commands=[], inputs={},
                   scope='Actual MIPS64 binary128 helper and musl stdio execution; no full libc, pthread, SMP or physical claim')
     process = None

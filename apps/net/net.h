@@ -15,7 +15,8 @@
 int net_download(
     const char* url,
     unsigned family,
-    uint64_t timeout_s,
+    uint64_t idle_s,
+    uint64_t total_s,
     const char* output,
     const uint8_t* expected,
     uint64_t limit,
@@ -27,6 +28,7 @@ int net_download(
 #define NET_RESOLV_DYNAMIC "/run/netd/resolv.conf"
 #define NET_RESOLV_STATIC "/etc/resolv.conf"
 #define NET_HOSTS_PATH "/etc/hosts"
+#define NET_POLICY_PATH "/etc/net.user"
 #define NET_CONFIG_PATH "/etc/netd.conf"
 #define NET_FILE_MAX 8192u
 
@@ -81,6 +83,29 @@ long net_udp_exchange(
     void* context
 );
 
+/* The Linux route socket returns a complete dump per receive. */
+enum net6_dump
+{
+    NET6_ADDR_ALL, /* include tentative and duplicate addresses for netd */
+    NET6_ADDR = 22,
+    NET6_ROUTE = 26,
+    NET6_RDNSS = 68
+};
+
+struct net6_record
+{
+    uint8_t address[16], via[16], prefix, flags, scope, protocol;
+    uint32_t metric, lifetime;
+};
+
+struct net6_snapshot
+{
+    struct net6_record records[16];
+    size_t count;
+};
+
+int net_dump6(enum net6_dump kind, unsigned index, struct net6_snapshot* out);
+
 /* Stub resolver. */
 enum net_source
 {
@@ -102,9 +127,20 @@ struct net_resolution
     char canonical[NP_NAME_MAX + 1];
 };
 
-/* family 0 asks for IPv4 then IPv6, 4 or 6 for one family. `server`
+/* Race nonblocking attempts, advancing the other family after 250 ms. */
+int net_connect(const struct net_resolution* result, uint16_t port, uint64_t deadline, size_t* chosen);
+
+/* family 0 asks for both families, 4 or 6 for one family. `server`
  * overrides the configured name servers when non-NULL. */
 int net_resolve(const char* name, unsigned family, const struct np_address* server, struct net_resolution* out);
+/* The same, but no question is asked or waited for after the deadline. */
+int net_resolve_until(
+    const char* name,
+    unsigned family,
+    const struct np_address* server,
+    uint64_t deadline_ms,
+    struct net_resolution* out
+);
 const char* net_dns_status_name(enum np_dns_status status);
 
 #endif

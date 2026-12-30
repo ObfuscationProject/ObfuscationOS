@@ -2,7 +2,7 @@
 
 Slice of `feat/musl-primary` (plan WT1.5). BusyBox 1.37.0 (decision 0004)
 built against the pinned static musl 1.2.5 sysroot is the default `/bin` of
-images built with `--userland_build`; its `ash` runs scripts from the console
+images built with `--userland_build` and `--vim_build`. Its `ash` runs scripts from the console
 shell on eight profiles; on mips and mips64 the kernel stops the guest when
 ash's first signal handler is due. The WT1.5 exit gate is not closed: kernel
 limits listed below keep the complete BusyBox test suite from running.
@@ -21,8 +21,8 @@ limits listed below keep the complete BusyBox test suite from running.
 - Rootfs profiles in `tools/stage_rootfs.py`: `full` (`rootfs-ext4`), `rescue`
   (`rootfs-simplefs` and the embedded boot archive, okcrt only) and `release`
   (`rootfs-release`, no acceptance programs; refuses startup acceptance). With
-  `--userland_build` BusyBox is the default `/bin`; displaced okcrt tools move
-  to `/rescue`; init, oksh, login, posix-check and sync stay.
+  `--userland_build` and `--vim_build`, BusyBox supplies the utilities
+  and Vim the editor. Displaced okcrt tools move to `/rescue`; init, oksh, login, posix-check and sync stay.
 - Root timestamps: the kernel answers Linux `stat` only for ext4 metadata with
   maintained timestamps, so `distro_image` built with the userland mounts the
   root with `Ext4TimestampPolicy::maintained`. Profiles without a kernel RTC
@@ -90,9 +90,9 @@ binary128 supplement (`xmake mips64-softfp`).
 Since `chore/musl-ci` (issue #7) the OS workflow's `musl-userland` job runs this
 lane on x86_64 and arm32 against the kernel SDK it builds from kernel `main`
 (docs/CI.md): `tools/ports.py fetch` admits the pinned archives by descriptor
-URL and SHA-256 (cached, re-verified), `xmake port-build` builds musl and
-BusyBox with the SysToolchain 0.1.0 package, `rootfs-ext4` stages BusyBox as
-`/bin`, `qemu-distro --fs=ext4 --require-native` boots it, and
+URL and SHA-256 (cached, re-verified), `xmake port-build` builds musl,
+BusyBox and Vim with ncurses using the SysToolchain 0.1.0 package,
+`rootfs-ext4` stages BusyBox and Vim under `/bin`, `qemu-distro --fs=ext4 --require-native` boots it, and
 `xmake musl-shell-test` runs `sh-acceptance.sh` and the 13-applet suite against
 `ports/busybox/testsuite-gate.txt`. The rescue (`rootfs-simplefs`) and release
 (`rootfs-release`, `qemu-distro --fs=release`) profiles with the userland, and
@@ -137,7 +137,11 @@ xmake port-build --name=musl --arch=x86_64 --mode=debug --archive=musl-1.2.5.tar
     --toolchain=TC/x86_64-elf --out=OUT/musl-x86_64-debug
 xmake port-build --name=busybox --arch=x86_64 --mode=debug --archive=busybox-1.37.0.tar.bz2 \
     --toolchain=TC/x86_64-elf --musl-build=OUT/musl-x86_64-debug --out=OUT/busybox-x86_64-debug
+xmake port-build --name=vim --arch=x86_64 --mode=debug --archives=ARCHIVES \
+    --toolchain=TC/x86_64-elf --musl-build=OUT/musl-x86_64-debug --out=OUT/vim-x86_64-debug
 xmake f -m debug -a x86_64 --kernel_sdk=SDK --systoolchain_dir=TC/x86_64-elf \
+    --vim_build=OUT/vim-x86_64-debug \
+    --vim_manifest_sha256=$(sha256sum OUT/vim-x86_64-debug/manifest.json | cut -d' ' -f1) \
     --userland_build=OUT/busybox-x86_64-debug \
     --userland_manifest_sha256=$(sha256sum OUT/busybox-x86_64-debug/manifest.json | cut -d' ' -f1)
 xmake -b distro_image && xmake -b rootfs-ext4

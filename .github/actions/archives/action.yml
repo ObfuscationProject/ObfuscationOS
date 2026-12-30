@@ -1,0 +1,22 @@
+name: Fetch pinned archives
+description: Recheck each input even on a cache hit
+inputs:
+  group:
+    description: assets, desktop, native, notices or store
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+      run: PYTHONPATH=tools python3 -B "$GITHUB_ACTION_PATH/inputs.py" plan "$GROUP" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      with:
+        path: ${{ steps.plan.outputs.path }}
+        key: ${{ steps.plan.outputs.key }}
+    - shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+      run: PYTHONPATH=tools python3 -B "$GITHUB_ACTION_PATH/inputs.py" fetch "$GROUP"

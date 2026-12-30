@@ -1,7 +1,7 @@
-"""SDK31 saved-ID guest evidence; parsing alone does not execute credentials."""
+"""SDK saved-ID guest evidence; parsing alone does not execute credentials."""
 import json
 import re
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES, validate_sdk
 from object_pressure_evidence import decode_frames, failure_line as general_failure, require_hash, relative_file
 from entry_stack_evidence import decode_stacks, COUNTERS
 from native_signal_delivery_x86_64_evidence import IMAGE, validate_command
@@ -36,8 +36,8 @@ def admit_sdk(sdk, expected, arch, mode, compiler, compiler_hash):
     for name in manifest['files']:
         relative_file(sdk,name)
     manifest = validate_sdk(sdk,arch,mode,compiler)
-    if manifest['abi_version'] != 31 or manifest['compiler'].get('family') != 'gcc':
-        raise ValueError('saved-ID execution requires SDK31 GCC ABI')
+    if manifest['abi_version'] != MODULE_ABI or manifest['compiler'].get('family') != 'gcc':
+        raise ValueError(f'saved-ID execution requires SDK{MODULE_ABI} GCC ABI')
     return manifest
 
 def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end, native_begin, arch, kind='credentials'):
@@ -102,7 +102,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
         if delta['reservations']<minimum or delta['releases']<minimum or delta['syscalls']<=0 or delta['activations']<=0 or delta['faults']:
             raise ValueError('credential command lacks fresh owned entries or has a captured fault')
         commands.append(delta);previous_frame=frame;previous_stack=stack
-    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=31,minimum_leases_per_run=4,
+    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=MODULE_ABI,minimum_leases_per_run=4,
                 image_publications_per_run=2,scope='actual-user-single-live-thread-identity-mutation',
                 reversible='passed',permanent_child='passed',fork='passed',failed_exec='passed',saved_exec='passed',
                 file_permissions='passed',failure_atomic='passed',thread_gate='passed',high_unsigned_ids=4,

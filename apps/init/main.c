@@ -1,3 +1,4 @@
+#include "../lib/startup.h"
 #include "native_supervisor.h"
 
 #include <errno.h>
@@ -72,6 +73,7 @@ static int package_directory(const char* path)
 
 int main(void)
 {
+    STARTUP("pid1", "start");
 #ifdef OK_USERLAND_SELFTEST
     puts("ObfuscationOS: /init entered user mode");
     struct timespec before, after, delay = {0, 20000000};
@@ -117,7 +119,9 @@ int main(void)
         {
             close(fd);
             char* recover[] = {"pkg", "recover", NULL};
+            STARTUP_WAIT("pid1", "pkg");
             console_only = launch("/bin/pkg", recover) != 0;
+            STARTUP("pid1", console_only ? "recovery-failed" : "recovered");
         }
         else
         {

@@ -20,7 +20,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
 from build_musl_probe import admit_musl_build
-from kernel_sdk import validate_sdk
+from kernel_sdk import MODULE_ABI, validate_sdk
 from musl_source import inspect_elf
 from qemu_distro import command_for
 
@@ -61,7 +61,7 @@ def admit_receipt_profile(qualified, profile, sdk_pin, distro_pin,
     else:
         guard_qualified = qualified.get("read_guard_debug_model_reached") is True
     if (qualified.get("schema") != 1 or qualified.get("status") != status or
-            qualified.get("abi_version") != 48 or
+            qualified.get("abi_version") != MODULE_ABI or
             qualified.get("sdk_manifest_sha256") != sdk_pin or
             qualified.get("consumer_artifacts", {}).get("distro/kernel.bin") != distro_pin or
             qualified.get("kernel_profiles") != list(KERNEL_PROFILES) or
@@ -273,8 +273,8 @@ def main():
         compiler = args.toolchain.resolve() / "bin/x86_64-elf-gcc"
         sdk_manifest = validate_sdk(sdk, "x86_64", "debug",
                                     compiler.with_name("x86_64-elf-g++"))
-        if sdk_manifest["abi_version"] != 48:
-            raise ValueError("experimental SDK requires ABI48")
+        if sdk_manifest["abi_version"] != MODULE_ABI:
+            raise ValueError(f"experimental SDK requires ABI{MODULE_ABI}")
         if sdk_manifest["files"] != qualified["sdk_artifacts"]:
             raise ValueError("exported SDK manifest differs from the exact reviewed artifact inventory")
         pinned_copy(args.distro_image.resolve(), output / "kernel.bin", args.distro_sha256)
@@ -290,7 +290,7 @@ def main():
                       sdk_receipt_sha256=args.sdk_receipt_sha256,
                       distro_image_sha256=args.distro_sha256,
                       musl_manifest_sha256=args.musl_manifest_sha256,
-                      musl_version=musl_manifest["version"], sdk_abi=48)
+                      musl_version=musl_manifest["version"], sdk_abi=MODULE_ABI)
         # Only two project-private declarations are visible: project libc
         # headers must never shadow the copied musl headers.
         include = output / "app-include"

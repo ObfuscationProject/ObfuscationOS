@@ -1,6 +1,10 @@
 # Copied poll/select signal fixture
 
-`tools/qualify_native_poll_signal.py --probe poll-signals` uses the same explicit
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
+The original `tools/qualify_native_poll_signal.py --probe poll-signals` used the same
 SDK29 Debug/source/toolchain/musl/QEMU arguments as the futex runner. It compiles
 only the OS consumer and static guest, preserves transitive input hashes and
 failed evidence, and runs a native pipeline, two complete guest commands and a

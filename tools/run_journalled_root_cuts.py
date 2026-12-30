@@ -2,6 +2,7 @@
 """Cut every first-chmod Virtio completion, then recover and clean-boot."""
 from __future__ import annotations
 
+from kernel_sdk import MODULE_ABI
 import argparse
 import hashlib
 import json
@@ -174,8 +175,8 @@ def main() -> None:
     require(2 <= args.start <= args.end <= 21, 'cut range outside first transaction')
     require(sha(build / 'result.json') == args.build_result_sha256, 'exact build receipt pin mismatch')
     built = json.loads((build / 'result.json').read_text())
-    require(built.get('status') == 'prepared-not-executed' and built.get('sdk_abi') == 34,
-            'cut campaign requires SDK34 artifact consumer')
+    require(built.get('status') == 'prepared-not-executed' and built.get('sdk_abi') == MODULE_ABI,
+            f'cut campaign requires SDK{MODULE_ABI} artifact consumer')
     require(sha(build / 'initial-guarded.img') == built['initial_disk_sha256'],
             'initial disk pin mismatch')
     facts = json.loads((build / 'facts.json').read_text())

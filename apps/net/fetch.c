@@ -55,5 +55,5 @@ int main(int argc, char** argv)
         net_print(2, NULL, "usage: fetch [-4|-6] [-o FILE] [-s SHA256] [-t SECONDS] http://HOST[:PORT]/PATH");
         return 2;
     }
-    return net_download(text, family, timeout_s, output, expected ? digest_expected : NULL, UINT64_MAX, 0);
+    return net_download(text, family, timeout_s, timeout_s, output, expected ? digest_expected : NULL, UINT64_MAX, 0);
 }

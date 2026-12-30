@@ -24,7 +24,7 @@ struct ok_account_store
 };
 
 /* Callers serialize opens and writes with the account lock (lock.h): the
- * console login and sessiond both use this store. Open accepts only a fresh or
+ * console login, sessiond and admind share this store. Open accepts only a fresh or
  * already closed store.
  * Open checks protected paths without syncing. Writes require persistent sync.
  * Missing, malformed or unsupported state never becomes unconfigured. */
@@ -36,7 +36,7 @@ int ok_account_store_recover(struct ok_account_store* store);
 int ok_account_store_confirm(struct ok_account_store* store);
 /* Only unconfigured -> pending and same-identity pending -> active are legal. */
 int ok_account_store_commit(struct ok_account_store* store, const struct ok_account* next);
-/* The caller authenticates the current account before selecting new credentials.
+/* The caller authenticates the current account or admits a reset from UID 0.
  * Only active -> active for the exact same canonical principal is legal. */
 int ok_account_store_rotate(struct ok_account_store* store, const struct ok_account* next);
 int ok_account_store_close(struct ok_account_store* store);

@@ -1,16 +1,17 @@
 /*
- * wltasks: the desktop task manager, a Wayland client on okgui.
+ * wltasks: the desktop task manager, an okgui client.
  *
  *   wltasks [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--proc DIR]
  *
  * Lists the processes with their user, state, CPU share and memory, sampled
- * from /proc every --interval ms (2000; --proc reads another directory, for
+ * from /proc at most every --interval ms (2000; --proc reads another directory, for
  * tests), with the system's totals in the status bar. Ctrl+F searches name,
  * user and PID; Ctrl+1 to Ctrl+6 or a click on a title sorts. Delete or the
  * button asks and then ends the selected task (SIGTERM); one that has not
  * ended after three seconds is offered a forced end (SIGKILL), which
  * Shift+Delete asks for at once. Tasks this user may not signal, and PID 1,
- * are refused. Ctrl+Q quits.
+ * are refused. Ctrl+G cycles CPUs, Ctrl+T toggles the tree, Ctrl+P stops
+ * or continues a process and Ctrl+S opens Services. Ctrl+Q quits.
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * them):
@@ -21,6 +22,7 @@
  *   OK_TASKS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../control.h"
 #include "gui.h"
 #include "tasks.h"
 
@@ -28,6 +30,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <dirent.h>
@@ -53,6 +56,12 @@ struct app
     } users[16];
 
     int user_count;
+    int interval, delay, private_frame;
+    unsigned long long cpu_ticks;
+    int have_ticks;
+    unsigned char held[32];
+    struct pw_call auth;
+    uint64_t deadline;
 };
 
 static int fail(const char* step)
@@ -133,7 +142,7 @@ static void report_sample(unsigned event, const tasks_snapshot* sample)
         LINE = 256
     };
 
-    static char hex[2 * (ROWS + 1) * LINE + 1];
+    static char hex[2 * ((ROWS + 1) * (LINE + 96) + TASKS_CPUS * 56) + 1];
     char line[LINE];
     int size = snprintf(
         line,
@@ -157,6 +166,29 @@ static void report_sample(unsigned event, const tasks_snapshot* sample)
             }
             gui_hex(hex, line, (size_t)size);
             used = (size_t)size;
+            const tasks_totals* t = &sample->totals;
+            size =
+                snprintf(line, sizeof(line), "I %d %llu %d %llu\n", t->have_network, t->network, t->have_disk, t->disk);
+            if (size < 0 || size >= 96)
+            {
+                goto failed;
+            }
+            gui_hex(hex + 2 * used, line, (size_t)size);
+            used += (size_t)size;
+            for (int cpu = 0; cpu < TASKS_CPUS; cpu++)
+            {
+                if (!t->all[cpu])
+                {
+                    continue;
+                }
+                size = snprintf(line, sizeof(line), "C %d %llu %llu\n", cpu, t->busy[cpu], t->all[cpu]);
+                if (size < 0 || size >= 56)
+                {
+                    goto failed;
+                }
+                gui_hex(hex + 2 * used, line, (size_t)size);
+                used += (size_t)size;
+            }
         }
         for (int n = 0; n < ROWS && index < sample->count; ++n)
         {
@@ -182,6 +214,22 @@ static void report_sample(unsigned event, const tasks_snapshot* sample)
             }
             gui_hex(hex + 2 * used, line, (size_t)size);
             used += (size_t)size;
+            size = snprintf(
+                line,
+                sizeof(line),
+                "D %u %d %d %llu %llu\n",
+                row->threads,
+                row->files,
+                row->have_io,
+                row->read_bytes,
+                row->write_bytes
+            );
+            if (size < 0 || size >= 96)
+            {
+                goto failed;
+            }
+            gui_hex(hex + 2 * used, line, (size_t)size);
+            used += (size_t)size;
         }
         if (sample->count <= ROWS)
         {
@@ -197,17 +245,140 @@ failed:
     gui_message("OK_TASKS fail=sample event=%u\n", event);
 }
 
+static int services(void* context, struct nc_status rows[NC_SERVICES])
+{
+    (void)context;
+    char reply[NC_REPLY_BYTES + 1];
+    int n = gui_control(NC_PATH, 1, NC_PREFIX "STATUS\n", reply, sizeof(reply));
+    if (n < 0 || nc_response(reply, (size_t)n))
+    {
+        return -1;
+    }
+    struct nc_cursor in = {reply, (size_t)n, 0};
+    if (nc_take(&in, NC_PREFIX "STATUS\n"))
+    {
+        return -1;
+    }
+    int count = 0;
+    while (count < NC_SERVICES && !nc_take(&in, "SERVICE "))
+    {
+        if (nc_status_line(&in, &rows[count++], 1))
+        {
+            return -1;
+        }
+    }
+    return count;
+}
+
+static enum pw_result change_service(void* context, const char* command, const gui_secret* secret)
+{
+    struct app* app = context;
+    enum pw_result result = pw_control(&app->auth, command, secret);
+    if (result == PW_WAITING)
+    {
+        if (gui_window_watch(app->window, app->auth.fd, POLLIN))
+        {
+            close(app->auth.fd);
+            app->auth.fd = -1;
+            return PW_UNCERTAIN;
+        }
+        app->deadline = gui_now_ms() + PW_TIMEOUT_MS;
+    }
+    return result;
+}
+
+static void ready(void* user, int fd, short events)
+{
+    (void)events;
+    struct app* app = user;
+    if (fd != app->auth.fd || fd < 0)
+    {
+        return;
+    }
+    enum pw_result result = gui_now_ms() >= app->deadline ? PW_UNCERTAIN : pw_read(&app->auth);
+    if (result != PW_WAITING)
+    {
+        gui_window_unwatch(app->window, fd);
+        close(fd);
+        app->auth.fd = -1;
+        tasks_control_result(&app->tasks, result);
+        gui_window_redraw(app->window);
+    }
+}
+
+static void details(struct app* app, tasks_row* row)
+{
+    char path[320], data[1024];
+    snprintf(path, sizeof(path), "%ld/io", row->pid);
+    if (read_text(app->proc, path, data, sizeof(data)) > 0)
+    {
+        const char *r = strstr(data, "read_bytes:"), *w = strstr(data, "write_bytes:");
+        row->have_io = r && w && sscanf(r, "read_bytes: %llu", &row->read_bytes) == 1
+                       && sscanf(w, "write_bytes: %llu", &row->write_bytes) == 1;
+    }
+    snprintf(path, sizeof(path), "%.250s/%ld/fd", app->proc, row->pid);
+    DIR* files = opendir(path);
+    if (files)
+    {
+        int count = 0;
+        for (struct dirent* e; (e = readdir(files));)
+        {
+            if (e->d_name[0] >= '0' && e->d_name[0] <= '9')
+            {
+                count++;
+            }
+        }
+        closedir(files);
+        row->files = count;
+    }
+}
+
+static int traffic_bytes(const char* path, unsigned long long* total)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0)
+    {
+        return 0;
+    }
+    ssize_t n = read(fd, total, sizeof(*total));
+    close(fd);
+    return n == (ssize_t)sizeof(*total);
+}
+
 static void sample(struct app* app)
 {
     static char data[16384];
     static tasks_snapshot next;
+    uint64_t before = gui_now_ms();
+    unsigned long long process_us = 0;
     next.count = 0;
+    next.totals = (tasks_totals){0};
     unsigned long long busy = 0, all = 0;
     unsigned long total = 0, available = 0;
     double uptime = 0;
     if (read_text(app->proc, "stat", data, sizeof(data)) > 0)
     {
         tasks_parse_cpu(data, &busy, &all);
+        tasks_parse_processors(data, &next.totals);
+    }
+    if (read_text(app->proc, "net/dev", data, sizeof(data)) > 0)
+    {
+        tasks_parse_traffic(data, 0, &next.totals);
+    }
+    if (read_text(app->proc, "diskstats", data, sizeof(data)) > 0)
+    {
+        tasks_parse_traffic(data, 1, &next.totals);
+    }
+    if (!strcmp(app->proc, "/proc"))
+    {
+        if (!next.totals.have_network)
+        {
+            next.totals.have_network = traffic_bytes("/dev/net-traffic", &next.totals.network);
+        }
+        if (!next.totals.have_disk)
+        {
+            next.totals.have_disk = traffic_bytes("/dev/blk-traffic", &next.totals.disk);
+        }
     }
     if (read_text(app->proc, "meminfo", data, sizeof(data)) > 0)
     {
@@ -223,6 +394,7 @@ static void sample(struct app* app)
     next.total_kb = total;
     next.free_kb = available;
     const unsigned long page_kb = (unsigned long)sysconf(_SC_PAGESIZE) / 1024;
+    pid_t self = getpid();
     DIR* directory = opendir(app->proc);
     for (struct dirent* entry; next.count < TASKS_MAX && directory && (entry = readdir(directory));)
     {
@@ -242,7 +414,21 @@ static void sample(struct app* app)
             continue;
         }
         const int may = row.pid > 1 && kill((pid_t)row.pid, 0) == 0;
-        row.may = may;
+        row.may = may && row.pid != self;
+        if (row.pid == self && !strcmp(app->proc, "/proc"))
+        {
+            /* Includes the previous paint and any dispatch between samples. */
+            if (app->have_ticks && row.ticks >= app->cpu_ticks)
+            {
+                process_us = (row.ticks - app->cpu_ticks) * 10000;
+            }
+            app->cpu_ticks = row.ticks;
+            app->have_ticks = 1;
+        }
+        if (row.pid == app->tasks.selected)
+        {
+            details(app, &row);
+        }
         row.uid = status.st_uid;
         const char* user = user_name(app, row.uid);
         memcpy(row.user, user, strlen(user) + 1);
@@ -264,6 +450,8 @@ static void sample(struct app* app)
     {
         report_sample(++app->events, &next);
     }
+    uint64_t elapsed = (gui_now_ms() - before + 1) * 1000;
+    app->delay = tasks_interval(app->interval, process_us > elapsed ? process_us : elapsed, 1);
     app->tasks.ui.dirty = 0;
     if (changed.count)
     {
@@ -326,13 +514,26 @@ static void after_event(struct app* app)
 static void key(void* user, const gui_key* key_event)
 {
     struct app* app = user;
-    gui_report(
-        "OK_TASKS ev=%u key=%u mods=%u pressed=%d\n",
-        ++app->events,
-        key_event->code,
-        key_event->mods,
-        key_event->pressed
-    );
+    unsigned code = key_event->code % 256, bit = 1u << (code % 8);
+    if (app->tasks.authorizing && key_event->pressed)
+    {
+        app->held[code / 8] |= (unsigned char)bit;
+    }
+    int private = app->tasks.authorizing || (app->held[code / 8] & bit);
+    if (!key_event->pressed)
+    {
+        app->held[code / 8] &= (unsigned char)~bit;
+    }
+    if (!private)
+    {
+        gui_report(
+            "OK_TASKS ev=%u key=%u mods=%u pressed=%d\n",
+            ++app->events,
+            key_event->code,
+            key_event->mods,
+            key_event->pressed
+        );
+    }
     tasks_key(&app->tasks, key_event);
     after_event(app);
 }
@@ -344,7 +545,12 @@ static void focus(void* user, int focused)
     {
         return;
     }
+    if (!focused)
+    {
+        gui_secret_clear(&app->tasks.secret);
+    }
     app->chrome.focused = focused;
+    gui_window_set_timer(app->window, tasks_interval(app->delay, 0, focused));
     gui_window_redraw(app->window);
 }
 
@@ -400,7 +606,7 @@ static int copy_text(void* context, const char* text, size_t length)
 static void paste(void* user, const char* text, size_t length, int error)
 {
     struct app* app = user;
-    if (error)
+    if (error || app->tasks.services)
     {
         return; /* nothing to paste: the field stays */
     }
@@ -426,13 +632,29 @@ static void paste(void* user, const char* text, size_t length, int error)
 
 static void timer(void* user)
 {
-    sample(user);
+    struct app* app = user;
+    if (app->tasks.services)
+    {
+        if (app->tasks.waiting)
+        {
+            ready(app, app->auth.fd, 0);
+        }
+        else if (!app->tasks.authorizing)
+        {
+            tasks_refresh_services(&app->tasks);
+            gui_window_redraw(app->window);
+        }
+        return;
+    }
+    sample(app);
+    gui_window_set_timer(app->window, tasks_interval(app->delay, 0, app->chrome.focused));
 }
 
 static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     tasks_draw(&app->tasks, canvas);
+    app->private_frame = app->tasks.authorizing;
     if (!gui_reporting())
     {
         return;
@@ -453,6 +675,10 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct app* app = user;
+    if (app->private_frame)
+    {
+        return;
+    }
     gui_report(
         "OK_TASKS frame=%u events=%u %s focus=%d digest=0x%08x\n",
         frame,
@@ -520,7 +746,15 @@ int main(int argc, char** argv)
     {
         return fail("fonts");
     }
-    tasks_io io = {.kill = real_kill, .context = &app};
+    app.auth.fd = -1;
+    app.interval = app.delay = interval;
+    tasks_io io = {
+        .kill = real_kill,
+        .context = &app,
+        .services = services,
+        .control = change_service,
+        .administrator = !geteuid()
+    };
     if (tasks_init(&app.tasks, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;
@@ -528,6 +762,7 @@ int main(int argc, char** argv)
     }
     gui_window_handlers handlers = {
         .widgets = &app.tasks.ui,
+        .ready = ready,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,
@@ -560,12 +795,16 @@ int main(int argc, char** argv)
         title
     );
     sample(&app);
-    gui_window_set_timer(app.window, interval);
+    gui_window_set_timer(app.window, app.delay);
     int status = gui_window_run(app.window);
     const int ended = status && errno == ENXIO; /* the desktop, not this program */
     if (status && !ended)
     {
         fail("dispatch");
+    }
+    if (app.auth.fd >= 0)
+    {
+        close(app.auth.fd);
     }
     gui_window_close(app.window);
     tasks_free(&app.tasks);

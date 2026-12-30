@@ -1,9 +1,20 @@
+#include "idle_clock.h"
+
 #include <assert.h>
 #define main seatd_main
 #include "../apps/seatd/main.c"
 #undef main
 
 static char sent[64];
+
+ssize_t st_receive(int fd, void* bytes, size_t size)
+{
+    (void)fd;
+    (void)bytes;
+    (void)size;
+    errno = EAGAIN;
+    return -1;
+}
 
 ssize_t st_send(int fd, const void* bytes, size_t size)
 {
@@ -21,6 +32,7 @@ static void rescue_before_presentation(void)
         uint32_t first = sb_open(&broker, 101, 71, 71);
         sb_tick(&broker, 0, &actions);
         assert(!sb_acquired(&broker, first, 1, 8, 0, 0, &actions));
+        idle_quiet(wait_timeout(0));
         uint32_t second = sb_open(&broker, 102, 71, 71);
         uint64_t handoff = sb_switch(&broker, second, 2, &actions);
         assert(handoff);

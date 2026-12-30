@@ -1,4 +1,4 @@
-"""Strict SDK105 admission and serial evidence for object-pressure guests."""
+"""Strict SDK admission and serial evidence for object-pressure guests."""
 from __future__ import annotations
 
 import hashlib
@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES, validate_sdk
 
 SOURCE_ROOTS = ('apps', 'compat', 'config', 'docs', 'drivers', 'lib', 'modules', 'scripts',
                 'sdk', 'tests', 'tools', 'xmake')
@@ -90,8 +90,8 @@ def admit_sdk(sdk, expected, arch, mode, compiler, compiler_hash):
     for name in manifest['files']:
         relative_file(sdk, name)
     manifest = validate_sdk(sdk, arch, mode, compiler)
-    if manifest['abi_version'] != 105 or manifest['compiler'].get('family') != 'gcc':
-        raise ValueError('object pressure requires SDK105 GCC ABI105')
+    if manifest['abi_version'] != MODULE_ABI or manifest['compiler'].get('family') != 'gcc':
+        raise ValueError(f'object pressure requires SDK{MODULE_ABI} with GCC')
     return manifest
 
 

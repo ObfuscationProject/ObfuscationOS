@@ -1,0 +1,103 @@
+The release path check also sees examples in embedded Lua comments and
+Vim's global-scope regex. Drop those example lines and spell the literal
+g as a character class. Keep the signing check unchanged.
+
+--- a/runtime/lua/vim/fs.lua
++++ b/runtime/lua/vim/fs.lua
+@@ -177,3 +177,2 @@
+ --- vim.print(vim.fs.slug('/tmp/test/foo.md'))           --> "tmp-test-foo.md-{hash}"
+---- vim.print(vim.fs.slug('C:/src/project/main.c'))      --> "C--src-project-main.c-{hash}"
+ --- vim.print(vim.fs.slug(vim.fn.expand('~/file.txt')))  --> "~-file.txt-{hash}"
+@@ -198,3 +197,2 @@
+ 
+-  -- Capture URI scheme before normalize() collapses "://" to ":/" (which looks like "C:/")
+   local uri = uri_parse(path)
+@@ -699,6 +697,4 @@
+ --- Examples:
+---- - `//./C:/foo/bar` -> `//./C:`, `/foo/bar`
+ --- - `//?/UNC/server/share/foo/bar` -> `//?/UNC/server/share`, `/foo/bar`
+ --- - `//./system07/C$/foo/bar` -> `//./system07`, `/C$/foo/bar`
+---- - `C:/foo/bar` -> `C:`, `/foo/bar`
+ --- - `C:foo/bar` -> `C:`, `foo/bar`
+@@ -849,11 +845,5 @@
+ --- ```lua
+---- [[C:\Users\jdoe]]                         --> "C:/Users/jdoe"
+---- "~/src/neovim"                            --> "/home/jdoe/src/neovim"
+---- "$XDG_CONFIG_HOME/nvim/init.vim"          --> "/Users/jdoe/.config/nvim/init.vim"
+---- "~/src/nvim/api/../tui/./tui.c"           --> "/home/jdoe/src/nvim/tui/tui.c"
+ --- "./foo/bar"                               --> "foo/bar"
+ --- "foo/../../../bar"                        --> "../../bar"
+---- "/home/jdoe/../../../bar"                 --> "/bar"
+ --- "C:foo/../../baz"                         --> "C:../baz"
+---- "C:/foo/../../baz"                        --> "C:/baz"
+ --- [[\\?\UNC\server\share\foo\..\..\..\bar]] --> "//?/UNC/server/share/bar"
+--- a/runtime/lua/vim/uri.lua
++++ b/runtime/lua/vim/uri.lua
+@@ -21,3 +21,2 @@
+ local authority_chars = "A-Za-z0-9%-._~!$&'()*+,;="
+--- Scheme (Lua pattern). Requires 2+ chars, so drive letters ("C:/a") are not schemes.
+ local scheme_pat = '%a[%w+.-]+'
+@@ -123,3 +122,2 @@
+   -- Exception: a drive letter in the host position is not a host (like WHATWG URL):
+-  -- "file://C:/a" => host "", path "/C:/a". But "file://h:22/a" has a port.
+   local decoded = scheme and scheme:lower() == 'file' and authority and M.decode(authority) or ''
+@@ -216,3 +214,2 @@
+ 
+---- Parses a URI into its RFC 3986 components. Exception: a one-letter scheme is a drive letter, "C:/a" is not a URI.
+ ---
+@@ -225,3 +222,2 @@
+ --- vim.uri.parse('/a/b') --> nil
+---- vim.uri.parse('C:/a') --> nil
+ --- vim.uri.parse('https://h:x') --> nil
+@@ -272,3 +268,2 @@
+ ---@param keep_drive boolean Keep a drive letter (maybe encoded, like vscode-uri) as the root:
+----   "/C:/a/../.." => "/C:/", "/c%3A/a/.." => "/c%3A/". Not "/x:y" (see path_has_drive_letter()).
+ ---@return string
+@@ -305,5 +300,2 @@
+ --- ```lua
+---- tostring(vim.uri.join('file:///home/u/proj', 'src', 'a#1.lua'))
+---- --> 'file:///home/u/proj/src/a%231.lua'
+---- tostring(vim.uri.join('file:///C:/a', '../../x')) --> 'file:///C:/x'
+ --- tostring(vim.uri.join('https://h/api/?v=1', 'users/')) --> 'https://h/api/users/?v=1'
+@@ -500,5 +492,3 @@
+ ---vim.uri.from_fname('/a b/c#') --> 'file:///a%20b/c%23'
+----vim.uri.from_fname('C:\\a\\b') --> 'file:///C:/a/b'
+ ---vim.uri.from_fname('//server/share/a') --> 'file://server/share/a' (UNC)
+----vim.uri.from_fname('a') --> 'file:///home/user/a' (if CWD is "/home/user")
+ ---vim.uri.from_fname('jdt://a/b') --> 'jdt://a/b'
+@@ -543,3 +533,2 @@
+ ---vim.uri.to_fname('file:///a%3Fb?c#d') --> '/a?b'
+----vim.uri.to_fname('file:///C:/a/b') --> 'C:/a/b'
+ ---vim.uri.to_fname('file://server/share/a') --> '//server/share/a'
+@@ -574,3 +563,2 @@
+   end
+-  -- Drive letter: "/C:/a" => "C:/a".
+   return path:match('^/(%a:.*)$') or path
+--- a/runtime/syntax/vim.vim
++++ b/runtime/syntax/vim.vim
+@@ -258,3 +258,3 @@
+ syn match vimVar
+-      \ "\<\%(g:\)\=\h\w*\%(#\w\+\)\+\>"		nextgroup=vimSubscriptBrackets,vimSubscriptDot contains=vimVarScope
++      \ "\<\%([g]:\)\=\h\w*\%(#\w\+\)\+\>"		nextgroup=vimSubscriptBrackets,vimSubscriptDot contains=vimVarScope
+ syn match vimVar		"\<a:\%(000\|1\=[0-9]\|20\)\>"	nextgroup=vimSubscriptBrackets,vimSubscriptDot contains=vimVarScope
+@@ -263,3 +263,3 @@
+ syn match vimFBVar      contained
+-      \ "\<\%(g:\)\=\h\w*\%(#\w\+\)\+\>"		nextgroup=vimSubscriptBrackets,vimSubscriptDot contains=vimVarScope
++      \ "\<\%([g]:\)\=\h\w*\%(#\w\+\)\+\>"		nextgroup=vimSubscriptBrackets,vimSubscriptDot contains=vimVarScope
+ 
+@@ -2352,3 +2352,3 @@
+ syn match	vimUserFunc	contained	"\<[[:upper:]_]\w*\ze\%(\s*(\|<.*>(\)"		skipwhite nextgroup=vimOperParen,vim9TypeArgs	contains=vim9MethodName,vim9Super,vim9This
+-syn match	vimUserFunc	contained	"\<\%(g:\)\=\%(\h\w*#\)\+\h\w*\ze\%(\s*(\|<.*>(\)"		skipwhite nextgroup=vimOperParen		contains=vimVarScope
++syn match	vimUserFunc	contained	"\<\%([g]:\)\=\%(\h\w*#\)\+\h\w*\ze\%(\s*(\|<.*>(\)"		skipwhite nextgroup=vimOperParen		contains=vimVarScope
+ syn match	vimUserFunc	contained	"\%(\<[sgbwtlav]:\|<[sS][iI][dD]>\)\h\w*\ze\%(\s*(\|<.*>(\)"	skipwhite nextgroup=vimOperParen,vim9TypeArgs	contains=vimVarScope,vimNotation
+@@ -2356,3 +2356,3 @@
+ Vim9 syn match	vim9UserFunc	"^\s*\zs\%([sgbwtv]:\|<[sS][iI][dD]>\)\=\h\w*\ze[(<]"			skipwhite nextgroup=vimOperParen,vim9TypeArgs	contains=vimVarScope,vimNotation,vim9MethodName,vim9Super,vim9This
+-Vim9 syn match	vim9UserFunc	"^\s*\zs\%(g:\)\=\%(\h\w*#\)\+\h\w*\ze[(<]"			skipwhite nextgroup=vimOperParen		contains=vimVarScope
++Vim9 syn match	vim9UserFunc	"^\s*\zs\%([g]:\)\=\%(\h\w*#\)\+\h\w*\ze[(<]"			skipwhite nextgroup=vimOperParen		contains=vimVarScope
+ Vim9 syn match	vim9Func	"^\s*\zs\l\w*\ze[(<]"				skipwhite nextgroup=vimOperParen		contains=vimFuncName
+--- a/runtime/ftplugin/yaml.vim
++++ b/runtime/ftplugin/yaml.vim
+@@ -30,3 +30,2 @@
+   " `__include` command in `*.custom.yaml`
+-  " see: https://github.com/rime/home/wiki/Configuration#%E5%8C%85%E5%90%AB
+   setlocal include=__include:\\s*

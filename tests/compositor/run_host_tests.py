@@ -2,7 +2,7 @@
 """Hosted model test of the WT3.2 Wayland stack (scope=model).
 
   run_host_tests.py --archives DIR --output NEW_DIR [--cc CC] [--sanitize]
-                    [--fonts DIR] [--musl-x86_64 BUILD_DIR] [--seeds N]
+                    [--scanner DIR] [--fonts DIR] [--musl-x86_64 BUILD_DIR] [--seeds N]
 
 Builds wayland-scanner, libwayland, pixman, libxkbcommon, the compositor
 (linked with the in-memory seat backend, tests/compositor/backend_fake.c),
@@ -75,6 +75,7 @@ from pathlib import Path
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -801,6 +802,7 @@ def scenario_clipboard(work: Path, compositor: Path, probe: Path, program: Path)
         tap(a)
         a.send("copy alpha")
         a.expect(OFFERED)
+        a.expect("send=text/plain;charset=utf-8")  # the session's copy
         a.send("paste")
         a.expect("send=text/plain;charset=utf-8")  # the source is the paster: served after its deadline
         # The other client gets it with the focus, before wl_keyboard.enter.
@@ -817,6 +819,7 @@ def scenario_clipboard(work: Path, compositor: Path, probe: Path, program: Path)
         tap(b)
         b.send("copy beta")
         b.expect(OFFERED)
+        b.expect("send=text/plain;charset=utf-8")
         a.expect("cancelled=alpha")
         b.send("paste-kept")
         b.expect("paste=empty")
@@ -842,28 +845,52 @@ def scenario_clipboard(work: Path, compositor: Path, probe: Path, program: Path)
         a.expect("paste=timeout")
         tap(a)
         b.process.kill()
-        a.expect("selection=none")   # the dead source's selection is gone
+        a.expect("selection=text/plain;charset=utf-8")
         b.end()
         a.send("paste")
-        a.expect("paste=no-offer")
-        # A source that exits when asked for the data.
+        a.expect("paste=beta")
+        # A source that dies before supplying anything leaves no previous item.
         c = start("c", (100, 80))
         c.send("die-on-send")
         tap(c)
         c.send("copy gamma")
-        c.expect(OFFERED)
-        click(200, a)
+        c.end()
+        a.expect("focus=1")
+        a.send("paste")
+        a.expect("paste=no-offer")
+        # Killing a writer closes its pipe before the rest of the item arrives.
+        writer = start("writer", (100, 80))
+        writer.send("partial")
+        tap(writer)
+        writer.send("copy incomplete")
+        writer.expect("partial")
+        writer.process.kill()
+        if writer.end() != -signal.SIGKILL:
+            raise AssertionError("partial writer did not die from SIGKILL")
+        a.expect("focus=1")
+        a.send("paste")
+        a.expect("paste=no-offer")
+        # Destroying the source preserves its copy. Only an explicit clear removes it.
+        tap(a)
+        a.send("copy delta")
+        a.expect(OFFERED)
+        a.expect("send=text/plain;charset=utf-8")
+        a.send("forget")
+        a.expect("selection=text/plain;charset=utf-8")
+        # One slow reader cannot hold up another. The ninth is refused.
+        a.send("block-paste")
+        a.send("paste")
+        a.expect("paste=delta")
+        for _ in range(7):
+            a.send("block-paste")
         a.send("paste")
         a.expect("paste=empty")
+        a.send("check-blocked")
+        a.expect("blocked=8")
+        a.send("clear")
         a.expect("selection=none")
-        c.end()
-        # Destroying the source and set_selection(NULL) clear it.
-        for command in ("forget", "clear"):
-            tap(a)
-            a.send("copy delta")
-            a.expect(OFFERED)
-            a.send(command)
-            a.expect("selection=none")
+        a.send("check-closed")
+        a.expect("closed")
         # Locked: withheld from everyone, no new selection; then offered again.
         tap(a)
         a.send("copy secret")
@@ -952,6 +979,7 @@ def check_sanitizers(out: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archives", type=Path, required=True)
+    parser.add_argument("--scanner", type=Path, help="reuse a pinned wayland-scanner build")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--sanitize", action="store_true")
@@ -968,8 +996,10 @@ def main() -> int:
     status = 0
     try:
         tool = [sys.executable, "-B", str(ROOT / "tools/build_compositor.py")]
-        run([*tool, "scanner", "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "scanner")], log)
-        run([*tool, "host", "--scanner", str(out / "scanner"), "--archives", str(args.archives), "--cc", args.cc,
+        scanner = args.scanner or out / "scanner"
+        if not args.scanner:
+            run([*tool, "scanner", "--archives", str(args.archives), "--cc", args.cc, "--out", str(scanner)], log)
+        run([*tool, "host", "--scanner", str(scanner), "--archives", str(args.archives), "--cc", args.cc,
              "--out", str(out / "build"), *(["--sanitize"] if args.sanitize else [])], log)
         bin_dir = out / "build/stage/bin"
         global XKB_ROOT

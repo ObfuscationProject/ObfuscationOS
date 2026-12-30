@@ -29,12 +29,10 @@ Start
 3. A window opens. The first start asks for a name and a password, twice. The
    name takes 1 to 31 characters. Start with a-z or _ and continue with
    a-z, 0-9, _ or -.
-   The names root, display and greeter are reserved.
+   The names root, display, greeter and audio are reserved.
    This is your own account. The administrator, root, starts with the same
-   password. Each has its own from then on: `:passwd` at the serial console's
-   login prompt changes one and leaves the other.
-   If you create the first account at the serial console instead, it is an
-   administrator; add an ordinary one there with `:useradd`.
+   password. If you create the first account at the serial console instead, it
+   is an administrator; add an ordinary one there with `:useradd`.
    The desktop uses a US keyboard layout. Passwords use 1 to 128 ASCII
    characters without pinyin input. Check punctuation if
    your keyboard has another layout. Ctrl+U clears the password field.
@@ -51,14 +49,30 @@ are discarded on exit. Unpack a fresh copy to start over.
 Use
 ---
 
-- "Desktop" at the left of the panel opens the programs: Terminal, Files, Text
-  Editor, Settings, Task Manager and Logs.
+- Click Desktop on the left of the panel. Open Help for the handbook.
+  Page Up and Page Down move through the launcher. It includes Terminal,
+  Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
+  Picture Viewer, Disks, Package Manager and About.
 - Ctrl+Space switches pinyin input on and off.
 - Ctrl+C and Ctrl+V copy and paste; in the terminal, with Shift as well.
 - `admin COMMAND` in the terminal runs a command as the administrator, `admin`
   alone a shell.
 - The button at the right of the panel locks, logs out, restarts and shuts down.
   Shut down there: closing the window is like pulling the plug.
+
+Changing passwords
+------------------
+
+Open Settings, choose Password, or run passwd in Terminal. Enter your
+current password, then the new one twice. Use 1 to 128 printable ASCII
+characters. Your next unlock or login uses the new password. If saving
+was interrupted, try the new password at login.
+
+The administrator (root) starts with the same password as the first user.
+Changing yours leaves root's password alone. Run admin passwd root to
+change it, or admin passwd NAME to reset another account. Enter the
+administrator's password, then the new password twice. Never put a
+password in the command itself.
 
 Installing programs
 -------------------
@@ -79,15 +93,16 @@ Known limits
   give it. Other devices, and real computers, are not supported yet.
 - A program you start can do all that you can: read your files, and read what
   you type in a terminal, the administrator's password included.
-- There is no web browser, no sound, no printing and no graphics acceleration.
-- The screen starts at 1024x768; Settings, Display offers other sizes.
+- The launchers start without a sound device. Expect no web browser,
+  printing or graphics acceleration.
+- The display starts at 1024x768. See Display in Settings for available sizes.
 - The network is IPv4 and IPv6 over QEMU's own network. Without QEMU user
-  networking the machine starts offline. ::1 does not work, 127.0.0.1 does.
+  networking the machine starts offline.
 - Pinyin input stays out of an ordinary hidden password prompt. Within an
   administrator's shell, a remote login or a program that reads single keys it
   does not: press Ctrl+Shift+P first, the title then says "Private input".
 - Only the administrator may read the system's log: `admin cat
-  /var/log/system.log`. Some programs show your account as the number 1000.
+  /var/log/system.log`.
 - If making an account is interrupted, log in again as an administrator at the
   console to finish it. If its home folder could not be made, for example on a
   full disk, `:canceladd` at the login prompt takes the account back.

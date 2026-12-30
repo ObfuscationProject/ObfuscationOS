@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from qemu_distro import command_for
 from build_musl_probe import admit_musl_build
-from kernel_sdk import ARCH_TRIPLES
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES
 from musl_source import FLAGS, inspect_elf, ppc_frontend
 from mips64_softfp import admit as admit_softfp
 from object_pressure_evidence import (admit_sources,
@@ -118,12 +118,12 @@ def run(args):
         raise ValueError('qualification output must be outside the mutable OS source tree')
     out.mkdir(parents=True, exist_ok=False)
     record = dict(schema=1, status='preparing', architecture=args.arch, mode=args.mode,
-                  sdk_abi=31, probe_kind=args.probe, sdk_only=True, kernel_source_compiled=False, cpus=1,
+                  sdk_abi=MODULE_ABI, probe_kind=args.probe, sdk_only=True, kernel_source_compiled=False, cpus=1,
                   physical=False, smp=False, executed=False, native_execution_accepted=False,
                   probe_commands_submitted=0, probe_commands_returned=0, observed_pass_markers=0,
                   guest_begin_markers_observed=0, guest_failure_markers_observed=0,
                   commands=[], inputs={},
-                  scope='SDK31 private natural fork exhaustion, rollback exclusion, child notification, autoreaping and post-pressure recovery. Exact lifecycle and resource diagnostics are joined to guest observations; no full Linux/POSIX, production signal, SMP or physical acceptance')
+                  scope=f'SDK{MODULE_ABI} private natural fork exhaustion, rollback exclusion, child notification, autoreaping and post-pressure recovery. Exact lifecycle and resource diagnostics are joined to guest observations; no full Linux/POSIX, production signal, SMP or physical acceptance')
     if args.arch == 'ppc':
         record.update(cpu_profile='e500v2_v22', serialized_cpu=0,
                       private_profile='ppc32-be-e500v2-scalar-child-exit-pressure')

@@ -4,6 +4,10 @@ This is the executable first M0 batch. It preserves ten native profiles and
 records 95 seed requirements, 175 test definitions and eleven admitted historical
 evidence entries with ownership, dependencies and explicit gaps. It is not a clause-level standards inventory or a completed M0 gate.
 
+The `build/prototypes/` paths below identify historical runs in the
+original workspace. The [evidence policy](../../decisions/0003-evidence-repository.md)
+places prototypes and receipts in the separate ObfuscationEvidence repository.
+
 Run from ObfuscationOS:
 
 ```sh
@@ -131,19 +135,19 @@ source-pin evidence lane but have not been verified. The installed host tools
 remain 1.47.0. An isolated xmake task built unmodified 1.47.2 source, and both
 tool versions passed read-only `e2fsck -fn` checks on seven pinned images, plus
 one damaged-image rejection each. The
-[build](../../../../build/prototypes/e2fsprogs-dual-tool-interop-v1/build-attempt-02/result.json),
-[interop](../../../../build/prototypes/e2fsprogs-dual-tool-interop-v1/interop-attempt-01/result.json)
-and [independent audit](../../../../build/prototypes/e2fsprogs-dual-tool-interop-v1/independent-audit-01/result.json)
+build (`build/prototypes/e2fsprogs-dual-tool-interop-v1/build-attempt-02/result.json`),
+interop (`build/prototypes/e2fsprogs-dual-tool-interop-v1/interop-attempt-01/result.json`)
+and independent audit (`build/prototypes/e2fsprogs-dual-tool-interop-v1/independent-audit-01/result.json`)
 retain exact receipts. Reproducible tool builds, general two-version ext4
 read/write/replay qualification, the complete feature/combination index and RFC
 clause/update/errata inventories remain open.
 
 The network plan's section 12 contains 47 exact RFC Editor text references.
-Their 4,320,930 source bytes were [acquired](../../../../build/prototypes/m0-rfc-source-acquisition-v1/attempt-01/ACQUISITION.json)
-and [independently read back](../../../../build/prototypes/m0-rfc-source-independent-v1/review-01/result.json).
+Their 4,320,930 source bytes were acquired (`build/prototypes/m0-rfc-source-acquisition-v1/attempt-01/ACQUISITION.json`)
+and independently read back (`build/prototypes/m0-rfc-source-independent-v1/review-01/result.json`).
 The [draft byte manifest](drafts/internet_rfc_reference_sources.json) and
 `tools/check_rfc_sources.py` make that readback repeatable without network access.
-An additional [direct readback](../../../../build/prototypes/m0-rfc-source-acquisition-v1/readback-02.json)
+An additional direct readback (`build/prototypes/m0-rfc-source-acquisition-v1/readback-02.json`)
 passed against the original source directory:
 
 ```sh

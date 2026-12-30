@@ -6,6 +6,13 @@ per-requirement state is the generated [plans/STATUS.md](plans/STATUS.md). This
 document is the OS-side execution plan, organised as worktrees paired with the
 kernel worktrees in ObfuscationKernel `docs/PLAN.md`.
 
+The worktree entries below record the SDK and program set of each slice.
+For the current defaults and ABI see [the running system](ARCHITECTURE.md).
+The desktop now uses native windows by default. Wayland is selectable.
+See [building the desktop](RUNNING_THE_DESKTOP.md), [AppKit](APPKIT.md),
+[desktop installation](INSTALLING.md) and [packages](PACKAGES.md).
+The gate results and branch names below belong to their original runs.
+
 ## Rules
 
 1. One worktree per topic under `../wt/os-<topic>`, branch `feat/<topic>`,
@@ -13,9 +20,11 @@ kernel worktrees in ObfuscationKernel `docs/PLAN.md`.
 2. An OS worktree never compiles kernel sources. It consumes the paired kernel
    worktree's export with
    `xmake f --kernel_sdk=../kernel-<topic>/build/sdk/<arch>/<mode>`.
-3. Fast lane: x86_64, arm32, ppc with `kernel-sdk-check`, `distro_image`,
-   `rootfs-ext4` and `qemu-distro --fs=ext4 --require-native`. Before merge: all
-   ten profiles (`xmake arch-matrix`) and the four primary Release profiles.
+3. The [CI fast lane](CI.md) covers x86_64, arm32 and ppc with
+   `kernel-sdk-check`, `distro_image`, `rootfs-ext4` and
+   `qemu-distro --fs=ext4 --require-native`. The original pre-merge gates
+   cover all ten profiles (`xmake arch-matrix`) and the four primary
+   Release profiles.
 4. Receipts go to ObfuscationEvidence under `receipts/ObfuscationOS@<sha>/<branch>/`;
    per-slice notes to `docs/qualification/`; `docs/plans/STATUS.md` is regenerated,
    never edited.
@@ -48,13 +57,9 @@ kernel worktrees in ObfuscationKernel `docs/PLAN.md`.
 ### WT1.5 `feat/musl-primary` (L)
 
 Scope
-- Static musl 1.2.5 sysroot for all ten profiles through the Linux personality,
-  built by an xmake task from the pinned archive (needs the `<arch>-linux-musl`
-  toolchain family from SysToolchain 0.2.0; until then the documented
-  freestanding-GCC recipe in `docs/qualification/SHARED_MUSL_BUILD.md` is the
-  fallback).
-- Port a POSIX shell and a utility set (toybox or busybox; licence review
-  recorded in a decision record) and make them the default `/bin` contents.
+- Build the static musl 1.2.5 sysroot for all ten profiles through
+  the Linux personality with `xmake port-build` and `tools/musl_cc.py`.
+- BusyBox supplies the shell and utilities under [decision 0004](decisions/0004-busybox-shell-and-utilities.md).
 - okcrt keeps `init`, `login`, `posix-check`, `sync` and the rescue utilities;
   no new okcrt wrappers beyond what those need.
 - Rootfs profiles: `ext4` (full), `simplefs` (rescue subset), `release`.
@@ -63,12 +68,9 @@ Exit gate: on ten profiles a musl `sh` runs scripts with expansion, pipelines,
 redirection and command lists; the utility set passes its own test suite in the
 guest. Depends on kernel WT1.1 (quotas); job control arrives with WT2.2.
 
-Scaffold (merged to main from `feat/musl-primary`):
-- `ports/README.md`, `ports/{musl,dash,toybox}/port.json`: pinned-source descriptors
-  (archive hash, licence, dependencies, qualified profiles, state). musl 1.2.5 is
-  pinned from `tools/musl_source.py`; dash and toybox stay `planned` until the
-  licence decision record selects the shell and utility set.
-- `tools/ports.py` (validate, order) and `tests/tools/test_ports.py`.
+The [port descriptors](../ports/README.md) record archive hashes,
+licences, dependencies, qualified profiles and state. `tools/ports.py`
+validates and orders them. See `tests/tools/test_ports.py`.
 
 Status (`feat/musl-primary`, notes in `docs/qualification/MUSL_USERLAND.md`,
 receipts in ObfuscationEvidence `receipts/ObfuscationOS@213d2e4/feat/musl-primary/`):
@@ -81,8 +83,8 @@ receipts in ObfuscationEvidence `receipts/ObfuscationOS@213d2e4/feat/musl-primar
   none) and the pinned clang; mips64 needs the binary128 supplement.
 - Rootfs profiles `full` (`rootfs-ext4`), `rescue` (`rootfs-simplefs` and the
   boot archive, okcrt only) and `release` (`rootfs-release`,
-  `qemu-distro --fs=release`). With `--userland_build` BusyBox is the default
-  `/bin` and the root is mounted with maintained timestamps (Linux `stat`
+  `qemu-distro --fs=release`). With `--userland_build` and `--vim_build`, BusyBox and Vim supply
+  the default `/bin` and the root is mounted with maintained timestamps (Linux `stat`
   needs them), using the provisional last-write clock where no RTC exists.
 - Guest gate (`scripts/test_musl_shell.py --suite-plan
   ports/busybox/testsuite-gate.txt`): on i386, x86_64, aarch64, arm32, rv64,
@@ -97,25 +99,18 @@ Kernel worktrees `fix/mips-signal-resume` (#8), `fix/ext4-node-cache` (#7) and
 profiles all 54 sh checks pass and the 13-applet suite passes except 8 reviewed
 failures, without patches 0001/0002 or `-Dvfork=fork`, with `ln`, `touch`,
 `uname`, `hostname`, `uptime`, `chown`, `chgrp`, `bc`, `dc` and `bzip2` in `/bin`.
-The kernel branches merge with one module ABI bump to 77; admission and the
-SDK suites here require ABI 77 and refuse 76/78, and land right after the kernel.
-Exit gate still open: path components are limited to 31 bytes, and `mknodat`
-(FIFOs) are not routed, so `mkfifo` and `mknod` stay held back, and `df` waits
-for a mount table. The boot module now mounts the kernel's `/proc`
-(`feat/ds-procinfo`), so `ps`, `top`, `free` and `pidof` can be selected.
+That gate required ABI 77. At the time it held back `mkfifo` and `mknod`
+and lacked a mount table for `df`. The boot module mounted the kernel's
+`/proc` for `ps`, `top`, `free` and `pidof`.
 CI (`chore/musl-ci`, issue #7): the `musl-userland` job fetches the pinned
-archives by URL and SHA-256 (cached), builds musl and BusyBox, stages
-`rootfs-ext4` with `--userland_build`, boots it with `qemu-distro --fs=ext4
+archives by URL and SHA-256 (cached), builds musl, BusyBox and Vim with ncurses, stages
+`rootfs-ext4` with `--userland_build` and `--vim_build`, boots it with `qemu-distro --fs=ext4
 --require-native` and runs `xmake musl-shell-test` (sh acceptance and the gate
 suite with its 8 reviewed failures) on x86_64 and arm32; the x86 disk boot now
 runs with 512 MiB, as QEMU's default 128 MiB left the debug kernel too few user
-pages for `bzip2`. ppc stays on the okcrt lane until SysToolchain has the `nof` multilib
-(SysToolchain #1); the rescue and release profiles and the other seven profiles
-stay local ([MUSL_USERLAND](qualification/MUSL_USERLAND.md)).
-Next: kernel 255-byte path components and FIFOs, then the whole suite
-per profile; flip the default image to the musl `/bin`; ppc in CI once the
-multilib exists; switch to the `<arch>-linux-musl` family when SysToolchain
-0.2.0 ships.
+pages for `bzip2`. That run kept ppc on okcrt pending the `nof` multilib.
+See [the original results](qualification/MUSL_USERLAND.md) and the
+[current CI matrix](CI.md) for the ppc toolchain used in each job.
 
 ### WT1.6 `chore/sdk75-consumer` (S)
 
@@ -147,8 +142,8 @@ Consume the kernel WT1.3 ext4 module headers (`ok/fs/ext4/<module>.hpp`):
 the `tools/jbd2` manifest checks and the ledger implementation paths. The two ext4
 SDK profile marker headers keep their paths. Exit: `kernel-sdk-check`,
 `artifact-test` and the ext4 two-boot persistence test pass on the fast lane
-against the kernel worktree SDK. Admission and the SDK suites require ABI 76 and
-refuse 75/77; lands right after the kernel merge.
+against the kernel worktree SDK. At that point the validator
+required ABI 76 and rejected 75 and 77.
 
 ### WT1.8 `feat/irq-wait-time` (M)
 
@@ -173,9 +168,8 @@ passes on x86_64 with the NIC bound. `tests/musl/linux_timers.c` with
 the guest and passes on ten profiles
 ([LINUX_TIMERS](qualification/LINUX_TIMERS.md)). `tests/musl/clock_drift.c`
 with `scripts/test_clock_drift.py` measures the guest clocks against the
-host's ([CLOCK_DRIFT](qualification/CLOCK_DRIFT.md)). The kernel branch
-merges with one module ABI bump to 78; admission and the SDK suites here
-require ABI 78 and refuse 77/79, and land right after the kernel.
+host's ([CLOCK_DRIFT](qualification/CLOCK_DRIFT.md)). That kernel change raised the module ABI
+to 78. The matching validator rejected 77 and 79.
 
 ## P2
 
@@ -212,9 +206,8 @@ kernel branch restacked onto 85).
 
 ### WT2.2 `feat/getty-login` (M)
 
-`login` and a getty run on a PTY with termios from kernel WT2.2; console login
-stops being opt-in once ten profiles pass. Session, foreground group and
-SIGHUP-on-hangup tests move from hosted fixtures to guest execution.
+`getty` runs `login` on a PTY with termios. The ten-profile guest runs
+covered sessions, foreground groups and SIGHUP on hangup.
 
 Status (`feat/getty-login`, notes in
 [GETTY_LOGIN](qualification/GETTY_LOGIN.md), rebased onto main at ABI 82):
@@ -241,19 +234,19 @@ ObfuscationEvidence.
 
 ### WT2.3 `feat/net-services` (L)
 
-IRQ-driven virtio-net path, `netd` with a DHCP client, DNS resolver replacing the
-hosts-only `resolved`, `sntp`, an `ip`-style configuration tool. Exit:
+IRQ-driven virtio-net path, `netd` with a DHCP client, a DNS client alongside
+the hosts-only `resolved`, `sntp`, an `ip`-style configuration tool. Exit:
 guest-to-host HTTP fetch under loss/reordering on ten profiles.
 
 Status (opened 2026-10-31, paired with kernel `feat/net-core`): the kernel
-pairing is done ([NET_PROBE](qualification/NET_PROBE.md)). Admission and the
-SDK suites require ABI 79 and refuse 78 and 80. The `net_probe` build gives
+pairing is done ([NET_PROBE](qualification/NET_PROBE.md)). That first validator
+required ABI 79 and rejected 78 and 80. The `net_probe` build gives
 the kernel a routed interface (192.0.2.2/24, gateway resolved through ARP,
 IPv6 autoconfiguration) and asks for the kernel link probe;
 `scripts/test_net_probe.py` runs it on a socket netdev against
 `tools/net_probe_peer.py` and passes on all ten profiles, also with ten
 percent TCP loss. The UDP fixture peers set the kernel's IPv6 link-control
-frames apart. The default image keeps the static link.
+frames apart. That build kept the static link. The release desktop uses DHCP.
 
 Services (`feat/net-services-userland`, kernel main 770b264, ABI 83;
 [NET_SERVICES](qualification/NET_SERVICES.md)): `netd` (DHCPv4 client, static
@@ -282,17 +275,14 @@ DHCP fixture (`net-services-dhcp-fixture-image`) boots with the interface
 unconfigured, and `scripts/test_net_services.py --require-dhcp` (with
 `--renew`, a unicast renewal at T1) and `--no-dhcp-server` (the static
 fallback) gate it. Results and limits: [NET_SERVICES](qualification/NET_SERVICES.md).
-The DHCP part of the exit gate is met when kernel `feat/net-config` merges
-(kernel `feat/smp-scaling`, which also planned ABI 84, merged second and
-restacked onto 85). netd as a supervised service and replacing the okcrt `resolved`
-of the console login product belong to WT3.5.
+The network and SMP work used module ABIs 84 and 85 respectively.
+Current graphical network images run supervised netd alongside the
+local resolver. See [network configuration](qualification/astra-net6os.md).
 
 ### WT2.4 `fix/mkfs-e2fsprogs` (M)
 
-Replace `tools/mkext4_journalled.py`'s pinned Linux kernel image with e2fsprogs
-1.47.2 (`mke2fs`, `tune2fs`, `e2fsck`) and make the journalled image the default
-`rootfs-ext4` output once kernel WT2.4 lands. Keep the non-journalled image as
-`rootfs-ext4-legacy` for the retained qualification lanes.
+The default `rootfs-ext4` now uses e2fsprogs 1.47.2. The older
+Linux-activated profile remains a separate qualification path.
 
 Status on `fix/mkfs-e2fsprogs` (paired with kernel `feat/storage-durable`,
 module ABI 86 over smp-scaling's 85 and net-config's 84; admission refuses
@@ -311,22 +301,17 @@ module ABI 86 over smp-scaling's 85 and net-config's 84; admission refuses
 - `scripts/test_durable_ext4.py`: kill/replay rounds on QEMU with an atomic
   prefix check and `e2fsck -fn`; `test_persistent_ext4.py` runs on the
   journalled image.
-- Open: the guest e2fsprogs port (configure recipe and guest run) and moving
-  the console-login product image off the Linux-activated lane.
+- The [recovery image](PACKAGES.md#recovery-image-and-installer) can
+  stage the guest e2fsprogs port. The native login product still uses
+  the Linux-activated lane.
 
 ### WT2.5 `feat/drivers-as-modules` (M)
 
-Consumes the kernel module loader at planned module ABI 87 (86 is
-storage-durable).
+The loader takes relocatable `.okmod` files from the boot archive.
+The OS builds the selected drivers and the loader checks their imports.
 
-Build `drivers/virtio/*` and `drivers/net/*` as relocatable `.okmod` modules
-against the module loader from kernel WT2.5; `distro_image` stops linking them
-statically. Exit: load / unload / unload-refusal tests on ten profiles.
-
-Consumes kernel `feat/module-loader` (module ABI 87 over main's 86,
-storage-durable; display-input moves to 88). GitHub CI's `kernel-sdk` job builds the
-kernel's default branch, so this branch's OS CI stays red until the kernel
-branch merges. Behavior: `docs/DRIVER_MODULES.md`. Status:
+The original module work used kernel `feat/module-loader` (ABI 87).
+For the current module interfaces see [driver modules](DRIVER_MODULES.md).
 
 - Landed: the SDK module contract (`module_profile`, module flags,
   `module/exports.txt`) validated by `tools/kernel_sdk.py`, whose `module`
@@ -339,33 +324,17 @@ branch merges. Behavior: `docs/DRIVER_MODULES.md`. Status:
   real device, and `qemu-distro --require-native` requires it.
 - `drivers/net/static_udp*` is a packet model with no device and links into
   no image; it stays a host-tested library, not a module.
-- Remaining: unloading the block and NIC modules at run time (the block
-  module carries the root and has no exit; the NIC exit refuses while the
-  link is up), driver modules for the WT2.6 display and input devices, and a
-  user-space unload request.
+- The root block module remains loaded and an active link prevents
+  unloading its NIC. The display and input modules are described below.
 
 ### WT2.6 `feat/display-input-drivers` (L)
 
-Consumes the kernel display/input UAPI at planned module ABI 88 (87 is the
-module loader).
+The first display and input modules used SDK ABI 88 and display/input
+UAPI version 1. See [driver modules](DRIVER_MODULES.md) for the current
+interfaces, modes and per-profile coverage. The [seat broker](SEAT_SESSION.md)
+coordinates access. The compositor acquires the lease itself.
 
-virtio-gpu, virtio-input, ramfb, PS/2 and USB HID drivers move here from the
-kernel and are exposed through the display/input UAPI from kernel WT2.6; `seatd`
-hands leases to the compositor. Exit: a user-space program allocates a buffer and
-presents it; input events reach user space.
-
-Scaffold (merged to main from `feat/display-input-drivers`): `drivers/display/README.md` and
-`drivers/input/README.md` record which kernel backends migrate (ramfb, virtio-gpu,
-virtio-input, PS/2, USB HID), the contract against the draft `ok/uapi/display.h`
-and `input.h`, and the exit gate. Code follows the kernel display mechanism.
-
-Consumes kernel `feat/display-input-uapi` (module ABI 88 over kernel
-`feat/module-loader`'s 87, on main's 86 with storage-durable; display/input
-UAPI version 1, public UAPI 0.17.0). The kernel SDK
-admission requires 88 and refuses 84 to 87 and 89.
-Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
-
-- Landed: `virtio-gpu` (three modes), `ramfb`, `virtio-input` (interrupt
+- Landed: `virtio-gpu` (originally three modes), `ramfb`, `virtio-input` (interrupt
   wakeups), `ps2` (keyboard and mouse), `xhci` and `usb-hid` driver modules
   implementing the kernel's scanout and input interfaces; boot glue that
   loads them, binds the HID class driver to the USB host and attaches their
@@ -377,7 +346,7 @@ Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
   Every profile presents through `virtio-gpu` and reads keys from
   `virtio-input`; ramfb on the seven fw_cfg profiles, PS/2 keyboard and mouse
   on the PC and Malta, USB keyboard and mouse on the six PCI profiles.
-- USB root-port hotplug rebinds HID devices on persistent seat nodes. Physical
+- USB root and downstream port hotplug rebinds HID devices on persistent seat nodes. Physical
   node removal needs a kernel detach interface and generation-aware open
   files (see [USB input hotplug](DRIVER_MODULES.md#usb-input-hotplug)).
 - SMP: every seat device (display, input, xHCI, USB HID) is acquired by the
@@ -386,9 +355,8 @@ Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
   modules carry no private kernel lock state (the packaging check refuses
   one), and the virtio-input interrupt handler only acknowledges the line.
   The seat0 gate also runs with four CPUs on x86_64, aarch64 and rv64.
-- Remaining: USB on the Arm and RISC-V virt boards (the kernel maps no PCIe
-  window there), USB hubs, `seatd` handing leases to the compositor (WT3.5),
-  and unloading the display/input modules.
+- The Arm and RISC-V virt boards lack the PCI window used by xHCI.
+  Display and input module unloading remains outside this test.
 
 ## P3
 
@@ -414,22 +382,17 @@ Hosted libstdc++ (`feat/hosted-libstdcxx`, stacked; notes in
 [HOSTED_LIBSTDCXX](qualification/HOSTED_LIBSTDCXX.md)): libstdc++-v3 from the
 pinned GCC 14.2.0 source against the shared musl, and a C++ guest program
 (exceptions, iostream, `std::thread`, futures) on nine profiles as a dynamic
-ET_EXEC over musl's `libc.so`. i386 is blocked by the `i386-elf` compiler's
-`size_t`/`ptrdiff_t` types; a shared `libstdc++.so` waits for a PIC unwinder
-(SysToolchain 0.2.0). Still open: release mode, dynamic BusyBox. The kernel branch takes module ABI 89 over
-display-input's 88; this branch (merged with main and
-`feat/display-input-drivers`) requires 89 and refuses 84 to 88 and 90.
+ET_EXEC over musl's `libc.so`. The i386 compiler types blocked that run.
+The [later static build](PACE.md) uses a C++ type header specific to
+i386-elf. It does not establish Linux C++ ABI compatibility or a tenth
+dynamic guest result.
 
 ### WT3.2 `feat/compositor` (XL)
 
-Wayland compositor (libwayland, xdg-shell, wl_shm, pixman software renderer),
-seat/session manager, greeter, panel. `modules/system-gui` rendering is disabled
-once the compositor reaches the completion marker; renderer tests stay as visual
-fixtures. Depends on WT2.6, WT3.1, WT2.2.
-
-Increments (`feat/compositor`; design and next steps in `docs/COMPOSITOR.md`,
-results in `docs/qualification/COMPOSITOR.md`). Static linking keeps it
-independent of the unmerged WT3.1.
+The [Wayland compositor](COMPOSITOR.md) uses libwayland, xdg-shell,
+wl_shm and pixman. The desktop clients link statically. Only the
+renderer fixture links `modules/system-gui`.
+The [recorded increments](qualification/COMPOSITOR.md) follow.
 
 - First (on kernel main 92d4885, module ABI 88): ports `wayland` 1.26.0,
   `wayland-protocols` 1.50 and `pixman` 0.46.4 (pinned, hash-checked, built
@@ -460,7 +423,7 @@ independent of the unmerged WT3.1.
   greeter, the panel, sessions over `seatd` and `sessiond`, input methods, the
   clipboard, absolute pointers, wallpapers. The distribution's graphical image
   boots into it and no longer ships the prelinked `modules/system-gui`
-  desktop, which stays as a renderer fixture. Not yet: shared libraries.
+  desktop, which stays as a renderer fixture. Desktop clients link statically.
 
 ### WT3.3 `feat/desktop-apps` (L)
 
@@ -499,8 +462,8 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
   undo in okgui, wledit and wlterm over `wl_data_device` in the compositor,
   and `wltasks` over the kernel's `/proc`; guest gate
   `scripts/test_desktop_clipboard.py`.
-- Remaining: a serif CJK title face; a kernel log read interface
-  (kernel); shared libraries once WT3.1 merges.
+- The desktop uses emboldened UI fonts for titles and static programs.
+  The optional shared musl build is separate.
 - Exit reached on `feat/desktop-session`: `scripts/test_desktop_workflow.py`
   runs login, network, copy, save, reopen, lock and shut down
   ([results](qualification/DESKTOP_SESSION.md)).
@@ -512,10 +475,10 @@ Package format and repository, installer and recovery image, update rollback.
 Status (`feat/packages-installer`, kernel main ddd5c61 SDK, module ABI 86, then
 kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES.md), decision 0005, results
 [qualification/PACKAGES](qualification/PACKAGES.md)):
-- `OKPKG 1` packages (text manifest with per-file SHA-256, then the payload)
+- `OAP 1` packages (text manifest with per-file SHA-256, then the payload)
   in local repositories whose `INDEX` is Ed25519-signed and carries a serial
-  (replays of older indexes are refused); `tools/okpkg.py` is the host
-  reference and signer, `lib/okpkg` the C parser and verifier.
+  (replays of older indexes are refused); `tools/oap.py` is the host
+  reference and signer, `lib/oap` the C parser and verifier.
 - `pkg` (static musl, `apps/pkg`) unpacks store packages under
   `/var/pkg/store/NAME/VERSION`, switches versions by renaming the `cur`
   symlink inside a recorded transaction, keeps `prev` for `rollback`, and
@@ -546,12 +509,11 @@ kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES
   step with public-key rotation. The hosted cut and contention models are
   described in [qualification/PACKAGES](qualification/PACKAGES.md).
   The earlier guest results above cover the local repositories only.
-- Remaining work includes guest qualification of downloads and recovery,
-  hosting and release key custody, dependencies, configuration outside the
-  store, partitioning, a run-time mount after formatting (installing takes
-  a reboot), and why a used UDP socket
-  keeps the kernel's halt refused on ppc and loongarch64 (avoided by
-  `pkg format`; see the qualification note).
+- The [graphical installer](INSTALLING.md) can partition disks.
+  The console recovery path still needs a reboot after formatting.
+  [Disks](DESKTOP_APPS.md#wldisks-appsguidisks) can mount supported
+  removable media during a session. [Package limits](PACKAGES.md#not-yet)
+  describe the remaining repository restrictions.
 
 ### WT3.5 `feat/services-complete` (M)
 
@@ -559,10 +521,8 @@ kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES
 backends (ACPI, PSCI, SBI, board) on ten profiles replacing the x86_64-only
 PC/8042 and PIIX4 backends.
 
-Status (`feat/services-complete`, validated on kernel main 92d4885 at module
-ABI 88; with kernel `feat/platform-power` it requires module ABI 91 over
-linux-desktop-abi's 90 and refuses 84 to 90 and 92; results and kernel gaps in
-[SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md)):
+The [original results](qualification/SERVICES_COMPLETE.md) covered kernel
+main 92d4885 at module ABI 88 and `feat/platform-power` at ABI 91.
 
 - Shutdown backends (round 1, kernel main): blocked on the kernel. The final power action is the
   kernel's (`ok::arch::TerminalBackend`, compiled in; no module hook), and
@@ -581,9 +541,8 @@ linux-desktop-abi's 90 and refuses 84 to 90 and 92; results and kernel gaps in
 - netd under PID1 in the net-services fixture (`--net_services_supervised`,
   `config/services-net.conf`), restart through PID1 re-acquiring the lease.
 - logd rotation generations (`/etc/logd.conf`); qualified on the retained
-  mounted-metadata lane, because the durable writer does not implement
-  `OK_SYS_SYNC_PERSISTENT`, so logd cannot start on the default root.
-- Round 2 (kernel branches from main 92d4885, unmerged): `fix/module-load-credentials`
+  mounted-metadata lane before persistent sync worked on the durable root.
+- Round 2 (kernel branches from main 92d4885) included `fix/module-load-credentials`
   (load_module needs an effective root), `fix/durable-persistent-sync`
   (persistent sync on the durable root: the logd gate passes 10/10 on the
   default root) and `feat/platform-power` (power-off and reset on all ten
@@ -596,9 +555,11 @@ linux-desktop-abi's 90 and refuses 84 to 90 and 92; results and kernel gaps in
   registers its session; the seat nodes belong to the `display` user; the
   account stores have a writer lock; `config/services-desktop.conf` and
   `xmake -b rootfs-desktop`. Gate: `scripts/test_desktop_services.py`.
-- Remaining: netd and the resolver in the console-login product manifest,
-  per-service output collection, the seat0 broker revoke and lease query, the
-  devd event channel.
+- The [console login manifest](../config/services-login.conf) includes
+  resolved. A console-only `rootfs-desktop` with network programs adds
+  netd. The native console-login product keeps its fixed inventory.
+  The [seat broker](SEAT_SESSION.md) provides status, switch and revoke.
+  See the [device manager](DEVICE_MANAGER.md) for how it detects changes.
 
 ## P4
 

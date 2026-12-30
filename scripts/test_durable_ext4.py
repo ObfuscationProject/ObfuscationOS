@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Journalled ext4 root on a Virtio disk: kill the guest mid-workload, reboot,
+"""Journalled ext4 root on a guest disk: kill the guest mid-workload, reboot,
 replay, check atomicity and offline consistency (scope=hardware, QEMU).
 
   test_durable_ext4.py --arch A --qemu QEMU --kernel kernel.bin --rootfs rootfs.ext4.img
@@ -39,10 +39,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from qemu_distro import command_for
+from qemu_distro import command_for, storage_options
 
-STORAGE = re.compile(rb'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered '
-                     rb'writer=durable csum=(\d) htree=(\d) replayed=(\d+) orphans=(\d+)(?: writeback=(\S+))?')
+def storage_pattern(storage: str) -> re.Pattern:
+    return re.compile(rb'OK_STORAGE scope=hardware source=' + re.escape(storage.encode()) +
+                      rb' filesystem=ext4 mode=rw journal=ordered writer=durable '
+                      rb'csum=(\d) htree=(\d) replayed=(\d+) orphans=(\d+)(?: writeback=(\S+))?')
 
 
 SMP_KERNEL = re.compile(rb'OK_SMP_KERNEL scope=hardware [^\r\n]*')
@@ -81,7 +83,7 @@ class Guest:
         self.log = log
         self.serial = bytearray()
         command = command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, 'none',
-                              native_profile=args.arch == 'ppc', cpus=args.cpus)
+                              native_profile=args.arch == 'ppc', cpus=args.cpus, storage=getattr(args, 'storage', 'virtio'))
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT)
 
@@ -104,7 +106,7 @@ class Guest:
 
     def boot(self) -> re.Match:
         self.wait_for(lambda: b'oksh> ' in self.serial)
-        match = STORAGE.search(self.serial)
+        match = storage_pattern(getattr(self.args, 'storage', 'virtio')).search(self.serial)
         if not match:
             raise RuntimeError('guest did not mount the journalled root with the durable writer')
         return match
@@ -179,6 +181,7 @@ def main() -> int:
     # SMP: the writer then runs with free (BKL-less) syscalls on several CPUs;
     # every boot's kernel lock-check counters must stay 0.
     parser.add_argument('--cpus', type=int, default=1, help='QEMU vCPUs (x86_64, aarch64, rv64 start them)')
+    storage_options(parser, extras=False)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     rng = random.Random(f'{args.seed}-{args.arch}')

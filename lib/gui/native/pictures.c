@@ -1,4 +1,5 @@
 /* FRAME paces drawing. Only BUFFER_RELEASED returns a picture for writing. */
+#include "access.h"
 #include "shell.h"
 #include "window.h"
 
@@ -93,7 +94,13 @@ static int allocate(gui_window* window, struct picture* picture)
 static void paint(void* user, gui_canvas* canvas)
 {
     gui_window* window = user;
-    gui_fill(canvas, 0, 0, canvas->width, canvas->height, GUI_CANVAS_BG);
+    unsigned access = (window->parent ? window->parent : window)->access;
+    canvas->contrast = (access & GUI_CONTRAST) != 0;
+    canvas->reduced_motion = (access & GUI_LESS_MOTION) != 0;
+    if (!window->paints_background)
+    {
+        gui_fill(canvas, 0, 0, canvas->width, canvas->height, GUI_CANVAS_BG);
+    }
     if (window->handlers.draw && !window->quit)
     {
         window->handlers.draw(window->user, canvas);
@@ -118,8 +125,10 @@ int native_trim(gui_window* window, int pressure)
     for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
     {
         struct picture* old = &window->pictures[i];
+        /* Wallpaper is repainted in full and changes rarely. */
         if (old->number && !client->busy[i]
-            && ((pressure && (!client->retry_ms || client->retry_slot != (int)i))
+            && (((pressure || (window->whole && !window->reserved))
+                 && (!client->retry_ms || client->retry_slot != (int)i))
                 || (window->state & OK_WINDOW_STATE_MINIMIZED) || old->canvas.width != client->width
                 || old->canvas.height != client->height))
         {

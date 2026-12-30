@@ -5,6 +5,9 @@ format, queue lifetime and failure handling. Use the paired SDK with the
 audio marker and matching ABI, architecture, mode and compiler. Keep receipts
 and guest captures in ObfuscationEvidence.
 
+For the logged-in desktop, use the [session mixer gate](DESKTOP_AUDIO.md#guest-gate).
+The direct probe below tests device operation independently.
+
 ## Hosted checks
 
 Set `OK_TEST_KERNEL_SDK` to the SDK directory. Before export, only these

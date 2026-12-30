@@ -10,13 +10,13 @@ The output is the okcrt rescue tree plus:
 
   bin/pkg, etc/pkg/keys/<id>.pub   the package manager and its trusted key
   target/                          where the recovery image mounts the disk
-  disk/                            where it publishes a blank disk (vda)
+  disk/                            where it publishes blank disks by name
   bin/mke2fs, bin/e2fsck           the guest e2fsprogs port (ports/e2fsprogs),
-                                   with --e2fsprogs-build: `pkg format /disk/vda`
+                                   with --e2fsprogs-build: `pkg format /disk/NAME`
   srv/recovery/                    the signed recovery repository:
-      base-<version>.okpkg         system package: the rescue tree with pkg
+      base-<version>.oap         system package: the rescue tree with pkg
                                    and the key (what the installer lays down)
-      greet-<version>.okpkg        the gate's store packages
+      greet-<version>.oap        the gate's store packages
       INDEX, INDEX.sig             serial 1, signed with the packages build key
 
 The installed system is therefore the rescue tree's okcrt root plus the
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -34,7 +35,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import okpkg  # noqa: E402
+import oap  # noqa: E402
 from build_packages import admit  # noqa: E402
 from stage_rootfs import copy_admitted  # noqa: E402
 
@@ -57,6 +58,18 @@ def copy_tree(source: Path, destination: Path) -> None:
         else:
             shutil.copyfile(path, target)
         target.chmod(path.stat().st_mode & 0o7777)
+
+
+def strip_programs(tree: Path, objcopy: Path) -> None:
+    """The live tree is part of the kernel image, whose size is bounded; debug
+    information stays in the build's own tree."""
+    for path in sorted((tree / "bin").iterdir()):
+        with path.open("rb") as program:
+            if program.read(4) != b"\x7fELF":
+                continue
+        mode = path.stat().st_mode & 0o7777
+        subprocess.run([objcopy, "--strip-debug", path], check=True)
+        path.chmod(mode)
 
 
 def add_package_manager(tree: Path, build: Path, manifest: dict) -> None:
@@ -88,14 +101,14 @@ def add_e2fsprogs(tree: Path, build: Path, pin: str, arch: str, mode: str) -> di
 
 
 def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: Path | None = None,
-          e2fsprogs_pin: str | None = None, *, mode: str) -> dict:
+          e2fsprogs_pin: str | None = None, *, mode: str, objcopy: Path | None = None) -> dict:
     if bool(e2fsprogs) != bool(e2fsprogs_pin):
         raise ValueError("the e2fsprogs build and its manifest hash must be supplied together")
     manifest = admit(build, pin, arch, mode)
     if manifest["key"]["source"] != "generated":
         raise ValueError("recovery requires disposable gate fixtures")
-    secret = okpkg.read_secret(build / "key/signing.key")
-    if okpkg.public_key(secret).hex() != manifest["key"]["public"]:
+    secret = oap.read_secret(build / "key/signing.key")
+    if oap.public_key(secret).hex() != manifest["key"]["public"]:
         raise ValueError("the packages build signing key differs from its trusted key")
     if out.exists() or out.is_symlink():
         shutil.rmtree(out)
@@ -103,28 +116,30 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
         base_tree = Path(temporary) / "base"
         copy_tree(rescue, base_tree)
         add_package_manager(base_tree, build, manifest)
-        base = okpkg.pack(BASE_NAME, BASE_VERSION, arch, "system", base_tree, [],
+        base = oap.pack(BASE_NAME, BASE_VERSION, arch, "system", base_tree, [],
                           "ObfuscationOS base system (okcrt root and the package manager)")
     copy_tree(rescue, out)
     add_package_manager(out, build, manifest)
     if e2fsprogs:
         add_e2fsprogs(out, e2fsprogs, e2fsprogs_pin, arch, mode)
+    if objcopy:
+        strip_programs(out, objcopy)
     for relative in ("target", "disk", "srv", "srv/recovery"):
         (out / relative).mkdir()
         (out / relative).chmod(0o755)
     repo = out / "srv/recovery"
-    (repo / okpkg.package_filename(BASE_NAME, BASE_VERSION)).write_bytes(base)
+    (repo / oap.package_filename(BASE_NAME, BASE_VERSION)).write_bytes(base)
     for name, info in sorted(manifest["packages"].items()):
-        package = build / "packages" / f"{name}.okpkg"
-        if okpkg.parse(package.read_bytes())["layout"] != "store":
+        package = build / "packages" / (name + oap.EXTENSION)
+        if oap.parse(package.read_bytes())["layout"] != "store":
             raise ValueError(f"{name}: the gate packages are store packages")
         from musl_source import digest
         if digest(package) != info["sha256"]:
             raise ValueError(f"{name}: package differs from the packages build manifest")
         copy_admitted(build, {"files": {f"packages/{package.name}": info["sha256"]}},
                       f"packages/{package.name}", repo / package.name, 0o644)
-    result = okpkg.write_index(repo, arch, SERIAL, secret)
-    okpkg.verify_repo(repo, okpkg.public_key(secret))
+    result = oap.write_index(repo, arch, SERIAL, secret)
+    oap.verify_repo(repo, oap.public_key(secret))
     for path in repo.iterdir():
         path.chmod(0o644)
     return {"base_bytes": len(base), "index_sha256": result["index_sha256"], "key_id": result["key_id"]}
@@ -132,21 +147,22 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--arch", choices=okpkg.ARCHES, required=True)
+    parser.add_argument("--arch", choices=oap.ARCHES, required=True)
     parser.add_argument("--mode", choices=("debug", "release"), required=True)
     parser.add_argument("--packages-build", type=Path, required=True)
     parser.add_argument("--packages-manifest-sha256", required=True)
     parser.add_argument("--rescue-root", type=Path, required=True)
     parser.add_argument("--e2fsprogs-build", type=Path, help="Guest e2fsprogs port build (ports.py build)")
     parser.add_argument("--e2fsprogs-manifest-sha256")
+    parser.add_argument("--objcopy", type=Path, help="Remove debug information from the live programs")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
         result = stage(args.arch, args.packages_build.resolve(), args.packages_manifest_sha256,
                        args.rescue_root.resolve(), args.out.resolve(),
                        args.e2fsprogs_build.resolve() if args.e2fsprogs_build else None,
-                       args.e2fsprogs_manifest_sha256, mode=args.mode)
-    except (ValueError, OSError) as error:
+                       args.e2fsprogs_manifest_sha256, mode=args.mode, objcopy=args.objcopy)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"recovery_repo: {error}", file=sys.stderr)
         return 1
     print(f"[recovery] {args.arch}: base {BASE_VERSION} ({result['base_bytes']} bytes), index "

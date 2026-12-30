@@ -1,6 +1,6 @@
 """Bind actual guest returns/handlers to owned native synchronous wait records."""
 from signal_wait_guest_protocol import require,only,key,signals
-from native_signal_delivery_x86_64_evidence import IMAGE
+from native_signal_delivery_x86_64_evidence import IMAGE, index_records
 
 def mask_words(bits,sigs):
  value=sum(1<<(number-1) for bit,number in enumerate(sigs) if bits&(1<<bit))
@@ -9,8 +9,10 @@ def mask_words(bits,sigs):
 def validate_owned_waits(raw,arch,guest,events):
  begins=[r for r in guest if r['tag']=='CASE_BEGIN'];parents=[r for r in guest if r['tag']=='PARENT_PASS'];assigned=set();totals=dict(arms=0,rearms=0,completions=0,commits=0,retirements=0,libc_retries=0,owned_ignored_drains=0,exec_images=0)
  images=[i for i,line in enumerate(raw.splitlines()) if IMAGE.fullmatch(line)]
+ guest_rows,event_rows=index_records(guest),index_records(events)
  for begin,parent in zip(begins,parents):
-  part=[r for r in guest if begin['position']<r['position']<parent['position']];native=[r for r in events if begin['position']<r['position']<parent['position']]
+  low,high=begin['position']+1,parent['position']-1
+  part=guest_rows(low,high);native=event_rows(low,high)
   f,a,_,_,_,c=key(begin);child=only([r for r in part if r['tag']=='CHILD'],'native case child');pid=child['pid'];sigs=signals(arch,child['rtmin']);calls=[r for r in part if r['tag']=='BEGIN'];returns=[r for r in part if r['tag']=='RETURN'];handles=[r for r in part if r['tag']=='HANDLE'];owned={}
   assigned.update(r['position'] for r in native);require(all(r['pid']==pid for r in native),'foreign native process in case')
   expected_image=(f and c in (13,14)) or (not f and c==28);case_images=[i for i in images if begin['position']<i<parent['position']]

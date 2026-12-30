@@ -1,5 +1,9 @@
 # Private native pipe vector probe
 
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `native_pipe_vector.c` exercises raw and musl readv/writev on all ten native
 profiles. ARM/Thumb and both PPC CR0.SO input forms remain explicit. Two directions,
 raw/libc variants and restart off/on produce eight groups (twelve on ARM/PPC).
@@ -31,7 +35,7 @@ read/write live pools. It checks full copied pairs, immutable rearm/retirement,
 origin/signal adjacency and image teardown. `pipe_vector_guest_protocol.py` binds
 those records to guest roles, current/fresh vectors, readiness order, signal frames,
 output bytes and guards. `native_pipe_vector_evidence.py` adds the distribution
-command, image and resource envelope. `qualify_native_pipe_vector.py` admits exact
+command, image and resource envelope. The original `qualify_native_pipe_vector.py` checked
 SDK29, source, compiler, musl, QEMU and optional n64/PowerPC tool inputs. It builds
 only the OS consumer through xmake; it does not compile kernel source.
 

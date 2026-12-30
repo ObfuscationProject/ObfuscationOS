@@ -1,13 +1,13 @@
 /*
  * wledit: the desktop text editor (WT3.3), a Wayland client on okgui.
  *
- *   wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH
+ *   wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide
  *
  * Opens PATH (a missing file is a new document), edits UTF-8 text and saves
  * durably: the document goes to a new temporary file in the same directory,
  * which is written, fsync'ed and closed, published at the resolved destination, and then the
  * directory is fsync'ed; success is reported only after all of that. Keys:
- * Ctrl+S save, Ctrl+O the path field (Enter opens), Ctrl+Q quit (twice with
+ * Ctrl+N new, Ctrl+Shift+S save as, Ctrl+S save, Ctrl+O the path field (Enter opens), Ctrl+Q quit (twice with
  * unsaved changes), F10 the File menu, Tab moves the focus. The mouse and
  * Shift with the arrows, Home, End and the page keys select; Ctrl+A, C, X, V
  * use the clipboard; Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z does it again.
@@ -19,7 +19,7 @@
  *   OK_EDIT io=load path=HEX result=E bytes=N fnv=0x... data=HEX|-
  *   OK_EDIT io=save path=HEX result=E bytes=N fnv=0x...
  *   OK_EDIT ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
- *   OK_EDIT ev=N cancel | blur (menu dismissed) | close
+ *   OK_EDIT ev=N cancel | blur (menu dismissed) | close | tick (syntax)
  *   OK_EDIT ev=N motion x=X y=Y (while selecting) | paste=HEX|- bytes=B fnv=0x... | paste-error=E
  *   OK_EDIT ev=N text preedit=HEX|- caret=B,E commit=HEX|- delete=B,A (an input method)
  *   OK_EDIT copy bytes=B fnv=0x... result=E
@@ -29,7 +29,10 @@
 #define _GNU_SOURCE
 #include "editor.h"
 #include "filejob.h"
+#include "filewatch.h"
 #include "gui.h"
+#include "recent.h"
+#include "shortcuts.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -46,6 +49,9 @@ struct app
 {
     editor ed;
     gui_file_job job;
+    gui_file_watch watch;
+    char watched[512];
+    unsigned changes;
     gui_chrome chrome;
     int drawn_focus;
     unsigned drawn_warning;
@@ -53,8 +59,73 @@ struct app
     unsigned events, drawn_events;
     size_t drawn_length;
     uint32_t drawn_fnv;
-    int drawn_dirty;
+    int drawn_dirty, highlighting;
 };
+
+/* User paths and byte offsets only. Never store document contents. */
+static void positions(editor* ed, int save)
+{
+    const char* home = getenv("HOME");
+    char name[640];
+    if (!home || *home != '/' || snprintf(name, sizeof(name), "%s/.wledit-recent", home) >= (int)sizeof(name))
+    {
+        return;
+    }
+    gui_document* file = NULL;
+    size_t size = 0;
+    char* data = NULL;
+    int error = gui_document_open_private(&file, name, 4096, &data, &size);
+    if (save && (!error || error == ENOENT))
+    {
+        editor_remember(ed);
+        char out[4096];
+        size_t used = 0;
+        for (int i = 0; i < EDITOR_RECENT; ++i)
+        {
+            const editor_position* pos = &ed->recent[i];
+            if (pos->path[0] && !strpbrk(pos->path, "\r\n\t"))
+            {
+                used += (size_t)snprintf(out + used, sizeof(out) - used, "%zu\t%s\n", pos->caret, pos->path);
+            }
+        }
+        if (used)
+        {
+            gui_operation_error("OK_EDIT", "recent", gui_document_save(file, name, out, used));
+        }
+    }
+    else if (!save && !error)
+    {
+        size_t at = 0;
+        for (int i = 0; i < EDITOR_RECENT && at < size; ++i)
+        {
+            size_t caret = 0;
+            while (at < size && data[at] >= '0' && data[at] <= '9' && caret <= EDITOR_MAX_DOCUMENT)
+            {
+                caret = caret * 10 + (size_t)(data[at++] - '0');
+            }
+            if (at >= size || data[at++] != '\t' || caret > EDITOR_MAX_DOCUMENT)
+            {
+                break;
+            }
+            const char* newline = memchr(data + at, '\n', size - at);
+            if (!newline)
+            {
+                break;
+            }
+            size_t length = (size_t)(newline - data) - at;
+            if (!length || length >= sizeof(ed->recent[i].path) || memchr(data + at, 0, length))
+            {
+                break;
+            }
+            memcpy(ed->recent[i].path, data + at, length);
+            ed->recent[i].path[length] = 0;
+            ed->recent[i].caret = caret;
+            at += length + 1;
+        }
+    }
+    free(data);
+    gui_document_close(file);
+}
 
 static int fail(const char* step)
 {
@@ -70,16 +141,56 @@ static void report_path(char* out, const char* path)
     }
 }
 
+#ifdef OK_GUI_NATIVE
+static void guide_shortcuts(int zh, char** data, size_t* length)
+{
+    gui_shortcuts keys;
+    gui_shortcuts_load(&keys);
+    size_t room = GUI_SC_COUNT * 128;
+    char* full = *length < EDITOR_MAX_DOCUMENT - room ? realloc(*data, *length + room + 1) : NULL;
+    if (full)
+    {
+        *data = full;
+        for (int i = 0; i < GUI_SC_COUNT; ++i)
+        {
+            full[(*length)++] = '\n';
+            gui_shortcut_line(&keys, i, zh, full + *length, 127);
+            *length += strlen(full + *length);
+        }
+    }
+}
+#endif
+
 static int real_load(void* context, const char* path, char** data, size_t* length)
 {
     editor* ed = context;
-    return gui_document_open(&ed->request.target, path, EDITOR_MAX_DOCUMENT, data, length);
+    int result = gui_document_open(&ed->request.target, path, EDITOR_MAX_DOCUMENT, data, length);
+#ifdef OK_GUI_NATIVE
+    if (!result && *length && editor_is_guide(path))
+    {
+        guide_shortcuts(strstr(path, "-zh.") != NULL, data, length);
+    }
+#endif
+    return result;
 }
 
 static int real_save(void* context, const char* path, const char* data, size_t length)
 {
     editor* ed = context;
-    return gui_document_save(ed->target, path, data, length);
+    editor_request* request = &ed->request;
+    if (!request->save_as)
+    {
+        return gui_document_save(ed->target, path, data, length);
+    }
+    if (!request->confirmed)
+    {
+        int error = gui_document_prepare(&request->target, path);
+        if (error != ENOENT)
+        {
+            return error ? error : EEXIST;
+        }
+    }
+    return gui_document_save(request->target, path, data, length);
 }
 
 static void report_file(const editor_request* request)
@@ -91,7 +202,10 @@ static void report_file(const editor_request* request)
     const char* buffer = request->data;
     if (request->save)
     {
-        gui_operation_error("OK_EDIT", "save", error);
+        if (!(request->save_as && !request->confirmed && error == EEXIST))
+        {
+            gui_operation_error("OK_EDIT", "save", error);
+        }
         gui_report(
             "OK_EDIT io=save path=%s result=%d bytes=%lu fnv=0x%08x\n",
             path_hex,
@@ -137,8 +251,61 @@ static void report_file(const editor_request* request)
     }
 }
 
+static void check_disk(struct app* app)
+{
+    editor* ed = &app->ed;
+    if (ed->quit || ed->pending || ed->queued.save || ed->first_input || ed->ui.paste_target >= 0 || ed->ui.reserved)
+    {
+        return;
+    }
+    int changed_path = strcmp(app->watched, ed->path);
+    if (changed_path || (app->changes & (GUI_WATCH_LOST | IN_Q_OVERFLOW)))
+    {
+        strcpy(app->watched, ed->path);
+        app->changes = changed_path ? 0 : IN_ATTRIB;
+        if (!ed->target)
+        {
+            gui_watch_stop(&app->watch, app->window);
+        }
+        else
+        {
+            char* resolved = realpath(ed->path, NULL);
+            gui_watch_start(&app->watch, app->window, resolved ? resolved : ed->path, 0, GUI_WATCH_ENTRIES);
+            free(resolved);
+            /* Cover changes between opening the document and subscribing. */
+            if (app->watch.fd >= 0)
+            {
+                app->changes |= IN_ATTRIB;
+            }
+        }
+    }
+    unsigned changes = app->changes;
+    app->changes = 0;
+    /* Own saves publish a new inode already pinned by the worker. Writes to
+     * the displayed name still count on filesystems with coarse timestamps. */
+    if (changes && ed->target && ((changes & IN_MODIFY) || gui_document_changed(ed->target, ed->path)))
+    {
+        gui_report("OK_EDIT ev=%u refresh\n", ++app->events);
+        editor_disk_changed(ed);
+    }
+}
+
+static void schedule_syntax(struct app* app)
+{
+    const editor* ed = &app->ed;
+    int pending = ed->code.tags && ed->code.next < ed->length;
+    if (app->highlighting != pending)
+    {
+        app->highlighting = pending;
+        /* Keep the signal fallback when no wake pipe is available. */
+        gui_window_set_timer(app->window, pending ? 4 : gui_exit_pipe[0] < 0 ? 100 : 0);
+    }
+}
+
 static void after_event(struct app* app)
 {
+    schedule_syntax(app);
+    check_disk(app);
     if (app->ed.quit)
     {
         gui_window_quit(app->window, app->ed.write_error != 0);
@@ -156,6 +323,14 @@ static void after_event(struct app* app)
 static void report_completion(void* user)
 {
     struct app* app = user;
+#ifdef OK_GUI_NATIVE
+    const editor_request* request = &app->ed.request;
+    if (!request->error && !editor_is_guide(request->path))
+    {
+        struct gui_recent list;
+        gui_recent_list("editor", &list, request->path);
+    }
+#endif
     report_file(&app->ed.request);
     gui_report("OK_EDIT ev=%u complete\n", ++app->events);
 }
@@ -170,6 +345,15 @@ static void ready(void* user, int fd, short events)
         after_event(app);
         return;
     }
+    if (fd >= 0 && fd == app->watch.fd)
+    {
+        app->changes |= gui_watch_read(&app->watch, events);
+        if (app->changes)
+        {
+            after_event(app);
+        }
+        return;
+    }
     if (gui_file_finished(&app->job, fd, events))
     {
         gui_io_complete(app->ed.io.queue, app->job.work);
@@ -179,7 +363,21 @@ static void ready(void* user, int fd, short events)
 
 static void timer(void* user)
 {
+    struct app* app = user;
     ready(user, -1, 0);
+    if (app->highlighting && !app->ed.quit)
+    {
+        gui_report("OK_EDIT ev=%u tick\n", ++app->events);
+        if (editor_syntax_step(&app->ed))
+        {
+            gui_window_redraw(app->window);
+        }
+        else
+        {
+            gui_report("OK_EDIT unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+        }
+        schedule_syntax(app);
+    }
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -194,6 +392,8 @@ static void key(void* user, const gui_key* key_event)
     );
     gui_damage damage = {0};
     editor_key_damage(&app->ed, key_event, &damage);
+    schedule_syntax(app);
+    check_disk(app);
     if (app->ed.quit)
     {
         gui_window_quit(app->window, app->ed.write_error != 0);
@@ -325,7 +525,7 @@ static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     editor_draw(&app->ed, canvas);
-    app->drawn_warning = app->ed.quit_warning;
+    app->drawn_warning = editor_drawn_warning(&app->ed, canvas);
     if (!gui_reporting())
     {
         return;
@@ -384,19 +584,35 @@ int main(int argc, char** argv)
         {
             font_dir = argv[++index];
         }
+        else if (!strcmp(argv[index], "--guide") && !path)
+        {
+            path = gui_text(EDITOR_GUIDE_EN, EDITOR_GUIDE_ZH);
+        }
         else if (argv[index][0] != '-' && !path)
         {
             path = argv[index];
         }
         else
         {
-            fprintf(stderr, "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH\n");
+            fputs(
+                gui_text(
+                    "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n",
+                    "用法：wledit [--size 宽x高] [--font-size 像素] [--font-dir 目录] 路径|--guide\n"
+                ),
+                stderr
+            );
             return 2;
         }
     }
     if (!path || strlen(path) >= 500)
     {
-        fprintf(stderr, "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH\n");
+        fputs(
+            gui_text(
+                "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n",
+                "用法：wledit [--size 宽x高] [--font-size 像素] [--font-dir 目录] 路径|--guide\n"
+            ),
+            stderr
+        );
         return 2;
     }
     const char* name = gui_display_name("editor", "Text Editor");
@@ -450,13 +666,26 @@ int main(int argc, char** argv)
             title_hex
         );
     }
+    positions(&app.ed, 0);
+    if (gui_reporting())
+    {
+        for (int i = 0; i < EDITOR_RECENT && app.ed.recent[i].path[0]; ++i)
+        {
+            char hex[1025];
+            report_path(hex, app.ed.recent[i].path);
+            gui_report("OK_EDIT recent=%zu path=%s\n", app.ed.recent[i].caret, hex);
+        }
+    }
     gui_report("OK_EDIT async\n");
     if (gui_file_watch_exit(app.window))
     {
         return fail("signals");
     }
+    app.watch.fd = -1;
     app.ed.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     editor_open(&app.ed, path);
+    schedule_syntax(&app);
+    check_disk(&app);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
     const int ended = status && errno == ENXIO; /* the desktop, not this program */
@@ -481,8 +710,13 @@ int main(int argc, char** argv)
     {
         status = app.ed.write_error != 0;
     }
+    gui_watch_stop(&app.watch, app.window);
     gui_file_stop(&app.job);
     gui_window_close(app.window);
+    if (!app.ed.pending)
+    {
+        positions(&app.ed, 1);
+    }
     editor_free(&app.ed);
     gui_chrome_close(&app.chrome);
     gui_report("OK_EDIT exit=%d\n", status);

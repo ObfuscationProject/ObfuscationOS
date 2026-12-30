@@ -1,7 +1,11 @@
 # Private native signal interruption of sleep
 
-The dedicated `qualify_native_signal_sleep.py` runner builds a fresh OS image
-using an explicitly pinned architecture/mode-specific SDK29 export. It compiles
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
+The original `qualify_native_signal_sleep.py` runner built a fresh OS image
+using a pinned SDK29 export. It compiles
 only OS sources and a static musl guest, retains the source/tool/artifact closure,
 runs two complete probe commands surrounded by native pipelines, and checks the
 scratch filesystem after execution. Ordinary production signals are not enabled

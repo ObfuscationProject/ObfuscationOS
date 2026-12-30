@@ -39,6 +39,7 @@ switching to shared objects later changes only the link lines here.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -53,6 +54,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import freetype_sources  # noqa: E402
+import startup_flags  # noqa: E402
 import ports  # noqa: E402
 
 SCHEMA = 1
@@ -363,16 +365,34 @@ class Builder:
         directory = self.out / "objects" / group
         directory.mkdir(parents=True, exist_ok=True)
         result = []
+        commands = []
         stems = [source.stem for source in sources]
         for source in sources:
             # libxkbcommon has src/keymap.c and src/xkbcomp/keymap.c: a shared
             # stem takes its directory's name as a prefix.
             stem = source.stem if stems.count(source.stem) == 1 else f"{source.parent.name}-{source.stem}"
             obj = directory / (stem + ".o")
-            if obj.exists():
+            if obj in result or obj.exists():
                 raise ValueError(f"object name collision in {group}: {source.name}")
-            self.run([*self.cc, *self.common, *flags, *(["-g"] if self.debug else []), "-c", str(source), "-o", str(obj)])
+            commands.append([*self.cc, *self.common, *flags, *(["-g"] if self.debug else []),
+                             "-c", str(source), "-o", str(obj)])
             result.append(obj)
+        jobs = int(os.environ.get("OK_GUI_JOBS", "1"))
+        if jobs == 1 or len(commands) < 2:
+            for command in commands:
+                self.run(command)
+        else:
+            # Collect diagnostics and record commands in source order. No
+            # archive or link can start until all its objects have succeeded.
+            def compile_one(command):
+                return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+            with ThreadPoolExecutor(max_workers=jobs) as pool:
+                for process in pool.map(compile_one, commands):
+                    self.commands.append(process.args)
+                    self.log.write(" ".join(process.args) + "\n" + process.stdout.decode(errors="replace"))
+                    self.log.flush()
+                    process.check_returncode()
         return result
 
     def archive(self, name: str, objects: list[Path]) -> Path:
@@ -395,11 +415,17 @@ BRIDGE_DIR = ROOT / "apps/wayland-bridge"
 BRIDGE = [BRIDGE_DIR / name for name in ("session.c", "server.c", "surfaces.c", "input.c", "clipboard.c", "picture.c")]
 BRIDGE += [ROOT / "apps/compositor" / name for name in
            ("surface.c", "xdg.c", "seat.c", "text_input.c", "data_device.c", "output.c")]
-BRIDGE += [BRIDGE_DIR / "text.c", ROOT / "lib/gui/canvas.c"]
+BRIDGE += [BRIDGE_DIR / "text.c", ROOT / "lib/gui/canvas.c", ROOT / "lib/gui/names.c", ROOT / "lib/gui/fileio.c"]
 BRIDGE_HEADERS = [BRIDGE_DIR / name for name in ("bridge.h", "bridge_protocol.h", "picture.h")]
-BRIDGE_HEADERS += [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/native.h"]
+BRIDGE_HEADERS += [ROOT / "lib/gui/native/desktop_keys.h", ROOT / "lib/gui/shortcuts.h", ROOT / "lib/gui/gui.h", ROOT / "lib/gui/native.h", ROOT / "lib/gui/access.h"]
 BRIDGE_PROTOCOLS = ("xdg-shell", "xdg-decoration-unstable-v1", "text-input-unstable-v3")
-BRIDGE_FLAGS = ["-DOK_WAYLAND_BRIDGE", "-I" + str(BRIDGE_DIR), "-ffunction-sections"]
+BRIDGE_FLAGS = ["-D_POSIX_C_SOURCE=200809L", "-DOK_WAYLAND_BRIDGE", "-I" + str(BRIDGE_DIR), "-ffunction-sections"]
+BRIDGE_LICENCES = {"wayland": "COPYING", "wayland-protocols": "COPYING", "pixman": "COPYING",
+                   "libxkbcommon": "LICENSE", "xkeyboard-config": "COPYING"}
+BRIDGE_NOTICES = {"ObfuscationOS/LICENSE": ROOT / "LICENSE",
+                  **{name + "/NOTICES": ROOT / "ports" / name / "NOTICES"
+                     for name in ("musl", "wayland", "pixman", "libxkbcommon", "xkeyboard-config")}}
+SOFTFP_LICENCES = ("COPYING", "COPYING3", "COPYING.LIB", "COPYING3.LIB", "COPYING.RUNTIME")
 
 
 def bridge_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None) -> dict:
@@ -412,26 +438,63 @@ def bridge_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None) -> dict:
 
 
 def bridge_inputs() -> dict:
-    files = [*BRIDGE, *BRIDGE_HEADERS, *APP_HEADERS, OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
+    files = [*BRIDGE, *BRIDGE_HEADERS, *BRIDGE_NOTICES.values(), *APP_HEADERS,
+             OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-             ROOT / "tools/kernel_sdk.py", ROOT / "tools/okpkg.py"]
+             ROOT / "tools/kernel_sdk.py", ROOT / "tools/oap.py", ROOT / "tools/package_seed.py"]
     return ports.target_inputs(ports.source_hashes(files, PORT_NAMES))
 
 
+def bridge_licences(stage: Path, trees: dict, musl: Path, softfp: Path | None) -> dict:
+    import xml.etree.ElementTree as ET
+    files = {**BRIDGE_NOTICES, "musl/COPYRIGHT": musl / "sysroot/usr/share/licenses/musl/COPYRIGHT",
+             **{f"{port}/{name}": trees[port] / name for port, name in BRIDGE_LICENCES.items()}}
+    if softfp:
+        files.update({f"gcc-soft-fp/{name}": softfp / "sysroot/usr/share/licenses/gcc-soft-fp" / name
+                      for name in SOFTFP_LICENCES})
+    data = {name: path.read_bytes() for name, path in files.items()}
+    protocols = trees["wayland-protocols"]
+    notices = []
+    for xml in (trees["wayland"] / "protocol/wayland.xml", protocols / "stable/xdg-shell/xdg-shell.xml",
+                protocols / "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
+                protocols / "unstable/text-input/text-input-unstable-v3.xml"):
+        blocks = ET.parse(xml).findall("copyright")
+        if not blocks or any(not block.text for block in blocks):
+            raise ValueError(f"missing protocol copyright: {xml}")
+        notices.extend([xml.name, *(block.text.strip() for block in blocks)])
+    data["wayland-protocols/NOTICES"] = ("\n".join(notices) + "\n").encode()
+    hashes = {}
+    for name, content in data.items():
+        path = stage / "share/licenses" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        hashes["stage/share/licenses/" + name] = digest(path)
+    return hashes
+
+
+def bridge_files(arch: str) -> set[str]:
+    licences = {*BRIDGE_NOTICES, "musl/COPYRIGHT", "wayland-protocols/NOTICES",
+                *(f"{port}/{name}" for port, name in BRIDGE_LICENCES.items())}
+    if arch == "mips64":
+        licences.update("gcc-soft-fp/" + name for name in SOFTFP_LICENCES)
+    return {"bin/wayland-bridge", *("share/X11/xkb/" + name for name in STAGED_XKB),
+            *("share/licenses/" + name for name in licences)}
+
+
 def bridge_package(out: Path, arch: str) -> Path:
-    import okpkg
+    import oap
     root = out / "stage"
-    expected = {"bin/wayland-bridge", *("share/X11/xkb/" + name for name in STAGED_XKB)}
+    expected = bridge_files(arch)
     for entry in root.rglob("*"):
         if entry.is_symlink() or (not entry.is_dir() and entry.relative_to(root).as_posix() not in expected):
             raise ValueError(f"unexpected bridge package entry: {entry}")
         entry.chmod(0o755 if entry.is_dir() or entry == root / "bin/wayland-bridge" else 0o644)
-    blob = okpkg.pack("wayland-bridge", "1.0", arch, "store", root, ["bin/wayland-bridge"],
+    blob = oap.pack("wayland-bridge", "1.0", arch, "store", root, ["bin/wayland-bridge"],
                       "Wayland support for native window sessions")
-    info = okpkg.parse(blob)
-    if {e["path"] for e in info["entries"] if e["kind"] == "file"} != expected:
+    info = oap.parse(blob)
+    if {e["path"] for e in info["entries"] if e["kind"] == "file" and e["data"].strip()} != expected:
         raise ValueError("incomplete bridge package")
-    package = out / okpkg.package_filename("wayland-bridge", "1.0")
+    package = out / oap.package_filename("wayland-bridge", "1.0")
     package.write_bytes(blob)
     return package
 
@@ -526,14 +589,14 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, LOSS_TESTS, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
+    files = [*startup_flags.INPUTS, *COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, LOSS_TESTS, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(), Path(freetype_sources.__file__).resolve()]
     return ports.source_hashes(files, PORT_NAMES)
 
 
 def build_inputs() -> dict:
-    return {**ports.target_inputs(source_hashes()), "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
+    return {**ports.target_inputs(source_hashes()), "startup_trace": startup_flags.enabled(), "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
 
 
 def scanner_inputs() -> dict:
@@ -651,6 +714,9 @@ def command_build(args) -> int:
                 # musl's objects carry the compiler's short-enum tag but no
                 # enum-typed interface: the mix the linker warns about is benign.
                 builder.link_common = ["-Wl,--no-enum-size-warning"]
+            if not args.bridge:
+                builder.common += startup_flags.compile_flags(args.mode == "release")
+                builder.link_common += startup_flags.link_flags(args.mode == "release")
             generate(scanner, prepared["trees"], out / "generated", args.arch, builder.run)
             result = build_stack(builder, prepared["trees"], out / "generated", None if args.bridge else SEAT0_BACKEND,
                                  ["-I" + str(sdk / "include")])
@@ -662,8 +728,14 @@ def command_build(args) -> int:
                 manifest["files"][f"stage/bin/{name}"] = digest(path)
             manifest["files"].update(stage_xkb(prepared["trees"]["xkeyboard-config"], out / "stage/share/X11/xkb"))
             if args.bridge:
+                manifest["files"].update(bridge_licences(out / "stage", prepared["trees"], musl, args.softfp_build))
+                import package_seed
                 package = bridge_package(out, args.arch)
-                manifest["package"] = {"name": package.name, "sha256": digest(package)}
+                archives = {name: item["sha256"] for name, item in manifest["ports"].items()}
+                archives["musl"] = musl_manifest["archive_sha256"]
+                producer = package_seed.producer(package, profile, archives, args.scanner, args.archives,
+                                                 trees=prepared["trees"])
+                manifest["package"] = {"name": package.name, "sha256": digest(package), "producer": producer}
         manifest["status"] = "built-not-executed"
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         manifest["status"] = "build-failed"

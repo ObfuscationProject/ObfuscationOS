@@ -8,6 +8,7 @@
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
 #include "../../lib/gui/reports.h"
+#include "../lib/startup.h"
 #include "../seat/display_size.h"
 #include "../seat/present.h"
 #include "../seat/scanout.h"
@@ -15,6 +16,7 @@
 #include "controls.hpp"
 #include "pictures.hpp"
 #include "scene.hpp"
+#include "screenshot.hpp"
 #include "titles.hpp"
 
 #include <algorithm>
@@ -94,6 +96,49 @@ struct Retry
     }
 };
 
+struct Mirror
+{
+    int fd{-1};
+    scanout frame{};
+    bool reset{true};
+    Retry retry{};
+
+    bool take_retry(std::uint64_t now)
+    {
+        if (!retry.due || now < retry.due)
+        {
+            return false;
+        }
+        // A missing picture can postpone PRESENT beyond this poll.
+        retry.due = 0;
+        return true;
+    }
+
+    void close_output()
+    {
+        if (fd >= 0)
+        {
+            scanout_drop(fd, &frame);
+            close(fd);
+            fd = -1;
+        }
+    }
+
+    bool map()
+    {
+        ok_display_info info{};
+        scanout_drop(fd, &frame);
+        retry = {};
+        reset = true;
+        if (scanout_info(fd, &info) || scanout_map(fd, &info, info.active_mode, &frame))
+        {
+            close_output();
+            return false;
+        }
+        return true;
+    }
+};
+
 class Compositor
 {
 public:
@@ -121,11 +166,13 @@ public:
         else
         {
             lease.size = sizeof(lease);
+            STARTUP_WAIT("compositor", "seatd");
             if (!broker_.take(seat_, lease))
             {
                 fail("seatd");
             }
         }
+        STARTUP("compositor", "lease");
         if (!open_display())
         {
             return false;
@@ -159,30 +206,60 @@ public:
                 retry_return();
             }
         }
+        STARTUP("compositor", "config");
         if (!controls_.start())
         {
             printf("OK_WINDOW_COMPOSITOR controls=unavailable errno=%d\n", errno);
             controls_.stop();
         }
-        const int fonts = titles_.open_fonts(options_.fonts);
+        if (!options_.display)
+        {
+            for (unsigned i = 0; i < OK_DISPLAY_MAX_DEVICES; ++i)
+            {
+                if (i == primary_)
+                {
+                    continue;
+                }
+                char path[24];
+                snprintf(path, sizeof(path), "/dev/display%u", i);
+                auto& output = mirrors_[mirror_count_];
+                output.fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+                if (output.fd >= 0 && output.map())
+                {
+                    printf(
+                        "OK_WINDOW_COMPOSITOR mirror=%s mode=%ux%u\n",
+                        path,
+                        output.frame.buffer.width,
+                        output.frame.buffer.height
+                    );
+                    ++mirror_count_;
+                }
+            }
+        }
+
         printf(
-            "OK_WINDOW_COMPOSITOR ready display=%s mode=%dx%d fonts=%d\n",
+            "OK_WINDOW_COMPOSITOR ready display=%s mode=%dx%d\n",
             display_name_,
             canvas_.clip.width,
-            canvas_.clip.height,
-            fonts
+            canvas_.clip.height
         );
         return true;
     }
 
     void stop()
     {
+        for (auto& output : mirrors_)
+        {
+            output.close_output();
+        }
+        shot_.stop();
         controls_.stop();
     }
 
     // Until the lease is taken away.
     void run()
     {
+        STARTUP("compositor", "ready");
         if (!show_scene())
         {
             return;
@@ -190,7 +267,7 @@ public:
         for (;;)
         {
             // SCENE coalesces while we wait. A hangup still ends the lease.
-            pollfd sources[3 + DisplayControls::watch_count] =
+            pollfd sources[5 + DisplayControls::watch_count + OK_DISPLAY_MAX_DEVICES] =
                 {{display_, POLLIN, 0}, {windows_, 0, 0}, {broker_.descriptor(), POLLIN, 0}};
             int timeout = -1;
             if (!presenting_ && !unmapped_ && scene_retry_.due)
@@ -205,7 +282,12 @@ public:
                 timeout = title_retry_.timeout(now, pictures_.timeout(now));
             }
             const int work_timeout = timeout;
-            if (check_at_)
+            bool watching = false;
+            for (const auto& peer : controls_.clients)
+            {
+                watching |= peer.fd >= 0;
+            }
+            if (check_at_ && watching)
             {
                 timeout = Retry{check_at_}.timeout(milliseconds(), timeout);
             }
@@ -216,7 +298,22 @@ public:
                 const int wait = display_wait(&trial, milliseconds());
                 timeout = timeout < 0 ? wait : std::min(timeout, wait);
             }
-            const int ready = poll(sources, 3 + count, timeout);
+            shot_.watch(sources + 3 + count);
+            if (shot_.deadline)
+            {
+                timeout = Retry{shot_.deadline}.timeout(milliseconds(), timeout);
+            }
+            auto* outputs = sources + 5 + count;
+            for (unsigned i = 0; i < mirror_count_; ++i)
+            {
+                const auto& output = mirrors_[i];
+                outputs[i] = {output.fd, POLLIN, 0};
+                if (output.fd >= 0 && (sources[1].events & POLLIN) && output.retry.due)
+                {
+                    timeout = output.retry.timeout(milliseconds(), timeout);
+                }
+            }
+            const int ready = poll(sources, 5 + count + mirror_count_, timeout);
             if (ready < 0)
             {
                 if (errno == EINTR)
@@ -237,7 +334,38 @@ public:
             {
                 return;
             }
-            if (check_at_ && milliseconds() >= check_at_)
+            for (unsigned i = 0; i < mirror_count_; ++i)
+            {
+                auto& output = mirrors_[i];
+                if (output.fd < 0)
+                {
+                    continue;
+                }
+                if (outputs[i].revents & (POLLERR | POLLHUP | POLLNVAL))
+                {
+                    output.close_output();
+                    continue;
+                }
+                if (outputs[i].revents & POLLIN)
+                {
+                    ok_display_event event{};
+                    const auto n = read(output.fd, &event, sizeof(event));
+                    if (n == sizeof(event) && event.type == OK_DISPLAY_EVENT_LEASE_REVOKED)
+                    {
+                        return;
+                    }
+                    if (n == sizeof(event) && event.type == OK_DISPLAY_EVENT_MODE_CHANGED)
+                    {
+                        repaint_ |= output.map();
+                    }
+                }
+                if (output.retry.due && output.take_retry(milliseconds()))
+                {
+                    repaint_ = true;
+                }
+            }
+            // Refresh a stale hint before the first Settings snapshot.
+            if (check_at_ && (watching || (count && sources[3].revents & POLLIN)) && milliseconds() >= check_at_)
             {
                 check_at_ = milliseconds() + 1000;
                 if (!refresh(true))
@@ -251,6 +379,8 @@ public:
                 if (count)
                 {
                     repaint_ |= controls_.dispatch(sources + 3, options_.users, shown_, now);
+                    shot_.shown(options_.users, shown_, controls_.manager >= 0 ? controls_.manager_pid : 0);
+                    repaint_ |= shot_.dispatch(sources + 3 + count, options_.users, now);
                 }
                 if (trial.phase != display_idle
                     && (display_left(&trial, now) <= 0 || (controls_.owner && controls_.owner->fd < 0)))
@@ -307,6 +437,7 @@ public:
 
     void release_views()
     {
+        reset_capacity();
         pictures_.drop_unused({});
         titles_.drop_others({});
         if (frame_.pixels)
@@ -317,6 +448,13 @@ public:
     }
 
 private:
+    void reset_capacity()
+    {
+        free(overflow_);
+        overflow_ = nullptr;
+        capacity_ = initial_capacity;
+    }
+
     // False when the rescue chord took the lease meanwhile.
     bool open_display()
     {
@@ -391,6 +529,7 @@ private:
                 --index;
                 printf("OK_WINDOW_COMPOSITOR fallback=%ux%u\n", info.modes[index].width, info.modes[index].height);
             }
+            primary_ = device;
             use_buffer();
             if (!strcmp(info.name, "virtio-gpu0"))
             {
@@ -425,6 +564,10 @@ private:
 
     void use_buffer()
     {
+        for (auto& output : mirrors_)
+        {
+            output.reset = true;
+        }
         controls_.reply.active = frame_.index;
         const auto& buffer = frame_.buffer;
         canvas_ = {
@@ -590,6 +733,7 @@ private:
     {
         auto& control = controls_;
         shown_ = desktop;
+        shot_.shown(options_.users, desktop, control.manager >= 0 ? control.manager_pid : 0);
         if (control.owner && (desktop != control.desktop || display_left(&control.trial, milliseconds()) <= 0))
         {
             restore();
@@ -680,10 +824,11 @@ private:
             }
             repaint_ = false;
         }
-        static ok_window_scene_window entries[OK_WINDOW_MAX_DESKTOP_WINDOWS];
+        ok_window_scene_window* entries;
         ok_window_scene record{};
         for (;;)
         {
+            entries = overflow_ ? overflow_ : small_;
             record.capacity = capacity_;
             record.windows = reinterpret_cast<std::uintptr_t>(entries);
             if (request(windows_, OK_WINDOW_IOC_GET_SCENE, record) == 0)
@@ -710,12 +855,18 @@ private:
             }
             if (errno == ENOSPC && capacity_ < OK_WINDOW_MAX_DESKTOP_WINDOWS)
             {
-                capacity_ *= 2;
-                if (capacity_ > OK_WINDOW_MAX_DESKTOP_WINDOWS)
+                // GET_SCENE fills a fresh snapshot on every attempt.
+                const auto next = std::min<std::uint32_t>(2 * capacity_, OK_WINDOW_MAX_DESKTOP_WINDOWS);
+                auto* larger = static_cast<ok_window_scene_window*>(realloc(overflow_, next * sizeof(*entries)));
+                if (larger)
                 {
-                    capacity_ = OK_WINDOW_MAX_DESKTOP_WINDOWS;
+                    overflow_ = larger;
+                    capacity_ = next;
+                    continue;
                 }
-                continue;
+                reset_capacity();
+                scene_retry_.schedule(milliseconds());
+                return true;
             }
             if (errno == EFAULT)
             {
@@ -726,7 +877,7 @@ private:
             if (errno == ENOMEM)
             {
                 // The desktop may have shrunk by the next attempt.
-                capacity_ = initial_capacity;
+                reset_capacity();
                 scene_retry_.schedule(milliseconds());
                 return true;
             }
@@ -747,6 +898,7 @@ private:
         now.pointer_x = record.pointer_x;
         now.pointer_y = record.pointer_y;
         now.count = record.count;
+        now.placement = {};
         const std::span<const ok_window_scene_window> visible{entries, now.count};
         pictures_.drop_unused(visible);
         titles_.drop_others(visible);
@@ -758,6 +910,29 @@ private:
                 return false;
             }
             now.items[i] = item_of(entries[i], now_ms);
+            const auto& layer = entries[i];
+            if (layer.kind == OK_WINDOW_KIND_LAYER && layer.width == 296 + shadow && layer.height == 210 + shadow)
+            {
+                ok_window_title title{};
+                title.window = layer.window;
+                unsigned id = 0, zone = 0;
+                if (!request(windows_, OK_WINDOW_IOC_GET_TITLE, title) && title.serial == layer.title
+                    && sscanf(title.title, "okgui-preview-%u-%u", &id, &zone) == 2)
+                {
+                    now.items[i].preview = id;
+                    now.placement = placement(zone, canvas_.clip);
+                }
+            }
+        }
+        if (now.cursor == OK_WINDOW_CURSOR_MOVE)
+        {
+            for (const auto& item : now.windows())
+            {
+                if (item.focused && item.framed)
+                {
+                    now.placement = placement(edge_zone(now.pointer_x, now.pointer_y, canvas_.clip), canvas_.clip);
+                }
+            }
         }
         if (titles_.needs_retry())
         {
@@ -780,7 +955,7 @@ private:
                 return true;
             }
         }
-        compose(now, canvas_, damage_);
+        const auto pixels = compose(now, canvas_, damage_);
         // Also when nothing changed: the programs draw as fast as frames are told.
         ok_display_present present{};
         present.handle = frame_.buffer.handle;
@@ -804,6 +979,40 @@ private:
         }
         scene_retry_ = {};
         activation_ = {};
+        long long mirrored = 0, scanout_pixels = canvas_.clip.area();
+        for (auto& output : mirrors_)
+        {
+            if (output.fd < 0 || (!output.reset && damage_.empty()))
+            {
+                continue;
+            }
+            const auto& b = output.frame.buffer;
+            const Canvas target{
+                output.frame.pixels,
+                static_cast<int>(b.pitch / 4),
+                {0, 0, static_cast<int>(b.width), static_cast<int>(b.height)}
+            };
+            mirrored += mirror(canvas_, target, damage_, output.reset);
+            ok_display_present copy{};
+            copy.handle = b.handle;
+            copy.scene = record.serial;
+            if (request(output.fd, OK_DISPLAY_IOC_PRESENT, copy))
+            {
+                if (errno == EACCES || errno == ENXIO)
+                {
+                    return false;
+                }
+                output.reset = true;
+                output.retry.schedule(milliseconds());
+            }
+            else
+            {
+                scanout_pixels += target.clip.area();
+                output.retry = {};
+                output.reset = false;
+            }
+        }
+        shot_.capture(now, visible, canvas_, options_.users, milliseconds());
         newest_ ^= 1;
         presenting_ = true;
         sequence_ = present.sequence;
@@ -811,6 +1020,13 @@ private:
         if (options_.trace)
         {
             trace(now, damage_);
+            printf(
+                "OK_WINDOW_PIXELS frame=%u composed=%lld copied=%lld scanout=%lld\n",
+                serial_,
+                pixels.composed,
+                pixels.copied + mirrored,
+                scanout_pixels
+            );
         }
         damage_ = Damage(canvas_.clip);
         return true;
@@ -821,7 +1037,7 @@ private:
         Item item{};
         item.window = window.window;
         item.content = {window.x, window.y, static_cast<int>(window.width), static_cast<int>(window.height)};
-        item.framed = window.kind == OK_WINDOW_KIND_TOPLEVEL;
+        item.toplevel = item.framed = window.kind == OK_WINDOW_KIND_TOPLEVEL;
         item.framed = item.framed && !(window.flags & OK_WINDOW_SCENE_UNDECORATED);
         item.unresponsive = window.flags & OK_WINDOW_SCENE_UNRESPONSIVE;
         item.focused = window.flags & OK_WINDOW_SCENE_FOCUSED;
@@ -831,6 +1047,13 @@ private:
         item.pitch = static_cast<int>(window.pitch / 4);
         if (item.framed)
         {
+            if (!fonts_checked_ && title_room(item) > 0)
+            {
+                fonts_checked_ = true;
+                STARTUP("compositor", "title-fonts-start");
+                printf("OK_WINDOW_COMPOSITOR fonts=%d\n", titles_.open_fonts(options_.fonts));
+                STARTUP("compositor", "title-fonts");
+            }
             item.title_serial = window.title;
             item.title = titles_.get(windows_, window.window, window.title, title_room(item));
         }
@@ -875,6 +1098,7 @@ private:
                 continue;
             }
             presenting_ = false;
+            STARTUP_ONCE("compositor", "first-frame");
             broker_.shown();
             ok_window_frame frame{};
             frame.serial = serial_;
@@ -928,6 +1152,8 @@ private:
     Options options_;
     int seat_{-1};
     int display_{-1};
+    unsigned primary_{}, mirror_count_{};
+    std::array<Mirror, OK_DISPLAY_MAX_DEVICES> mirrors_{};
     int windows_{-1};
     char display_name_[OK_DISPLAY_NAME_CAPACITY]{};
     display_size sizes_[OK_DISPLAY_MAX_MODES]{};
@@ -936,13 +1162,17 @@ private:
     scanout frame_{};
     std::uint64_t check_at_{};
     DisplayControls controls_{};
+    Screenshot shot_{};
     std::uint32_t shown_{};
     bool lost_{};
     bool repaint_{};
     Canvas canvas_{};
     Pictures pictures_{};
     Titles titles_{};
+    bool fonts_checked_{};
     static constexpr std::uint32_t initial_capacity = 8;
+    ok_window_scene_window small_[initial_capacity];
+    ok_window_scene_window* overflow_{};
     std::uint32_t capacity_{initial_capacity};
     activation activation_{};
     Retry scene_retry_{}, title_retry_{};
@@ -1005,5 +1235,6 @@ int run(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
+    STARTUP("compositor", "start");
     return ok::screen::run(argc, argv);
 }

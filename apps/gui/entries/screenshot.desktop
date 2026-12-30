@@ -1,0 +1,4 @@
+ID=screenshot
+EXEC=/bin/wlshot
+NAME_KEY=screenshot
+ORDER=75

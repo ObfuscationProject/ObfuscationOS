@@ -1,13 +1,13 @@
 // Run both module entry points against a failing publication and probe.
 #include <ok/core/module_services.hpp>
 #include "module_shutdown_model.hpp"
+#include "traffic_model.hpp"
 
 #include <cassert>
 #undef OK_NATIVE_MODULE
 #define OK_NATIVE_MODULE(name, version, init, exit)
 #define shutdown block_shutdown
 #define init block_init
-#define shutdown block_shutdown
 #include "../../drivers/virtio/block_module.cpp"
 #undef init
 #undef shutdown
@@ -83,8 +83,14 @@ Status native_module_withdraw_device(const NativeModuleContext&, std::string_vie
 
 namespace os::drivers
 {
-Result<driver::BlockDevice*> probe_virtio_block()
+Result<driver::BlockDevice*> probe_installation_peer()
 {
+    std::abort();
+}
+
+Result<driver::BlockDevice*> probe_virtio_block(const NativeModuleContext* context)
+{
+    assert(context);
     if (broken_probe)
     {
         return Status::fault("queue failed");

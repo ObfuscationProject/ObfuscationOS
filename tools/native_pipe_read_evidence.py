@@ -1,6 +1,6 @@
 """Actual scalar pipe continuation evidence, separate from hosted/model tests."""
 import re
-from kernel_sdk import ARCH_TRIPLES
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES
 from native_signal_sleep_evidence import admit_sdk
 from object_pressure_evidence import failure_line as general_failure, decode_frames
 from entry_stack_evidence import decode_stacks, COUNTERS
@@ -256,7 +256,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
         if delta['reservations']<minimum or delta['releases']<minimum or delta['syscalls']<=0 or delta['activations']<=0 or delta['faults']:
             raise ValueError('pipe read command lacks fresh owned entries or has a captured fault')
         commands.append(delta);previous_frame=frame;previous_stack=stack
-    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=31,minimum_leases_per_run=leases,
+    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=MODULE_ABI,minimum_leases_per_run=leases,
                 image_publications_per_run=1,scope='actual-user-scalar-pipe-continuation',
                 observations=observations,owned_description_continuation=True,blocked_wait_interruption=False,
                 process_directed_kill=False,pipe_restart=False,

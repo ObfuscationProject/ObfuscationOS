@@ -120,6 +120,42 @@ static int draw_surface(const char* surface, gui_canvas* canvas, const char* sta
         }
         dk_panel_draw(&panel, &fonts, entries, entry_count, canvas);
     }
+    else if (!strcmp(surface, "inbox"))
+    {
+        dk_inbox box = {0};
+        int used = 0;
+        if (sscanf(state, "quiet=%d selected=%d count=%d%n", &box.quiet, &box.selected, &box.count, &used) != 3
+            || box.count < 0 || box.count > DK_NOTICES || box.selected < 0
+            || box.selected >= (box.count ? box.count : 1))
+        {
+            return -1;
+        }
+        state += used;
+        for (int i = 0; i < box.count; i++)
+        {
+            char title[192], body[320];
+            int reopen;
+            dk_item* row = &box.items[i];
+            if (sscanf(state, " %d %191s %319s%n", &reopen, title, body, &used) != 3
+                || unhex(title, row->notice.title, sizeof(row->notice.title))
+                || unhex(body, row->notice.body, sizeof(row->notice.body)))
+            {
+                return -1;
+            }
+            row->reopen[0] = reopen ? 'x' : 0;
+            state += used;
+        }
+        dk_inbox_draw(&box, &fonts, canvas);
+    }
+    else if (!strcmp(surface, "sheet"))
+    {
+        static dk_sheet sheet;
+        if (dk_sheet_restore(&sheet, state))
+        {
+            return -1;
+        }
+        dk_sheet_draw(&sheet, &fonts, canvas);
+    }
     else if (!strcmp(surface, "menu"))
     {
         dk_menu menu = {.entries = entries, .count = entry_count};
@@ -137,6 +173,20 @@ static int draw_surface(const char* surface, gui_canvas* canvas, const char* sta
             return -1;
         }
         dk_power_draw(&power, &fonts, canvas);
+    }
+    else if (!strcmp(surface, "volume"))
+    {
+        int level, muted;
+        if (sscanf(state, "volume=%d muted=%d", &level, &muted) != 2 || level < 0 || level > 100)
+        {
+            return -1;
+        }
+        dk_volume_draw(level, muted, &fonts, canvas);
+        int focus;
+        if (sscanf(state, "volume=%*d muted=%*d focus=%d", &focus) == 1)
+        {
+            dk_volume_focus(canvas, focus);
+        }
     }
     else if (!strcmp(surface, "confirm"))
     {
@@ -157,13 +207,19 @@ static int draw_surface(const char* surface, gui_canvas* canvas, const char* sta
     }
     else if (!strcmp(surface, "notice"))
     {
-        dk_notice notice;
+        dk_notice notice = {0};
         char title[256], body[400];
         if (sscanf(state, "title=%255s body=%399s", title, body) != 2
             || unhex(title, notice.title, sizeof(notice.title)) || unhex(body, notice.body, sizeof(notice.body)))
         {
             return -1;
         }
+        const char* fault = strstr(state, " fault=");
+        if (fault && sscanf(fault, " fault=%d pressed=%d", &notice.fault, &notice.pressed) != 2)
+        {
+            return -1;
+        }
+        notice.review = strstr(state, " media=1") != NULL;
         dk_notice_draw(&notice, &fonts, canvas);
     }
     else
@@ -254,7 +310,8 @@ int main(int argc, char** argv)
         }
         else if (!strcmp(word, "places"))
         {
-            static const char* const kinds[] = {"none", "menu", "task", "close", "more", "im", "net", "clock", "power"};
+            static const char* const kinds[] =
+                {"none", "menu", "task", "close", "more", "im", "net", "clock", "power", "sound", "workspace", "pin"};
             int start = 0, task, next_task;
             enum dk_hit hit = dk_panel_hit(&panel, &fonts, 0, 10, &task);
             for (int x = 1; x <= panel.width; ++x)

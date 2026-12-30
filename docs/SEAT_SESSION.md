@@ -8,6 +8,14 @@ agreed interfaces of the graphical session are in
 [DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md); this page says how the two
 services implement them.
 
+The [installation image](INSTALLING.md) creates a temporary, passwordless
+live session with UID 1000. Only the greeter can request this identity,
+and sessiond requires the installation kernel's root-owned RAM marker.
+When that desktop is shown, sessiond starts the unprivileged installer in
+the same job. A valid setup checkpoint selects `OK_KEYBOARD=gb` for UK
+keys. Sessiond leaves `TZ` unset so graphical programs and their children
+follow the [system time zone](time-service.md#system-time-zone).
+
 ## What the kernel gives and what it does not
 
 The kernel lease (`/dev/seat0`, `OK_SEAT_IOC_ACQUIRE`/`RELEASE`) belongs to
@@ -16,22 +24,24 @@ who holds it or revoke it from outside: only the holder's RELEASE, its exit
 or the kernel rescue chord (Ctrl+Alt+Backspace) end it. The kernel creates
 the seat nodes (`/dev/seat0`, `/dev/display*`, `/dev/input/event*`)
 `root:root` 0600 and lets root change their owner and mode; whoever can open
-`/dev/seat0` may ACQUIRE a free lease, and whoever can open an event node may
-read it. Access is therefore decided when the node is opened.
+`/dev/seat0` may ACQUIRE a free lease. Device permissions govern opens.
+On native windows the kernel routes input to windows. The compositor
+does not need to read the raw keyboard to paint the scene.
 
 ## Who may use the seat
 
 - `config/devd-desktop.conf`, staged as `/etc/devd.conf` in the graphical
   image, gives the thirteen seat nodes to `display` (71), mode 0600. devd
   applies it in its first scan, before it reports ready, and again to a node
-  that appears later. Without that file the nodes stay root's.
+  that appears later. Inventory publication can retry after readiness if
+  `/run` is full. Without the policy file the nodes stay root's.
 - seatd registers only seat clients that run as root or as `display`
   (`ERROR code=permission` for any other `OPEN`), so nobody else can queue
   for the seat or make the holder give it up.
 
-A user's program can so neither take the screen nor read the keyboard, even
-while the lease is free. Everything it shows or reads goes through the
-compositor.
+An ordinary application cannot use those nodes to take the screen or read
+the keyboard. Native clients exchange buffers and input events with the
+window service. Wayland clients talk to their compositor.
 
 The broker therefore arbitrates by protocol and enforces by process
 lifetime: it ENABLEs one client at a time, which then acquires the lease
@@ -154,6 +164,22 @@ still succeeds. After 3 s seatd hands the seat on anyway and logs
 `exit-unconfirmed`; the kernel already ended the lease at exit, so the next
 ACQUIRE succeeds (and would report EBUSY if it had not).
 
+### Seat preferences
+
+The first message on an ordinary connection can be OKSEAT1 KEYBOARD,
+MOUSE or DEFAULTS followed by first=A second=B. Both fields are required.
+A is 0 or 1. B is 0 through 2 for keyboard repeat or wheel speed, and
+0 or 1 for log files. The two defaults independently choose Editor or
+Logs for text and log files. seatd takes the UID from SO_PEERCRED and
+publishes the two digits under /run/seat-UID.keyboard, .mouse or .defaults.
+Keep the connection open and send no additional bytes. A disconnected
+caller or a buffered suffix cancels the preference write before dispatch.
+One OK or ERROR ends the connection. Registration and switch authority
+are unchanged. Clients reload input on focus and Files checks on open.
+The keyboard preference swaps Y and Z independently of punctuation.
+Sessiond takes the US or UK punctuation choice from the setup checkpoint
+and passes it to clients through `OK_KEYBOARD` for UK keys.
+
 ## sessiond
 
 Before anything else starts, sessiond opens a native child event descriptor
@@ -221,6 +247,8 @@ takes pid and uid from the peer and requires `getsid(pid) == pid`. The console
 login does that after it dropped its credentials (`apps/login/register.c`);
 it waits at most 2 s and goes on without sessiond. `sessionctl launch TTY
 PROGRAM` does it for a program. The record goes when the leader does.
+Of eight session slots, seven can hold console sessions, at most two per UID.
+Further registrations return `busy`. One slot stays available for the desktop.
 
 **The graphical session** is started here. There is at most one.
 
@@ -235,14 +263,36 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | `ENROLL user= secret= [locale=en\|zh]` | greeter | `OK`, `ERROR code=configured\|name\|failed` |
 | `ENROLL_LOGIN user= secret= [locale=]` | greeter | `CREATED id=N` or an enrollment or session error |
 | `AUTHENTICATE user= secret=` | greeter | `CREATED id=N`, `ERROR code=denied\|unconfigured\|busy\|display\|failed` |
+| `APPEARANCE id=N look=LSW` | running graphical leader | `OK` |
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
 | `LOGOUT id=N` | graphical leader, root | `OK`; the end is an event |
+| `FAULT app=ID signal=N` | Wayland graphical leader with the session uid | `OK` when queued by sessiond |
 | `SHUTDOWN`, `REBOOT` | root, login greeter with no graphical session, graphical leader | `OK`, then the orderly path |
 | `WATCH` | any | `OK`, then `OKSESS1 EVENT ...` lines |
 
 Every request may also get `ERROR code=permission\|no-session\|invalid\|busy\|shutdown\|timeout`.
-`sessionctl` has a subcommand for each request without a secret.
+`sessionctl` has a subcommand for each request without a secret except
+`APPEARANCE`, which belongs to the shell, and `FAULT`, which is internal
+to the Wayland shell.
+
+Both shells report the effective settings on their own connection at startup
+and on change. `look` contains exactly three ASCII digits in order.
+
+| Digit | 0 | 1 | 2 |
+| --- | --- | --- | --- |
+| L (language) | English | Chinese | invalid |
+| S (name style) | plain | fun | invalid |
+| W (wallpaper) | mountains | paper | plain |
+
+The peer's uid and pid must match the leader of graphical session N.
+Sessiond keeps the last valid report in that session only. Once locking
+starts, the choices stay fixed through lock greeter restarts. Only the
+greeter gets the optional `look=LSW` on `EVENT locked id=N` or
+`OK_GREETER_LOOK=LSW` at lock startup. The greeter checks the values again
+and uses the system settings if the triple is absent or invalid. Login
+always starts with the system settings. Neither process needs to open the
+user's settings file on lock.
 
 The greeter uses one `USERS` request for both account state and names. The
 administrator is first, followed by published users under the same lock.
@@ -266,11 +316,12 @@ access. It writes one result into a pipe. A separate child handles one
 uncached `STATE` or `USERS` snapshot at a time. Queries have five seconds.
 The greeter retries failed discovery and periodically refreshes idle forms. `sessionctl state` allows six
 seconds. Password checks and enrollment, including `ENROLL_LOGIN`, have
-three minutes. Sessiond checks the deadline again when reading a request
+one hour to allow for slow emulation. Sessiond checks the deadline again when reading a request
 for permission or a result, even if the pipe was ready before expiry. Expiry or
 shutdown cancels the client and kills a worker still reading, waiting or
-deriving. Before enrollment or authenticated recovery writes anything, the
-child requests permission over its result pipe. After granting it, sessiond
+deriving. A password client disconnect also cancels work before write
+permission. Before enrollment or authenticated recovery writes anything,
+the child requests permission over its result pipe. After granting it, sessiond
 drains the transaction even on expiry or shutdown, ignores a cancelled
 verdict and includes the transaction in the shutdown drain. The normal child
 reap collects it. A check that ends without a result is
@@ -284,8 +335,13 @@ turn: the administrator, always `root`, and the ordinary user of the request
 hence the password, until one of them is changed: a second derivation would
 double the wait. If the user cannot be added, or the worker ends in between,
 the answer is `configured` or `failed`. Then `root` exists, and the user
-perhaps too: ask for `USERS` again. The login of `root` completes a staged
-addition; where the disk is too full for that, `:canceladd` on the console
+perhaps too: ask for `USERS` again. If only `root` appears, the greeter also
+offers to create the first ordinary user. In this case `ENROLL_LOGIN` verifies
+the current root password. Under the writer lock it rechecks the active root
+credentials and requires no published registry or staged change before
+requesting permission to add the user. It leaves root unchanged. A normal
+login of `root` completes a staged addition. If the disk is too full for
+that, `:canceladd` on the console
 ([native-users](native-users.md)) takes it back. With `locale=` the worker writes
 `/etc/okgui/settings.conf`, unless there is one; that failing changes no
 answer. `ENROLL_LOGIN` does the same work once and returns the user for this
@@ -320,14 +376,52 @@ follow the same state machine for both.
   shell's request, in the same job. A shell or an input method that ends is
   started again with a growing delay; the windows of the programs stay. The
   session ends when its user logs out or root ends it, not with its shell.
+- **Optional Wayland programs.** At a non-root login, after preparing the
+  private runtime directory, sessiond checks for the executable
+  `/usr/pkg/bin/wayland-bridge`. It binds a root-owned stream socket with
+  mode 0666 inside that 0700 directory. Only a successful listen adds
+  `WAYLAND_DISPLAY=wayland-N` alongside `OK_DESKTOP=N` for the shell and
+  subsequent programs. N is the kernel desktop number. The greeter and
+  console get neither the listener nor this variable.
+  Sessiond watches for a connection while the session runs. It leaves the
+  connection queued and passes the listener only to the
+  [bridge](../apps/wayland-bridge/README.md) via `--listen-fd`. The bridge
+  joins the same job through `pr_add`, drops credentials like any program
+  and gets no role grant. Sessiond stops polling the socket until it reaps
+  the bridge. A crash loses the connected Wayland clients. Pending and
+  later connections can start a successor after the usual 250 ms to 8 s
+  backoff. Native windows keep their owners and roles. Ten seconds with
+  no clients ends the bridge. Lock defers new starts until unlock.
 - **Lock.** The kernel shows the greeter's desktop and refuses to show a locked
   one. `LOCK` is answered after the kernel reported the lock, `UNLOCK` shows
   the session again. The idle lock counts from the kernel's `activity_ns`.
-- **End.** The desktop goes first and with it every window, then the job gets
-  its TERM and KILL like any session's.
+- **End.** Sessiond closes and unlinks its listener even if a console
+  keeps the runtime directory. Ending the desktop removes every window,
+  then the job gets its TERM and KILL like any session's.
 
-The shell asks for lock, log out and power over its start channel, and only
-the shell sessiond started has one.
+The shell asks for launches, lock, log out and power over its private start
+channel. A launch includes the launcher ID. Sessiond tracks up to 64 live
+application children by PID and ID across shell replacement. A fault sends
+`!` and a 32-byte zero-padded ID on that stream, independent of the single
+byte replies `+` and `-`. While locked or awaiting a shell, sessiond holds
+one pending event per entry. Ending the session clears the table.
+
+A Screenshot launch gets a [one-use compositor
+stream](WINDOW_COMPOSITOR.md#screenshots) after a fresh desktop check. Lock
+withdraws the compositor owner registration, including any delayed
+screenshot. Unlock registers the user again.
+
+Both backends use sessiond to submit a short record to logd, for example
+`desktop fault app=files signal=11`. On Wayland the shell reaps its own
+children and reports faults via `FAULT`. The service checks the leader's
+credentials, launcher ID syntax and signal. The poll loop drains a shared
+16-record FIFO without waiting for disk. It retries failed connections and
+incomplete sends after 100 ms. Only a valid OKL1 sequence acknowledges
+storage. After a full send, a missing or invalid reply allows one replay
+and thus at most one duplicate. A second failure counts as unconfirmed.
+The next record carries `dropped=N` for overflow and unconfirmed records,
+cleared on acknowledgement. Shutdown allows up to 1.5 seconds for logging
+within the existing drain period before asking PID 1 to stop services.
 
 ### Wayland lifecycle
 
@@ -352,15 +446,18 @@ the shell sessiond started has one.
    return: once it was sent, sessiond answers `G` and the desktop opens its
    first window and starts programs. End of file instead of `G` means that the
    login was given up, and the desktop exits without having shown anything. A setup or
-   exec error, early exit or 30 s launch timeout ends the compositor session
+   exec error, early exit or five-minute launch timeout ends the compositor session
    and returns `failed`. The greeter goes
-   when the session's first surface is shown (`EVENT ready`). After 30 s
+   when the session's first surface is shown (`EVENT ready`). After five minutes
    without that event, sessiond keeps the greeter while checking `STATUS`.
-   If the active session is still unmapped, or confirmation times out,
-   sessiond ends the session and restores the login greeter. Every
+   A matching active ID with `ready=0` starts another five-minute interval,
+   on the native desktop only while the shell itself is serving. A shell that
+   never gets that far ends the session.
+   A missing session or an unanswered check ends the session and restores
+   the login greeter. Every
    reconnect also restores a missed first map from the active ID and
    `ready` bit in `STATUS`. A duplicate event has no effect.
-   First-map confirmation has its own 30 s limit.
+   Each first-map status check allows 30 s for the reply.
 4. `LOCK`, or ten minutes without input (`EVENT idle`), locks: the request is
    answered after the compositor's confirmation, then the greeter runs in
    lock mode. `UNLOCK` checks the password of the session's account.
@@ -429,7 +526,8 @@ policy below still ends the session with its leader.
 
 Account workers, the compositor and console sessions are in neither job.
 Console sessions are registered from outside and keep group termination:
-sessiond asks `/proc/PID/stat` whether their leader is a zombie.
+sessiond checks `/proc/PID/stat` once per second for a zombie leader
+while a console session exists.
 
 ### Wayland failures
 
@@ -473,8 +571,8 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 | Compositor, native client | Disabling | Client releases and replies or exits. seatd enforces 2 s. |
 | sessiond | Control lost / pending | Retry every 250 ms. Keep the current operation deadline or allow 30 s for `STATUS` from a known compositor before killing it. |
 | sessiond | IDLE / REQUESTED | Login triggers `START`. Compositor replies within 30 s or sessiond cancels the request or kills the compositor. |
-| sessiond | STARTING | Desktop writes `R` within 30 s or sessiond cancels. It maps nothing before sessiond answers `G`. |
-| sessiond | RUNNING / CHECKING / SHOWING | Desktop maps in 30 s or sessiond allows 30 s for confirmation before ending it. Lock, logout or exit changes a shown session. |
+| sessiond | STARTING | Desktop writes `R` within five minutes or sessiond cancels. It maps nothing before sessiond answers `G`. |
+| sessiond | RUNNING / CHECKING / SHOWING | Until the desktop maps, sessiond checks every five minutes and allows 30 s for a reply. A matching `ready=0` keeps the session alive. Lock, logout or exit changes a shown session. |
 | sessiond | LOCKING / LOCKED / UNLOCKING | Compositor confirms each change within 30 s. A lock waits for authenticated unlock or termination. |
 | sessiond | FAILED / ENDING | Compositor answers `END` in 30 s or sessiond kills it. sessiond reaps children and repeats collection as needed (3.5 s to KILL, 5 s to recheck). |
 
@@ -567,9 +665,20 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 ## The graphical image
 
-`config/services-desktop.conf` is the service graph: console (getty and
-login), devd, logd, timed, resolved, netd, seatd after devd, sessiond after
-seatd, and the compositor (71) after sessiond. It is the distribution's graph
+In [the startup graph](STARTUP.md), the console (getty and login), devd,
+seatd, logd, timed, resolved, optional netd and admind start independently.
+Sessiond waits for both the device policy and the seat listener. Restarting
+devd retires sessiond and its dependents while seatd keeps listening.
+The compositor (71) follows sessiond. The stager
+selects `/bin/window-compositor` for native windows. It signals PID 1
+when the seat broker acknowledges registration. The Wayland program
+`/bin/compositor` signals after first presentation. On native windows,
+PID1 also starts [audiod](qualification/DESKTOP_AUDIO.md) as audio (73)
+after sessiond. Sessiond grants playback only after showing a user desktop,
+revokes it at the start of locking and on logout, and keeps the inherited
+capability out of greeter and console launches. On registration with a new
+compositor it restores stale or inactive playback only for a running,
+shown and unlocked session. It is the distribution's graph
 whenever the compositor, desktop and userland builds are configured:
 `xmake -b rootfs-desktop` packs `rootfs.desktop.img`
 ([RUNNING_THE_DESKTOP](RUNNING_THE_DESKTOP.md)). netd is left out when no
@@ -578,7 +687,7 @@ network programs are configured; without one of the three builds the image has
 Compositor and desktop admission checks current source, driver and linker
 inputs as well as the pinned manifests and artifacts. For the graphical
 graph, staging requires matching build modes and protocol capabilities.
-The compositor provides first-map status and reports seat revocation.
+The Wayland compositor provides first-map status and reports seat revocation.
 The greeter uses combined enrollment and the desktop acknowledges startup.
 The native daemons identify the corresponding protocols in their ready
 records. Rebuild mismatched components together. There is no run-time

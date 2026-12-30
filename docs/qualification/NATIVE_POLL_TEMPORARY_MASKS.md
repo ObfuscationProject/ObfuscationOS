@@ -1,8 +1,12 @@
 # Private ppoll/pselect temporary-mask execution probe
 
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 The SDK-only runner `tools/qualify_native_poll_temporary_mask.py` adds a static
-musl guest to a fresh retained distribution consumer. The runner consumes an
-explicit architecture/mode/manifest-pinned SDK29 and never compiles Kernel source.
+musl guest to a fresh retained distribution consumer. The original runner used a
+pinned SDK29 and compiled no kernel source.
 This remains a private serialized single-CPU signal fixture, not production or
 hardware acceptance. Full exec image replacement is qualified separately.
 

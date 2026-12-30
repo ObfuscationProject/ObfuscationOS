@@ -1,0 +1,18 @@
+{
+  "name": "lua-compat-5.3",
+  "version": "0.13",
+  "archive": "lua-compat53-v0.13.tar.gz",
+  "url": "https://github.com/lunarmodules/lua-compat-5.3/archive/v0.13.tar.gz",
+  "sha256": "f5dc30e7b1fda856ee4d392be457642c1f0c259264a9b9bfbcb680302ce88fc2",
+  "license": "MIT",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Static Neovim store package. Pins follow Neovim 0.13.0 cmake.deps/deps.txt."
+}

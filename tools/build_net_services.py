@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import startup_flags  # noqa: E402
 import ports  # noqa: E402
 
 PROGRAMS = ("netd", "ip", "resolve", "sntp", "fetch")
@@ -31,7 +32,8 @@ COMMON = [ROOT / "apps/net/net.c"]
 # Interface configuration through the kernel's interface ioctls (netd, ip).
 NETCFG = [ROOT / "apps/net/netcfg.c", ROOT / "apps/net/netcfg_parse.c"]
 EXTRA = {"netd": NETCFG, "ip": NETCFG, "fetch": [ROOT / "apps/net/download.c"]}
-HEADERS = [ROOT / "lib/netproto/include/netproto/netproto.h", ROOT / "apps/net/net.h", ROOT / "apps/net/netcfg.h"]
+HEADERS = [ROOT / "lib/netproto/include/netproto/netproto.h", ROOT / "apps/net/net.h", ROOT / "apps/net/netcfg.h",
+           ROOT / "apps/net/netd6.h"]
 CFLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-stack-protector",
           "-I" + str(ROOT / "lib/netproto/include"), "-I" + str(ROOT / "apps/net")]
 SCHEMA = 1
@@ -49,8 +51,8 @@ def program_sources() -> dict[str, list[Path]]:
 
 def build_inputs(sources=None) -> dict:
     sources = sources or program_sources()
-    files = [Path(__file__).resolve(), *HEADERS, *(path for group in sources.values() for path in group)]
-    return ports.target_inputs(ports.source_hashes(files))
+    files = [Path(__file__).resolve(), *HEADERS, *startup_flags.INPUTS, *(path for group in sources.values() for path in group)]
+    return {**ports.target_inputs(ports.source_hashes(files)), "startup_trace": startup_flags.enabled()}
 
 
 def build(args) -> dict:
@@ -86,11 +88,12 @@ def build(args) -> dict:
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     debug = ["-g"] if args.mode == "debug" else []
     commands: list[list[str]] = []
+    flags = CFLAGS + debug + startup_flags.compile_flags(args.mode == "release")
     sources = program_sources()
     manifest = {"schema_version": SCHEMA, "name": "net-services", "architecture": args.arch, "mode": args.mode,
                 "programs": list(PROGRAMS), "musl_manifest_sha256": digest(musl / "manifest.json"),
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
-                "compiler_runtime_supplement": softfp, "cflags": CFLAGS + debug,
+                "compiler_runtime_supplement": softfp, "cflags": flags,
                 **build_inputs(sources),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
                 "commands": commands, "status": "building", "executed": False, "files": {}, "elf": {}}
@@ -105,11 +108,14 @@ def build(args) -> dict:
 
             for source in sorted({s for program in PROGRAMS for s in sources[program]}):
                 obj = out / "objects" / (source.relative_to(ROOT).as_posix().replace("/", "_")[:-2] + ".o")
-                run([*driver, *CFLAGS, *debug, "-c", str(source), "-o", str(obj)])
+                run([*driver, *flags, "-c", str(source), "-o", str(obj)])
                 objects[source] = obj
+            link = startup_flags.link_flags(args.mode == "release")
+            if args.mode == "release":
+                link.append("-Wl,--strip-all")
             for program in PROGRAMS:
                 target = out / "stage/bin" / program
-                run([*driver, *[str(objects[s]) for s in sources[program]], "-o", str(target)])
+                run([*driver, *link, *[str(objects[s]) for s in sources[program]], "-o", str(target)])
                 target.chmod(0o755)
                 manifest["elf"][program] = inspect_elf(target, args.arch)
                 manifest["files"][f"stage/bin/{program}"] = digest(target)

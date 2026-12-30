@@ -17,7 +17,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'scripts')]
 from build_musl_probe import admit_musl_build
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES, validate_sdk
 from qemu_distro import command_for
 
 QEMU = {'x86_64': 'qemu-system-x86_64', 'aarch64': 'qemu-system-aarch64',
@@ -113,8 +113,8 @@ def main():
         if sha(sdk / 'manifest.json') != args.sdk_manifest_sha256:
             raise ValueError('explicit SDK manifest differs')
         manifest = validate_sdk(sdk, args.arch, 'debug', compiler)
-        if manifest['abi_version'] != 52:
-            raise ValueError('candidate requires explicit experimental ABI52')
+        if manifest['abi_version'] != MODULE_ABI:
+            raise ValueError(f'candidate requires explicit experimental ABI{MODULE_ABI}')
         retained_sdk = out / 'sdk'
         for name, expected in {**manifest['files'], 'manifest.json': args.sdk_manifest_sha256}.items():
             copy(sdk / name, retained_sdk / name, expected)
