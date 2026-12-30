@@ -5,6 +5,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
+from kernel_sdk import MODULE_ABI
 sys.path.insert(0, str(ROOT / 'tests/tools'))
 import native_directed_signals_evidence as evidence
 from test_native_signal_delivery_x86_64 import frames, stacks, IMAGE
@@ -39,7 +40,7 @@ class DirectedEvidence(unittest.TestCase):
             for newline in (b'\n', b'\r\n'):
                 with self.subTest(arch=arch, newline=newline):
                     result = validate([p.replace(b'\n', newline) for p in fixture(arch)], arch)
-                    self.assertEqual((result['runs'], result['sdk_abi'], result['minimum_leases_per_run']), (2, 31, 19))
+                    self.assertEqual((result['runs'], result['sdk_abi'], result['minimum_leases_per_run']), (2, MODULE_ABI, 19))
                     self.assertEqual(result['image_publications_per_run'], 1)
                     self.assertFalse(result['process_directed_kill'])
                     self.assertFalse(result['blocked_wait_interruption'])

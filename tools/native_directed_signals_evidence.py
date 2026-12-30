@@ -1,7 +1,7 @@
-"""SDK31 directed signal guest evidence; parsing alone does not execute delivery."""
+"""SDK directed signal guest evidence; parsing alone does not execute delivery."""
 import json
 import re
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES, validate_sdk
 from object_pressure_evidence import decode_frames, failure_line as general_failure, require_hash, relative_file
 from entry_stack_evidence import decode_stacks, COUNTERS
 from native_signal_delivery_x86_64_evidence import IMAGE, validate_command, incidental_events
@@ -37,8 +37,8 @@ def admit_sdk(sdk, expected, arch, mode, compiler, compiler_hash):
     for name in manifest['files']:
         relative_file(sdk,name)
     manifest = validate_sdk(sdk,arch,mode,compiler)
-    if manifest['abi_version'] != 31 or manifest['compiler'].get('family') != 'gcc':
-        raise ValueError('directed-signal execution requires SDK31 GCC ABI')
+    if manifest['abi_version'] != MODULE_ABI or manifest['compiler'].get('family') != 'gcc':
+        raise ValueError(f'directed-signal execution requires SDK{MODULE_ABI} GCC ABI')
     return manifest
 
 def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end, native_begin, arch, kind='directed-signals'):
@@ -106,7 +106,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
         if delta['reservations']<minimum or delta['releases']<minimum or delta['syscalls']<=0 or delta['activations']<=0 or delta['faults']:
             raise ValueError('directed signal command lacks fresh owned entries or has a captured fault')
         commands.append(delta);previous_frame=frame;previous_stack=stack
-    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=31,minimum_leases_per_run=19,
+    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=MODULE_ABI,minimum_leases_per_run=19,
                 image_publications_per_run=1,scope='actual-user-private-directed-signals',
                 cases=9,cross_process_allowed=6,permission_denied=3,handlers=5,
                 masked=1,coalesced=1,sender_snapshot=1,zero=9,zombie=9,reaped=9,

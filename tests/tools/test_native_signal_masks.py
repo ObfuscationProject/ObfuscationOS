@@ -4,6 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from kernel_sdk import MODULE_ABI
 from native_signal_masks_evidence import decode_stacks, validate_execution, MARKER, EXEC_MARKERS, admit_sdk
 from object_pressure_evidence import ARCH_TRIPLES
 
@@ -300,13 +301,13 @@ class SignalMarkerEvidence(unittest.TestCase):
 
 
 class SdkAdmission(unittest.TestCase):
-    def test_requires_exact_sdk31_gcc_even_after_shared_admission(self):
+    def test_requires_exact_current_sdk_gcc_even_after_shared_admission(self):
         from unittest.mock import patch
-        for version, family in ((28, 'gcc'), (29, 'gcc'), (30, 'gcc'), (32, 'gcc'), (31, 'clang')):
+        for version, family in ((28, 'gcc'), (29, 'gcc'), (30, 'gcc'), (32, 'gcc'), (MODULE_ABI, 'clang')):
             with self.subTest(version=version, family=family), patch('native_signal_masks_evidence.admit_common_sdk', return_value={'abi_version': version, 'compiler': {'family': family}}), self.assertRaises(ValueError):
                 admit_sdk(None, None, None, None, None, None)
-        with patch('native_signal_masks_evidence.admit_common_sdk', return_value={'abi_version': 31, 'compiler': {'family': 'gcc'}}):
-            self.assertEqual(admit_sdk(None, None, None, None, None, None)['abi_version'], 31)
+        with patch('native_signal_masks_evidence.admit_common_sdk', return_value={'abi_version': MODULE_ABI, 'compiler': {'family': 'gcc'}}):
+            self.assertEqual(admit_sdk(None, None, None, None, None, None)['abi_version'], MODULE_ABI)
 
 
 if __name__ == '__main__':

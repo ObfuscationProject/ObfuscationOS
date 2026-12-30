@@ -123,7 +123,11 @@ int run_window(gui_window* window)
     press(a, 33, 0);
     draw(a, &canvas);
     assert(v->zoom < fit_zoom && v->width == 360 && v->top > GUI_CONTENT_Y + 42);
+    /* A new direction supersedes even a completed but undispatched scan. */
+    click(a, PREVIOUS);
     click(a, NEXT);
+    finish(a);
+    assert(strstr(v->path, "a.txt") && v->picture.width == 16 && a->job.work.run);
     finish(a);
     assert(strstr(v->path, "c.data") && v->picture.width == 2 && v->picture.height == 1);
     press(a, 2, 0);

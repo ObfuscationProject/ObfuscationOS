@@ -1,4 +1,5 @@
 """Strict all-ten SDK automatic SIGPIPE execution collector; host/model/static evidence stays separate."""
+from kernel_sdk import MODULE_ABI
 import re
 from native_signal_sleep_evidence import admit_sdk
 from object_pressure_evidence import failure_line as general_failure,decode_frames
@@ -107,7 +108,7 @@ def _validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_en
         if delta['reservations']<minimum or delta['releases']<minimum or delta['syscalls']<=0 or delta['activations']<=0 or delta['faults']:
             raise ValueError('automatic SIGPIPE command lacks fresh owned entries or has a captured fault')
         commands.append(delta);previous_frame=frame;previous_stack=stack
-    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=31,minimum_leases_per_run=leases,
+    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=MODULE_ABI,minimum_leases_per_run=leases,
                 image_publications_per_run=1,scope='actual-user-private-pipe-sigpipe-signals',
                 observations=observations,owned_completed_pipe_write=True,blocked_wait_interruption=False,
                 process_directed_kill=False,caught_restart=False,temporary_masks=False,full_exec_replacement=False,

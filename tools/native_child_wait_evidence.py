@@ -1,4 +1,5 @@
 """Strict all-ten private child wait raw/libc execution collector."""
+from kernel_sdk import MODULE_ABI
 import re
 from native_signal_sleep_evidence import admit_sdk
 from object_pressure_evidence import failure_line as general_failure,decode_frames
@@ -364,7 +365,7 @@ def _validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_en
         if delta['reservations']<minimum or delta['releases']<minimum or delta['syscalls']<=0 or delta['activations']<=0 or delta['faults']:
             raise ValueError('child wait smoke command lacks fresh owned entries or has a captured fault')
         commands.append(delta);previous_frame=frame;previous_stack=stack
-    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=31,minimum_leases_per_run=leases,
+    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=MODULE_ABI,minimum_leases_per_run=leases,
                 image_publications_per_run=13 if arch in ('arm32','ppc') else 9,scope='actual-user-private-child-wait-signals',
                 observations=observations,owned_child_continuation=True,blocked_wait_interruption=True,
                 process_directed_kill=False,caught_restart=True,temporary_masks=False,full_exec_replacement=True,

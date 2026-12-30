@@ -8,6 +8,7 @@
 #include <string.h>
 
 extern unsigned disk_model_count;
+extern int disk_model_offline, disk_model_wait, disk_model_failure;
 
 static void picture(struct disks* d, const char* dir, const char* name)
 {
@@ -80,6 +81,32 @@ int main(int argc, char** argv)
         disks_refresh(&d);
         disks_tick(d.app, 1, &d);
         assert(d.selected == -1 && !d.count && ak_focused(d.app) == d.refresh);
+        disk_model_offline = 1;
+        disks_refresh(&d);
+        assert(!d.busy && d.selected == -1 && !strcmp(ak_text(d.status), disk_message(DISK_OFFLINE, zh)));
+        disk_model_offline = 0;
+        disk_model_wait = 1;
+        disk_model_count = 4;
+        disks_refresh(&d);
+        disks_tick(d.app, 1, &d);
+        assert(d.busy && !d.count);
+        disk_model_wait = 0;
+        disk_model_failure = DISK_OFFLINE;
+        disks_tick(d.app, 1, &d);
+        assert(!d.busy && !d.count && d.selected == -1);
+        disk_model_failure = DISK_CONFIRM;
+        disks_refresh(&d);
+        disks_tick(d.app, 1, &d);
+        assert(!d.busy && !d.count && !d.commit_at && !d.committed);
+        disk_model_failure = 0;
+        struct disk_row row = {.name = "long", .bytes = 512, .length = 512, .logical = 512};
+        memset(row.name, 'a', sizeof(row.name) - 1);
+        assert(disks_append(&d, &row));
+        row.start = 1;
+        assert(!disks_append(&d, &row));
+        row.start = 0;
+        memset(row.name, 'b', sizeof(row.name));
+        assert(!disks_append(&d, &row));
         ak_destroy(d.app);
         free(d.rows);
     }

@@ -7,14 +7,14 @@
  * OKLR1 records) and its rotated file, and every FILE given; --source picks
  * the one shown first (0 kernel, 1 system, 2 previous, 3.. the files). In
  * follow mode (the default; Ctrl+Shift+F or the button toggles it) the shown
- * source is checked every --interval ms (500) and reread when its size
- * changed, keeping the newest lines in view. Ctrl+R rereads, Ctrl+Q quits.
+ * source is checked every --interval ms (500) and reread when its identity, time
+ * or size changes, keeping the newest lines in view. Ctrl+R rereads, Ctrl+Q quits.
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * them):
  *   OK_LOGS async     file results take effect at OK_LOGS ev=N complete
  *   OK_LOGS ready window=WxH font=PX files=HEX,...|- language=0|1 title=HEX (1: Chinese)
- *   OK_LOGS io=size path=HEX result=E size=N
+ *   OK_LOGS io=size path=HEX result=E size=N stamp=DEVICE,INODE,GENERATION,SEC,NSEC
  *   OK_LOGS io=read path=HEX result=E bytes=N data=HEX|-
  *   OK_LOGS ev=N key=... | button=... | wheel=... | tick | select=S
  *   OK_LOGS frame=F events=N source=S lines=L focus=F digest=0x...
@@ -72,11 +72,23 @@ static char* hex_of(const void* data, size_t length)
     return hex;
 }
 
-static int real_size(void* context, const char* path, unsigned long long* size)
+static int real_size(void* context, const char* path, unsigned long long* size, logs_identity* identity)
 {
     (void)context;
     struct stat status;
     int error = stat(path, &status) ? errno : 0;
+    if (!error)
+    {
+        *identity = (logs_identity){
+            .device = status.st_dev,
+            .inode = status.st_ino,
+#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+            .generation = status.st_gen,
+#endif
+            .seconds = status.st_mtim.tv_sec,
+            .nanoseconds = status.st_mtim.tv_nsec
+        };
+    }
     *size = error ? 0 : (unsigned long long)status.st_size;
     return error;
 }
@@ -98,11 +110,17 @@ static void report_log(const logs_request* r)
     {
         const char* path = r->source.paths[i];
         char* path_hex = hex_of(path, strlen(path));
+        logs_identity stamp = r->errors[i] ? (logs_identity){0} : r->identity;
         gui_report(
-            "OK_LOGS io=size path=%s result=%d size=%llu\n",
+            "OK_LOGS io=size path=%s result=%d size=%llu stamp=%llu,%llu,%llu,%lld,%lld\n",
             path_hex ? path_hex : "",
             r->errors[i],
-            r->errors[i] ? 0 : r->size
+            r->errors[i] ? 0 : r->size,
+            stamp.device,
+            stamp.inode,
+            stamp.generation,
+            stamp.seconds,
+            stamp.nanoseconds
         );
         free(path_hex);
     }

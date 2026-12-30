@@ -94,8 +94,11 @@ class FontSetTests(unittest.TestCase):
             self.assertEqual(english.lower().count("press enter"), chinese.count("Enter"), english)
         self.assertIn("EXEC=/bin/wledit --guide", (build_desktop.ENTRIES / "help.desktop").read_text().splitlines())
         editor = (ROOT / "apps/gui/editor/main.c").read_text()
+        self.assertIn("gui_text(EDITOR_GUIDE_EN, EDITOR_GUIDE_ZH)", editor)
+        header = (ROOT / "apps/gui/editor/editor.h").read_text()
         for name in pages:
-            self.assertIn(f'"/usr/share/desktop-apps/{name}"', editor)
+            locale = name[6:8].upper()
+            self.assertIn(f'#define EDITOR_GUIDE_{locale} "/usr/share/desktop-apps/{name}"', header)
         for native in (True, False):
             sources = build_desktop.source_hashes(native)
             for path in (build_desktop.GUIDE, build_desktop.GUIDE_ZH):
@@ -730,6 +733,14 @@ class ReadTests(unittest.TestCase):
     def test_proc_reads(self):
         self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c", "lib/gui/edit.c", "lib/gui/utf8.c")
 
+    def test_viewer_scan(self):
+        self.run_model("tests/desktop/viewer_scan.c", "apps/gui/viewer/viewer.c", "lib/image/probe.c",
+                       "-Wl,--wrap=opendir,--wrap=readdir,--wrap=dirfd,--wrap=closedir,"
+                       "--wrap=fstatat,--wrap=open,--wrap=read,--wrap=close")
+
+    def test_terminal_stream(self):
+        self.run_model("tests/desktop/terminal_stream.c", "apps/gui/terminal/vt.c", "lib/gui/utf8.c")
+
     def test_terminal_read(self):
         self.run_model("tests/desktop/pty_read_tests.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
                        "apps/gui/terminal/view.c", "apps/gui/terminal/search.c", "lib/gui/find.c", "lib/gui/widget.c", "lib/gui/keymap.c",
@@ -1031,6 +1042,8 @@ class RegistryTests(unittest.TestCase):
         script, _ = ds.app_script(logs, "OK_LOGS")
         self.assertEqual(script, ["logs 600 420 14 4c6f6773", "open 2f61", "select 3", "size 0 5", "read 0 61", "tick",
                                   "frame 1 2 00000002 0"])
+        stamped, _ = ds.app_script(logs.replace("size=5", "size=5 stamp=1,2,3,-4,5"), "OK_LOGS")
+        self.assertEqual(stamped[3], "size 0 5 1,2,3,-4,5")
         self.assertEqual(ds.client_digests(text + logs), {"00000001", "00000002"})
         # A live view can end inside a line: it does not count yet.
         partial = text + "OK_FILES io=open path=2f72"

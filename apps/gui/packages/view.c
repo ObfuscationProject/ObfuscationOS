@@ -172,6 +172,37 @@ static int addition(struct package* row, const char* value)
     return 0;
 }
 
+/* Apply reports one completion per reviewed package, in request order. */
+static int completion(const struct packages* p, const char* line, const char* op)
+{
+    if (p->repairing)
+    {
+        return !strcmp(op, "recover")
+               && (!strcmp(line, "OK_PKG op=recover state=clean") || !strncmp(line, "OK_PKG op=recover action=", 25));
+    }
+    int end = 0;
+    if (p->update_index)
+    {
+        return sscanf(line, "OK_PKG op=update serial=%*10[0-9]%n", &end) == 0 && end && !line[end];
+    }
+    char name[25];
+    if (sscanf(line, "OK_PKG op=%*s name=%24[a-z0-9_+-]%n", name, &end) != 1 || (line[end] && line[end] != ' '))
+    {
+        return 0;
+    }
+    int skip = p->done;
+    for (int i = 0; i < p->count; i++)
+    {
+        if (packages_chosen(p, i) && !skip--)
+        {
+            const struct package* row = p->items + i;
+            const char* expected = row->kind == INSTALLED ? "remove" : row->kind == INSTALL ? "install" : "upgrade";
+            return !strcmp(op, expected) && !strcmp(name, row->name);
+        }
+    }
+    return 0;
+}
+
 void packages_record(void* user, const char* text, size_t length)
 {
     struct packages* p = user;
@@ -199,8 +230,10 @@ void packages_record(void* user, const char* text, size_t length)
         }
         else if (!strncmp(line, "OK_PKG_SOURCE ", 14))
         {
+            int end = 0;
             p->invalid |=
-                sscanf(line, "OK_PKG_SOURCE download=%9u space=%9u", &p->index_download, &p->index_space) != 2;
+                sscanf(line, "OK_PKG_SOURCE download=%9u space=%9u%n", &p->index_download, &p->index_space, &end) != 2
+                || !end || line[end] || strpbrk(line, "+-") != NULL;
         }
         else if (!strncmp(line, "OK_PKG_ITEM ", 12))
         {
@@ -225,8 +258,17 @@ void packages_record(void* user, const char* text, size_t length)
     else
     {
         char phase[16];
-        if (sscanf(line, "OK_PKG_PROGRESS phase=%15s name=%24s", phase, p->active) == 2)
+        if (!strncmp(line, "OK_PKG_PROGRESS ", 16))
         {
+            char name[25];
+            int end = 0;
+            if (sscanf(line, "OK_PKG_PROGRESS phase=%15s name=%24[a-zA-Z0-9_+-]%n", phase, name, &end) != 2 || line[end]
+                || (strcmp(phase, "download") && strcmp(phase, "commit") && strcmp(phase, "check")))
+            {
+                p->invalid = 1;
+                return;
+            }
+            strcpy(p->active, name);
             if (!strcmp(phase, "commit") && p->done + 1 == p->total)
             {
                 p->final_commit = 1;
@@ -239,13 +281,19 @@ void packages_record(void* user, const char* text, size_t length)
                        : !strcmp(phase, "commit") ? gui_text("Applying changes", "正在应用更改")
                                                   : gui_text("Checking", "正在检查");
         }
-        else if (sscanf(line, "OK_PKG op=%15s", phase) == 1 && p->done < p->total)
+        else if (sscanf(line, "OK_PKG op=%15s", phase) == 1)
         {
             /* A writer can finish an earlier transaction before our batch. */
-            if (p->repairing == !strcmp(phase, "recover"))
+            if (!p->repairing && !strcmp(phase, "recover"))
             {
-                ++p->done;
+                return;
             }
+            if (p->done >= p->total || !completion(p, line, phase))
+            {
+                p->invalid = 1;
+                return;
+            }
+            ++p->done;
         }
     }
 }

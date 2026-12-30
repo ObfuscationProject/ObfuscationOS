@@ -68,12 +68,14 @@ int tasks_parse_stat(const char* text, size_t length, unsigned long page_kb, tas
     row->files = -1;
     row->ticks = user + system;
     row->resident_kb = resident > 0 ? (unsigned long)resident * page_kb : 0;
+    size_t name_length = (size_t)(close - open - 1);
+    size_t limit = gui_cluster_floor(open + 1, name_length, sizeof(row->name) - 1);
     size_t used = 0;
-    for (const char* at = open + 1; at < close && used + 1 < sizeof(row->name); ++at)
+    for (const char* at = open + 1; used < limit; ++at)
     {
         row->name[used++] = (unsigned char)*at < 0x20 || *at == 0x7f ? '?' : *at;
     }
-    row->name[gui_cluster_floor(row->name, used, used)] = 0;
+    row->name[used] = 0;
     return 0;
 }
 
@@ -545,7 +547,9 @@ static int parse_row(const char* line, tasks_row* row)
         return -1;
     }
     row->files = -1;
-    snprintf(row->name, sizeof(row->name), "%s", line + at);
+    size_t n = gui_cluster_floor(line + at, strlen(line + at), sizeof(row->name) - 1);
+    memcpy(row->name, line + at, n);
+    row->name[n] = 0;
     return 0;
 }
 

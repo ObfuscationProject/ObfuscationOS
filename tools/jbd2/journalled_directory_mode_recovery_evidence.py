@@ -1,13 +1,14 @@
 """Strict native recovery transcript/disk oracle; execution is bound by the outer capture."""
 import hashlib
 import re
+from native_support import MODULE_ABI
 import struct
 from admit_linux_fixture import checksum
 from journalled_mode_image import extract_volume, inode_metadata
 
 N=r'(0|[1-9][0-9]*)'
 PATTERNS={
-'begin':r'JDREC_FIXTURE_BEGIN scope=actual-musl-user-mode sdk=31 sdk-only=1 uid=1000',
+'begin':rf'JDREC_FIXTURE_BEGIN scope=actual-musl-user-mode sdk={MODULE_ABI} sdk-only=1 uid=1000',
 'owner':r'JDREC_OWNER acquired=1 aliases=excluded mount=none',
 'io':rf'JDREC_IO ordinal={N} kind=(write|flush) sector={N} bytes={N} crc32c={N} status={N}',
 'recovered':rf'JDREC_RECOVERY_PASS clean={N} empty={N} actions={N} checked={N} reads={N} writes={N} flushes={N} sequence={N} home=1 journal=1 filesystem=1',

@@ -1,4 +1,5 @@
 """Private architecture-specific signal evidence; parsers do not execute handlers."""
+from kernel_sdk import MODULE_ABI
 from bisect import bisect_left, bisect_right
 import re
 from native_child_events import normalize_transcript, WAIT as CHILD_WAIT
@@ -358,8 +359,8 @@ def admit_sdk(sdk, expected, arch, mode, compiler, compiler_hash):
     if arch not in ('i386', 'x86_64', 'aarch64', 'arm32', 'rv32', 'rv64', 'loongarch64', 'mips', 'mips64', 'ppc') or mode != 'debug':
         raise ValueError('private delivery requires i386/x86_64/AArch64/ARM32/RV32/RV64/LoongArch64/MIPS o32/MIPS64 n64/PPC32 e500v2 Debug')
     manifest = admit_common_sdk(sdk, expected, arch, mode, compiler, compiler_hash)
-    if manifest.get("abi_version") != 31 or manifest.get("compiler", {}).get("family") != "gcc":
-        raise ValueError("private delivery fixture requires SDK31 GCC ABI")
+    if manifest.get("abi_version") != MODULE_ABI or manifest.get("compiler", {}).get("family") != "gcc":
+        raise ValueError(f"private delivery fixture requires SDK{MODULE_ABI} GCC ABI")
     return manifest
 
 

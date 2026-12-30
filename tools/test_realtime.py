@@ -15,6 +15,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent/'jbd2'))
 from native_support import ARCH_TRIPLES, QEMU, snapshot_sdk, machine, boot, validate_sdk
+from kernel_sdk import MODULE_ABI
 
 ROOT = Path(__file__).resolve().parents[1]
 POSITIVE = {'arm32', 'aarch64', 'rv32', 'rv64'}
@@ -48,7 +49,7 @@ def main():
         prefix = args.toolchain.resolve()/'bin'/(ARCH_TRIPLES[args.arch]+'-')
         cxx, ar, objcopy = [Path(str(prefix)+suffix) for suffix in ('g++','ar','objcopy')]
         sdk = out/'sdk'; manifest, sdk_sha = snapshot_sdk(args.kernel_sdk, sdk, args.arch, cxx, args.mode)
-        if manifest['abi_version'] != 31: raise ValueError('exact SDK31 required')
+        if manifest['abi_version'] != MODULE_ABI: raise ValueError(f'exact SDK{MODULE_ABI} required')
         if not {'include/ok/time/epoch.hpp','include/ok/time/rtc.hpp','include/ok/arch/realtime.hpp'}.issubset(manifest['files']):
             raise ValueError('missing epoch SDK interfaces')
         if '-frtti' not in manifest['cxxflags'] or '-fno-rtti' in manifest['cxxflags']: raise ValueError('RTTI contract')

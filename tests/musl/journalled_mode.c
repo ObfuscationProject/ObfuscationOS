@@ -106,7 +106,7 @@ int main(void)
     CHECK((uid == 0 || uid == 1000) && geteuid() == uid && getgid() == uid && getegid() == uid);
     chmod_probe_text("JMODE_USER_BEGIN uid=");
     chmod_probe_unsigned(uid);
-    chmod_probe_text(" sdk=31 scope=actual-musl-syscalls\n");
+    chmod_probe_text(" scope=actual-musl-syscalls\n");
     const int negative_clock = now().tv_sec < 0;
     struct statx before = query(AT_FDCWD, "/journal/seed", 0);
     CHECK(before.stx_mode == (S_IFREG | 0600) && before.stx_uid == 1000 && before.stx_gid == 1001);

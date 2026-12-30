@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare a pinned SDK31 stat image with a disposable readonly Linux guest."""
+"""Compare a pinned SDK stat image with a disposable readonly Linux guest."""
 from pathlib import Path
 import argparse
 import contextlib
@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/jbd2'))
 from create_linux_fixture import cpio
 from native_support import boot
+from kernel_sdk import MODULE_ABI
 
 ARCHES = ('i386', 'x86_64', 'aarch64', 'arm32', 'rv64', 'rv32', 'loongarch64', 'mips', 'mips64', 'ppc')
 SOURCES = ('tests/linux/linux_stat_reference_init.c', 'tools/check_linux_stat_linux.py',
@@ -70,7 +71,7 @@ def linux_statx(data):
         value[name + '_s'], value[name + '_ns'] = struct.unpack_from('<qI', data, at)
         if value[name + '_ns'] >= 1000000000:
             raise ValueError('Linux returned unnormalized nanoseconds')
-    # These fields are recorded, not equated to the deliberately smaller SDK31 contract.
+    # These fields are recorded, not equated to the deliberately smaller SDK contract.
     extra = dict(mask=u32(0), attributes=u64(8), attributes_mask=u64(56),
                  mount_id=u64(144), birthtime=list(struct.unpack_from('<qI', data, 80)))
     return value, extra
@@ -112,7 +113,7 @@ def parse_linux(text, expected):
             values, extra = linux_statx(bytes.fromhex(match[2]))
             want = {**expected[match[1]], 'dev_major': dev[0], 'dev_minor': dev[1]}
             if values != want:
-                raise ValueError('Linux raw statx differs from image/SDK31: ' + match[1])
+                raise ValueError(f'Linux raw statx differs from image/SDK{MODULE_ABI}: ' + match[1])
             snapshots[match[1]], extras[match[1]] = values, extra
     if set(fields) != {(name, api) for name in expected for api in APIS} or set(snapshots) != set(expected):
         raise ValueError('incomplete Linux comparison matrix')
@@ -123,7 +124,7 @@ def parse_linux(text, expected):
                 linux_device=dict(major=dev[0], minor=dev[1], source='mounted virtio block device rdev'),
                 core_fields=snapshots, linux_additional_fields=extras,
                 device_comparison='mount-local identity validated separately; no cross-kernel device-number equality',
-                linux_additional_fields_comparison='recorded only; SDK31 intentionally projects BASIC_STATS only')
+                linux_additional_fields_comparison=f'recorded only; SDK{MODULE_ABI} intentionally projects BASIC_STATS only')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -143,7 +144,7 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    report = dict(status='running', scope='actual-Linux-readonly-SDK31-stat-reference', sdk_abi=31,
+    report = dict(status='running', scope=f'actual-Linux-readonly-SDK{MODULE_ABI}-stat-reference', sdk_abi=MODULE_ABI,
                   host_mounts=False, host_clock_changes=False, physical=False, linux_guest_boots=0,
                   guest_parallelism=1, linux_reference_architecture='x86_64',
                   linux_source_provenance='not-established', commands=[])
@@ -167,19 +168,19 @@ def main():
         native = args.native_evidence.resolve()
         receipt_path = native / 'result.json'
         if sha(receipt_path) != args.native_result_sha256:
-            raise ValueError('explicit SDK31 result pin mismatch')
+            raise ValueError(f'explicit SDK{MODULE_ABI} result pin mismatch')
         receipt = json.loads(receipt_path.read_text())
-        if (receipt.get('status') != 'passed' or receipt.get('sdk_abi') != 31 or
+        if (receipt.get('status') != 'passed' or receipt.get('sdk_abi') != MODULE_ABI or
                 receipt.get('architecture') not in ARCHES or receipt.get('mode') not in ('debug', 'release') or
                 receipt.get('policy') not in ('maintained', 'readonly') or
                 receipt.get('native_execution') is not True or receipt.get('musl_execution') is not True or
                 receipt.get('linux_stat') != 'qualified'):
-            raise ValueError('source result is not qualified actual SDK31 user execution')
+            raise ValueError(f'source result is not qualified actual SDK{MODULE_ABI} user execution')
         sdk = native / 'sdk'
         if sha(sdk / 'manifest.json') != args.sdk_manifest_sha256 or receipt.get('sdk_manifest_sha256') != args.sdk_manifest_sha256:
             raise ValueError('explicit source SDK manifest pin mismatch')
         manifest = json.loads((sdk / 'manifest.json').read_text())
-        if (manifest.get('schema') != 1 or manifest.get('abi_version') != 31 or
+        if (manifest.get('schema') != 1 or manifest.get('abi_version') != MODULE_ABI or
                 manifest.get('arch') != receipt['architecture'] or manifest.get('mode') != receipt['mode']):
             raise ValueError('source SDK architecture/mode/ABI mismatch')
         for name, expected in manifest['files'].items():
@@ -205,7 +206,7 @@ def main():
         facts = oracle.validate(serial.read_text(), initial.read_bytes(), final.read_bytes(), receipt['architecture'],
                                 receipt['policy'], receipt['epoch_seconds'])
         if json.loads(json.dumps(facts)) != receipt['evidence'] or facts['snapshot_count'] != 9:
-            raise ValueError('independent SDK31 snapshot/raw-image reparse differs')
+            raise ValueError(f'independent SDK{MODULE_ABI} snapshot/raw-image reparse differs')
         expected_nodes = {name: normalize(facts['raw_nodes'][name]) for name in image_module.PATHS}
         sdk_devices = set()
         for line in serial.read_text().splitlines():
@@ -213,7 +214,7 @@ def main():
             if match:
                 sdk_devices.add(tuple(oracle.decode_statx(bytes.fromhex(match[2]), receipt['architecture'])['device']))
         if len(sdk_devices) != 1 or (0, 0) in sdk_devices:
-            raise ValueError('SDK31 device identity is not stable/nonzero')
+            raise ValueError(f'SDK{MODULE_ABI} device identity is not stable/nonzero')
         report.update(native_evidence=str(native), native_result_sha256=args.native_result_sha256,
                       native_architecture=receipt['architecture'], native_mode=receipt['mode'],
                       epoch=receipt['epoch'], epoch_seconds=receipt['epoch_seconds'], policy=receipt['policy'],

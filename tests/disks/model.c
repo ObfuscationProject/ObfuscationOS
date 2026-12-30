@@ -44,6 +44,7 @@ static const struct disk_row rows[] = {
 };
 
 unsigned disk_model_count = 4;
+int disk_model_offline, disk_model_wait, disk_model_failure;
 
 uint64_t disk_now(void)
 {
@@ -57,6 +58,10 @@ void disk_close(struct disk_client* c)
 
 int disk_start(struct disk_client* c, const struct disk_request* r)
 {
+    if (disk_model_offline)
+    {
+        return DISK_OFFLINE;
+    }
     *c = (struct disk_client){.request = *r, .fd = 10};
     return DISK_OK;
 }
@@ -66,6 +71,14 @@ int disk_next(struct disk_client* c)
     if (c->request.action)
     {
         return c->used++ ? -1 : DISK_CONFIRM;
+    }
+    if (disk_model_wait)
+    {
+        return -1;
+    }
+    if (disk_model_failure && c->used == 1)
+    {
+        return disk_model_failure;
     }
     if (c->used >= disk_model_count)
     {

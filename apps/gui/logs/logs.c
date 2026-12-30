@@ -47,6 +47,10 @@ static int hex_value(const char* text, size_t digits, unsigned long long* value)
 
 size_t logs_decode_line(const char* line, size_t length, char* out, size_t capacity)
 {
+    if (!capacity)
+    {
+        return 0;
+    }
     unsigned long long sequence, ms, pid;
     /* OKLR1 SEQ16 MS16 PID8 UID8 GID8 LEN PAYLOAD #SUM8: the sequence at 6,
      * milliseconds at 23, PID at 40, three decimal length digits at 67 and
@@ -81,7 +85,7 @@ size_t logs_decode_line(const char* line, size_t length, char* out, size_t capac
             gui_text("-- log continues after record #%llu --", "—— 日志从第 %llu 条之后继续 ——"),
             sequence
         );
-        return used > 0 ? (size_t)used : 0;
+        return used > 0 ? strlen(out) : 0;
     }
     size_t at = 0;
     for (size_t index = 0; index < length && at + 1 < capacity; ++index)
@@ -226,8 +230,18 @@ static void load(logs_app* app, const char* data, size_t length, int decode)
     /* The extra byte is the previous newline or part of a line that started earlier. */
     if (length > LOGS_TAIL_BYTES)
     {
-        const char* newline = memchr(data, '\n', length);
-        start = newline ? (size_t)(newline - data) + 1 : length;
+        start = length - LOGS_TAIL_BYTES - 1;
+        const char* newline = memchr(data + start, '\n', LOGS_TAIL_BYTES + 1);
+        if (!newline || newline == data + length - 1)
+        {
+            /* A single long line still has a tail. Never interpret a fragment as a record. */
+            start = length - (newline != NULL) - (LINE_BYTES - 1);
+            decode = 0;
+        }
+        else
+        {
+            start = (size_t)(newline - data) + 1;
+        }
     }
     char decoded[LINE_BYTES];
     for (size_t at = start; at < length;)
@@ -236,6 +250,18 @@ static void load(logs_app* app, const char* data, size_t length, int decode)
         size_t line_length = end ? (size_t)(end - (data + at)) : length - at;
         size_t used = decode ? logs_decode_line(data + at, line_length, decoded, sizeof(decoded))
                              : logs_plain_line(data + at, line_length, decoded, sizeof(decoded));
+        /* Keep binary bytes and split UTF-8 sequences out of labels and search. */
+        for (size_t pos = 0; pos < used;)
+        {
+            uint32_t cp;
+            size_t n = gui_utf8_next(decoded + pos, used - pos, &cp);
+            if ((cp >= 127 && cp < 160)
+                || (cp == GUI_REPLACEMENT && (n != 3 || memcmp(decoded + pos, "\xef\xbf\xbd", 3))))
+            {
+                memset(decoded + pos, '.', n);
+            }
+            pos += n;
+        }
         if (app->line_count == LOGS_MAX_LINES)
         {
             free(app->lines[0]);
@@ -277,12 +303,15 @@ static void read_source(void* context)
     for (; r->index < r->source.path_count; ++r->index)
     {
         const char* path = r->source.paths[r->index];
-        r->errors[r->index] = app->io.size(app->io.context, path, &r->size);
+        r->errors[r->index] = app->io.size(app->io.context, path, &r->size, &r->identity);
         if (r->errors[r->index])
         {
             continue;
         }
-        if (r->size == r->previous_size && !strcmp(r->previous, path))
+        const logs_identity *old = &r->previous_identity, *now = &r->identity;
+        if (r->size == r->previous_size && !strcmp(r->previous, path) && old->device == now->device
+            && old->inode == now->inode && old->generation == now->generation && old->seconds == now->seconds
+            && old->nanoseconds == now->nanoseconds)
         {
             return;
         }
@@ -383,6 +412,7 @@ static void refreshed(void* context, int start_error)
         free(r->data);
         snprintf(app->path, sizeof(app->path), "%s", source->paths[index]);
         app->size = size;
+        app->identity = r->identity;
         app->known_size = 1;
         snprintf(
             status,
@@ -442,6 +472,7 @@ static void refresh(logs_app* app, int force)
     {
         strcpy(r->previous, app->path);
         r->previous_size = app->size;
+        r->previous_identity = app->identity;
     }
     app->pending = 1;
     gui_io_submit(app->io.queue, (gui_io_work){read_source, refreshed, app});

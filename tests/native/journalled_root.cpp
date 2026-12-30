@@ -1,6 +1,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/arch/realtime.hpp>
 #include <ok/core/entry.hpp>
+#include <ok/core/module.hpp>
 #include <ok/fs/ext4/mount.hpp>
 #include <ok/fs/ext4/txn.hpp>
 #include <ok/user/runtime.hpp>
@@ -266,7 +267,7 @@ public:
                 && transport.flushes == recovered_flushes + mutations * 9 + 2,
             "bounded mutations and user fsync calls"
         );
-        // SDK34 retains PID 1 as a terminal diagnostic even when a fixture
+        // The kernel retains PID 1 as a terminal diagnostic even when a fixture
         // reaper owns it; the exit state is observed, but reaping is denied.
         auto waited = kernel_->scheduler().wait_process(reaper_, pid_);
         check(!waited && waited.status().code() == StatusCode::busy, "init retained for recovery diagnosis");
@@ -434,7 +435,9 @@ extern "C" Status ok_boot_filesystem(fs::VirtualFileSystem& vfs)
 extern "C" [[noreturn]] void kernel_main()
 {
     ok_platform_console_init();
-    emit("JROOT_FIXTURE_BEGIN scope=actual-musl-user-mode sdk=34 sdk-only=1 root=disk");
+    emit("JROOT_FIXTURE_BEGIN scope=actual-musl-user-mode");
+    field("sdk", kernel_module_abi_version);
+    emit(" sdk-only=1 root=disk");
     field("uid", JROOT_UID);
     emit("\n");
     check(user::native::prepare_memory().ok(), "native memory preparation");

@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
+from kernel_sdk import MODULE_ABI
+
 QUALIFIERS = tuple(importlib.import_module(name) for name in (
     "qualify_native_init", "qualify_native_pid1", "qualify_service_graph"))
 
@@ -76,6 +78,23 @@ class NativeQualifierMetadataTests(unittest.TestCase):
         self.assertFalse(result["kernel_source_compiled"])
         self.assertEqual(result["commands"], [])
         return result
+
+    def test_source_inventory_matches_validator_abi(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inventory = root / "inventory.json"
+            files = {"init.c": "a" * 64}
+            for module, name in zip(QUALIFIERS, ("native-init", "native-pid1-supervisor")):
+                with self.subTest(name=name), patch.object(module, "source_files", return_value=files):
+                    for abi in (34, MODULE_ABI):
+                        inventory.write_text(json.dumps(dict(
+                            schema=1, scope=f"{name}-sdk{abi}-os-sources", files=files)))
+                        digest = module.sha(inventory)
+                        if abi == MODULE_ABI:
+                            self.assertEqual(module.admit_source(root, inventory, digest), files)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "wrong scope"):
+                                module.admit_source(root, inventory, digest)
 
     def test_pre_admission_failure_cannot_advertise_sdk_capabilities(self):
         for module in QUALIFIERS:

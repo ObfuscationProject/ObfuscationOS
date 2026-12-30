@@ -486,8 +486,8 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             lines.append(f"list {m.group(1)} {m.group(3) if m.group(1) == '0' else '-'}")
             io.append({"op": "list", "result": int(m.group(1)), "count": int(m.group(2))})
         elif body.startswith("io=size "):
-            m = re.match(r"io=size path=[0-9a-f]* result=(\d+) size=(\d+)$", body)
-            lines.append(f"size {m.group(1)} {m.group(2)}")
+            m = re.match(r"io=size path=[0-9a-f]* result=(\d+) size=(\d+)(?: stamp=(\d+,\d+,\d+,-?\d+,\d+))?$", body)
+            lines.append(" ".join(["size", *filter(None, m.groups())]))
         elif body.startswith("io=read "):
             m = re.match(r"io=read path=([0-9a-f]*) result=(\d+) bytes=(\d+) data=([0-9a-f]*|-)$", body)
             lines.append(f"read {m.group(2)} {m.group(4)}")

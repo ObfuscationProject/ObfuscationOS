@@ -1858,13 +1858,15 @@ struct fake_logs
 {
     const char* path;
     char data[512];
+    logs_identity identity;
     int reads, sizes, failures, error, read_error;
     char step[8];
 };
 
-static int fake_size(void* context, const char* path, unsigned long long* size)
+static int fake_size(void* context, const char* path, unsigned long long* size, logs_identity* identity)
 {
     struct fake_logs* logs = context;
+    *identity = logs->identity;
     ++logs->sizes;
     if (strcmp(path, logs->path))
     {
@@ -2743,12 +2745,18 @@ static void test_logs(gui_fontset* fonts)
     CHECK(app.line_count == 0 && strstr(app.status->text, "Kernel log unavailable") && fake.sizes == 3);
     logs_select(&app, 1);
     CHECK(app.line_count == 2 && !strcmp(app.lines[0], "#7  1.234s  pid 42: hi") && fake.reads == 1);
-    /* Follow: an unchanged size is not reread; growth is. */
+    /* Follow: skip only when size and identity are unchanged. */
     logs_tick(&app);
     CHECK(fake.reads == 1);
     strcat(fake.data, "line three\n");
     logs_tick(&app);
     CHECK(fake.reads == 2 && app.line_count == 3 && !strcmp(app.lines[2], "line three"));
+    ++fake.identity.device;
+    logs_tick(&app);
+    CHECK(fake.reads == 3);
+    ++fake.identity.generation;
+    logs_tick(&app);
+    CHECK(fake.reads == 4);
     gui_key key;
     gui_key_translate(33, GUI_MOD_CTRL | GUI_MOD_SHIFT, 1, &key); /* Ctrl+Shift+F: follow off */
     logs_key(&app, &key);

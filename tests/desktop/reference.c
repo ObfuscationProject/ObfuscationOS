@@ -29,7 +29,7 @@
  *   preview COUNT, member DIRECTORY SIZE NAME_HEX, op RESULT, events and frames as above
  * or
  *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source), language N,
- *   size RESULT N, read RESULT DATA_HEX|-, select S, tick, events and frames
+ *   size RESULT N [STAMP], read RESULT DATA_HEX|-, select S, tick, events and frames
  * or
  *   packages WIDTH HEIGHT FONT_SIZE TITLE_HEX, language N, sample HEX per record, select STATUS and frames
  * or
@@ -668,12 +668,24 @@ static int replay_list(void* context, const char* path, files_entry** entries, s
     return 0;
 }
 
-static int replay_size(void* context, const char* path, unsigned long long* size)
+static int replay_size(void* context, const char* path, unsigned long long* size, logs_identity* identity)
 {
     (void)path;
     const char* line = next_io(context, "size");
     int result;
-    if (!line || sscanf(line, "%d %llu", &result, size) != 2)
+    int fields = line ? sscanf(
+                            line,
+                            "%d %llu %llu,%llu,%llu,%lld,%lld",
+                            &result,
+                            size,
+                            &identity->device,
+                            &identity->inode,
+                            &identity->generation,
+                            &identity->seconds,
+                            &identity->nanoseconds
+                        )
+                      : 0;
+    if (fields != 2 && fields != 7)
     {
         return EIO;
     }

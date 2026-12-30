@@ -22,10 +22,16 @@
 #define LOGS_TAIL_BYTES 8192u
 #define LOGS_RETRY_TICKS 16 /* between looks for a log that is not there, in the end: 8 s */
 
+typedef struct logs_identity
+{
+    unsigned long long device, inode, generation;
+    long long seconds, nanoseconds;
+} logs_identity;
+
 typedef struct logs_io
 {
     /* 0 or an errno value. */
-    int (*size)(void* context, const char* path, unsigned long long* size);
+    int (*size)(void* context, const char* path, unsigned long long* size, logs_identity* identity);
     /* The last LOGS_TAIL_BYTES bytes plus the preceding byte if present, malloc'd. */
     int (*read)(void* context, const char* path, char** data, size_t* length);
     /* The source cannot be shown: told once, not at every look (may be NULL). */
@@ -47,6 +53,7 @@ typedef struct logs_request
     logs_source source;
     char previous[LOGS_PATH_MAX];
     unsigned long long previous_size, size;
+    logs_identity identity, previous_identity;
     int errors[3], index, read, error;
     char* data;
     size_t length;
@@ -70,6 +77,7 @@ typedef struct logs_app
     char* lines[LOGS_MAX_LINES];
     int line_count;
     unsigned long long size;
+    logs_identity identity;
     int known_size;
     int error, pause, waited; /* a source that cannot be shown: why, the ticks to the next look and those gone */
     char path[LOGS_PATH_MAX];
