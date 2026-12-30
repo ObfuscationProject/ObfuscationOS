@@ -13,6 +13,8 @@ using namespace ok::fs;
 
 // A borrowed VFS attachment cannot be retired. Keep the directory and its
 // identities permanent, and switch the provider only with no retained paths.
+// Hold pins the slot across raw requests. It is try-only and neither tag
+// collection nor interrupt service needs it. Drop identities before any I/O.
 inline std::atomic_flag changing{};
 
 struct Hold
@@ -454,6 +456,21 @@ struct Drive
         return *disks.entries[slot].device;
     }
 
+    raw::Device requests() const
+    {
+        return {device()};
+    }
+
+    Status flush_raw(bool only_dirty = true)
+    {
+        return io.flush([&] { return requests().flush(); }, only_dirty);
+    }
+
+    Status check(drivers::Medium& medium) const
+    {
+        return drivers::wait_for_slot([&] { return medium.check(); });
+    }
+
     bool allowed() const
     {
         const auto& disk = disks.entries[slot];
@@ -484,23 +501,26 @@ struct Drive
     // A reader keeps its name while cards change. The card that is there now is
     // opened only when nothing can still write what was meant for the last one:
     // no volume is mounted and nobody has the raw file.
-    void refresh()
+    Status refresh()
     {
         auto* medium = disks.entries[slot].medium;
-        if (!medium || !allowed() || mounted == (int)slot || writers.load()
-            || (info.sectors && medium->check().code() != StatusCode::no_device))
+        if (!medium || !allowed() || mounted == (int)slot || writers.load())
         {
-            return;
+            return {};
         }
         if (info.sectors)
         {
+            if (auto st = check(*medium); st.code() != StatusCode::no_device)
+            {
+                return st;
+            }
             unwritten = io.dirty();
         }
         if (io.dirty())
         {
             lose();
         }
-        const auto status = medium->reopen();
+        const auto status = drivers::wait_for_slot([&] { return medium->reopen(); });
         const auto g = device().geometry();
         if (status && g.block_size == 512 && raw::fits<usize>(g.block_count))
         {
@@ -511,6 +531,8 @@ struct Drive
             info.sectors = 0;
             ++info.generation;
         }
+        // An empty reader still has a readable zero-capacity inventory.
+        return status.code() == StatusCode::no_device ? Status{} : status;
     }
 
     void lose()
@@ -526,9 +548,9 @@ struct Drive
     }
 
     // Ask only after a failure: a disk that is still there keeps its error.
-    bool gone() const
+    bool gone(Status failure) const
     {
-        return device().flush().code() == StatusCode::no_device;
+        return failure.code() == StatusCode::no_device || requests().flush().code() == StatusCode::no_device;
     }
 
     void release_volume()
@@ -555,7 +577,7 @@ struct Drive
         }
         if (ejected)
         {
-            if (medium->check().code() != StatusCode::no_device)
+            if (check(*medium).code() != StatusCode::no_device)
             {
                 return;
             }
@@ -566,7 +588,7 @@ struct Drive
         }
         if (mounted == (int)slot)
         {
-            if (!detached && medium->check().code() == StatusCode::no_device)
+            if (!detached && check(*medium).code() == StatusCode::no_device)
             {
                 detached = true;
                 unwritten = mutations || pending;
@@ -582,7 +604,7 @@ struct Drive
             release_volume();
             info.sectors = 0;
         }
-        refresh();
+        (void)refresh();
     }
 
     Status command(const media_command& cmd)
@@ -598,7 +620,7 @@ struct Drive
                 return Status::busy();
             }
             const auto st = volume->sync();
-            const bool lost = !st && gone();
+            const bool lost = !st && gone(st);
             if (!st && !lost)
             {
                 return st;
@@ -617,24 +639,21 @@ struct Drive
             return Status::busy();
         }
         const auto expected = info.generation;
-        refresh();
+        if (auto st = refresh(); !st)
+        {
+            return st;
+        }
         if (info.generation != expected || !valid())
         {
             return Status::no_device();
         }
-        if (auto st = io.flush([&] { return device().flush(); }, true); !st)
+        const bool barrier = cmd.action == DISK_EJECT && device().geometry().writable;
+        if (auto st = flush_raw(!barrier); !st)
         {
             return st;
         }
         if (cmd.action == DISK_EJECT)
         {
-            if (device().geometry().writable)
-            {
-                if (auto st = device().flush(); !st)
-                {
-                    return st;
-                }
-            }
             present = false;
             ejected = true;
             safe = arrival;
@@ -765,7 +784,10 @@ inline Result<FileBuffer> Endpoint::read(usize at, usize size) const
     }
     if (!raw && !at)
     {
-        drive->refresh();
+        if (auto st = drive->refresh(); !st)
+        {
+            return st;
+        }
     }
     if ((mounted == (int)drive->slot && detached) || (raw ? !drive->valid() : !drive->allowed()))
     {
@@ -793,7 +815,7 @@ inline Result<FileBuffer> Endpoint::read(usize at, usize size) const
         {
             return Status::busy();
         }
-        if (auto st = drive->io.read(drive->device(), at, std::span(bytes.data).first(size)); !st)
+        if (auto st = drive->io.read(drive->requests(), at, std::span(bytes.data).first(size)); !st)
         {
             return st;
         }
@@ -836,7 +858,7 @@ inline Status Endpoint::write(usize at, std::span<const std::byte> data)
         return Status::denied();
     }
     ++drive->info.generation;
-    return drive->io.write(drive->device(), at, data);
+    return drive->io.write(drive->requests(), at, data);
 }
 
 inline Status Endpoint::retain()
@@ -862,7 +884,7 @@ inline Status Endpoint::sync()
     {
         return Status::no_device();
     }
-    return drive->io.flush([&] { return drive->device().flush(); }, true);
+    return drive->flush_raw();
 }
 
 inline Result<Node*> Directory::lookup_child_retained(std::string_view child)
@@ -972,7 +994,7 @@ inline void drain(bool seal)
         if (auto st = volume->sync(); !st)
         {
             auto& drive = drives[mounted];
-            drive.gone() ? drive.lose() : fail(st);
+            drive.gone(st) ? drive.lose() : fail(st);
         }
     }
     for (auto& drive : drives)
@@ -985,9 +1007,9 @@ inline void drain(bool seal)
         {
             fail(Status::busy("removable disk write after preflight"));
         }
-        else if (auto st = drive.io.flush([&] { return drive.device().flush(); }, true); !st)
+        else if (auto st = drive.flush_raw(); !st)
         {
-            drive.gone() ? drive.lose() : fail(st);
+            st.code() == StatusCode::no_device ? drive.lose() : fail(st);
         }
     }
 }

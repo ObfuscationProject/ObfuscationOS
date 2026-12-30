@@ -126,9 +126,10 @@ or a command comes, and only when no volume is mounted from the reader and
 nobody holds its raw file. The generation then changes, so an open review is refused.
 On a pull, the scan hides the mount and prevents further reads and writes
 through retained files, even when their data is cached. The old provider
-stays pinned until the last handle closes. The next scan can then retire it. A reset or a power-on report
-with the same capacity is not an exchange, and the request is repeated.
-A disk that becomes ready is waited for, up to 30 seconds after boot.
+stays pinned until the last handle closes. The next scan can then retire it.
+After a reset or power-on report the driver checks the medium and capacity
+before repeating a refused request. A write with an uncertain outcome fails.
+An opened disk has up to 30 seconds to become ready again.
 
 Unmounting a disk that is gone frees the mount and reports that the changes
 not yet written are lost. The console prints `OK_MEDIA_LOST disk=NAME`. If
@@ -151,8 +152,8 @@ Other bytes appear as `?`. A write-protected medium mounts read-only and cannot 
 A bad sector fails its own request only. After a stalled endpoint the driver clears the halt
 and reads the status, and an invalid status leads to the reset recovery
 of the Bulk-Only Transport. A disk that answers SYNCHRONIZE CACHE with
-ILLEGAL REQUEST, invalid command (05/20/00), has no cache to flush. Any other
-refusal is a failed flush.
+ILLEGAL REQUEST, invalid command (05/20/00), has no cache to flush. Other
+permanent errors fail the flush.
 
 ### Filesystem support
 
@@ -233,6 +234,21 @@ twice. A busy refusal borrows nothing. Drain prior tags before submitting
 FLUSH or an NVMe FUA write. These requests exclude successors until collected.
 The same exclusion protects partial writes to 4096-byte native blocks.
 Synchronous boot and recovery I/O also require an idle queue.
+
+Boot, removable media and recovery use `raw::Device` for synchronous I/O.
+Only a single request refused with `busy` or `would_block` is repeated.
+The driver releases its gate before the wait. The boot extension requires
+the SDK's `ok/block/contention.hpp` to poll parked filesystem requests,
+including on a single CPU. Waiters serve interrupts and, when possible,
+sleep for at most a millisecond at a time because a gate release can be
+silent. Queue contention has no deadline. Removal and other errors end the
+wait.
+If a write spans several USB commands, only a refused command can be
+retried. An uncertain transfer is an error.
+
+The hosted `Disks.test_media_busy` in `tests/tools/test_disks.py` injects
+refusals and faults through the media and recovery endpoints, including
+the formatter and the installer's write, flush and readback sequence.
 
 | Transport | Usable tags | Maximum bytes per tag | Durability |
 | --- | --- | --- | --- |

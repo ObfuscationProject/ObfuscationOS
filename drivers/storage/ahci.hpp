@@ -171,7 +171,22 @@ public:
     template <class Action>
     Status synchronous(const Media& disk, Action action)
     {
-        return io.locked([&] { return occupied(ports_[disk.id]) ? Status::busy("SATA tagged I/O active") : action(); });
+        return io.locked(
+            [&]
+            {
+                auto& port = ports_[disk.id];
+                if (!live || !port.online || removed(port))
+                {
+                    port.online = false;
+                    return Status::no_device("SATA disk removed");
+                }
+                if (!occupied(port))
+                {
+                    return action();
+                }
+                return failed(port) ? Status::io_error("SATA port error") : Status::busy("SATA tagged I/O active");
+            }
+        );
     }
 
     Result<u64> submit(Transfer transfer)
@@ -189,6 +204,10 @@ public:
                 {
                     return Status::io_error("SATA disk unavailable");
                 }
+                if (failed(p))
+                {
+                    return Status::io_error("SATA port error");
+                }
                 if (p.fenced || (transfer.exclusive && occupied(p)))
                 {
                     return Status::busy("SATA port fenced");
@@ -204,10 +223,6 @@ public:
                     auto& item = p.requests[slot];
                     if (!item.tag)
                     {
-                        if ((io.read(p.base + pis) & errors) || (io.read(p.base + tfd) & 1))
-                        {
-                            return Status::io_error("SATA port error");
-                        }
                         tag = (++p.generation << 10) | (transfer.disk.id << 5) | slot;
                         item = transfer;
                         item.begin(tag, transfer.request, now.value());
@@ -461,7 +476,7 @@ private:
     {
         // PxCI may clear as soon as the device accepts an NCQ command.
         const auto active = io.read(p.base + ci) | io.read(p.base + sact);
-        if (removed(p) || (io.read(p.base + pis) & errors) || (io.read(p.base + tfd) & 1))
+        if (removed(p) || failed(p))
         {
             recover(p, disk);
             return;
@@ -503,6 +518,11 @@ private:
     bool removed(const Port& p) const
     {
         return !connected(p) || (io.read(p.base + pis) & changed);
+    }
+
+    bool failed(const Port& p) const
+    {
+        return (io.read(p.base + pis) & errors) || (io.read(p.base + tfd) & 1);
     }
 
     Status stop(Port& p)

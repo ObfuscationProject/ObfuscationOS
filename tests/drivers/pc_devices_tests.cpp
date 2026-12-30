@@ -1,3 +1,4 @@
+#include <ok/arch/clock.hpp>
 #include "drivers/audio/hda_codec.hpp"
 #include "drivers/audio/hda_progress.hpp"
 #include "drivers/usb/audio.hpp"
@@ -5,6 +6,14 @@
 
 #include <cassert>
 #include <cstring>
+
+// Give hardware readiness a clock independent of host gate contention.
+static ok::u64 time_ns{1};
+
+ok::Result<ok::u64> ok::arch::monotonic_nanoseconds()
+{
+    return time_ns;
+}
 
 namespace
 {
@@ -91,11 +100,17 @@ struct Bus
     u8 opcode{}, tag[4]{}, answer[192]{};
     u8 lba{}, page{};
     usize length{};
-    bool refused{};
+    bool refused{}, uncertain{}, defer_second{};
+    unsigned gate_busy{};
 
     bool enter()
     {
         assert(!held);
+        if (gate_busy)
+        {
+            --gate_busy;
+            return false;
+        }
         return held = true;
     }
 
@@ -134,7 +149,7 @@ struct Bus
             refused = true;
         };
         const bool data = opcode == 0x28 || opcode == 0x2a;
-        length = data ? 512 : 0;
+        length = data ? cdb[8] * 512 : 0;
         if (opcode == 3)
         {
             length = 18;
@@ -226,6 +241,17 @@ struct Bus
         if (opcode == 0x2a)
         {
             media[card][lba] = bytes[0];
+            if (uncertain)
+            {
+                uncertain = false;
+                refused = true;
+                last = {6, 0x29, 0};
+            }
+            if (defer_second)
+            {
+                defer_second = false;
+                becoming = 1;
+            }
         }
         else if (opcode == 0x28)
         {
@@ -357,7 +383,7 @@ struct Bus
                 refused = true;
                 return bulk_stalled;
             }
-            return refused ? bulk_stalled : moved;
+            return refused && !moved ? bulk_stalled : moved;
         }
         assert(ep.in());
         if (stall_status)
@@ -643,6 +669,42 @@ void cards(unsigned mode)
     }
 }
 
+void refusals(unsigned mode)
+{
+    using Code = ok::StatusCode;
+    Reader gate(mode);
+    assert(gate.start(mode));
+    gate.gate_busy = 23;
+    assert(gate.disk.eject() && !gate.gate_busy && !gate.held && gate.syncs == 1);
+
+    Reader stuck(mode);
+    assert(stuck.start(mode));
+    stuck.becoming = 10;
+    assert(stuck.flush() == Code::busy && !stuck.held);
+    time_ns += disk_request_ns;
+    assert(stuck.flush() == Code::io_error && !stuck.held);
+
+    Reader fault(mode);
+    assert(fault.start(mode));
+    fault.becoming = 1;
+    assert(fault.disk.write_blocks(1, fault.data).code() == Code::busy);
+    fault.announce({3, 0x11, 0});
+    assert(fault.disk.write_blocks(1, fault.data).code() == Code::io_error && !fault.writes);
+    fault.announce({6, 0x3a, 0});
+    assert(fault.disk.write_blocks(1, fault.data).code() == Code::no_device && !fault.writes);
+
+    Reader uncertain(mode);
+    assert(uncertain.start(mode));
+    uncertain.uncertain = true;
+    assert(!uncertain.write(2, 0x12) && uncertain.writes == 1 && uncertain.media[0][2] == 0x12);
+
+    Reader split(mode);
+    assert(split.start(mode));
+    std::byte data[4608]{};
+    split.defer_second = true;
+    assert(split.disk.write_blocks(0, data) && split.writes == 2 && !split.held);
+}
+
 void caches(unsigned mode)
 {
     Reader b(mode);
@@ -863,6 +925,7 @@ int main()
     for (unsigned mode = 0; mode < 3; ++mode)
     {
         cards(mode);
+        refusals(mode);
         caches(mode);
         sectors(mode);
         names(mode);

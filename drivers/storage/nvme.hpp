@@ -162,7 +162,11 @@ public:
             [&]
             {
                 close();
-                auto status = occupied() ? Status::busy("NVMe tagged I/O active") : action();
+                auto status = admission();
+                if (status)
+                {
+                    status = occupied() ? contended() : action();
+                }
                 open();
                 return status;
             }
@@ -183,7 +187,15 @@ public:
                 [&]
                 {
                     close();
-                    if (!occupied())
+                    if (auto st = admission(); !st)
+                    {
+                        result = st;
+                    }
+                    else if (occupied())
+                    {
+                        result = contended();
+                    }
+                    else
                     {
                         bind();
                         result = enqueue(transfer, now.value(), true);
@@ -470,6 +482,29 @@ private:
         }
     }
 
+    // Under the control gate or an open lane. A retired tag or fence
+    // can outlive the controller that owned it.
+    Status admission() const
+    {
+        if (!live)
+        {
+            return Status::no_device("NVMe offline");
+        }
+        return fault_.load() ? Status::io_error("NVMe controller fault") : Status{};
+    }
+
+    // An owner may not yet have harvested the fault. Only sample CSTS
+    // on contention, keeping the ordinary submission path free of MMIO reads.
+    Status contended() const
+    {
+        const auto state = io.read(csts);
+        if (state == ~u32{})
+        {
+            return Status::no_device("NVMe removed");
+        }
+        return (state & 3) == 1 ? Status::busy("NVMe queue in use") : Status::io_error("NVMe controller fault");
+    }
+
     Result<u64> enqueue(Transfer transfer, u64 now, bool control)
     {
         const u32 cpu = cpu_queue_[io.cpu() & 31];
@@ -478,13 +513,21 @@ private:
         {
             auto& lane = lanes_[index];
             const Lock::Guard guard(lane.lock);
-            if ((!control && closed_.load()) || exclusive_.load())
+            if (!control && closed_.load())
             {
-                return Status::busy("NVMe fenced");
+                return Status::busy("NVMe control operation");
             }
-            if (!live || fault_.load() || lane.generation == (~u64{} >> 8))
+            if (auto st = admission(); !st)
             {
-                return Status::io_error("NVMe offline");
+                return st;
+            }
+            if (lane.generation == (~u64{} >> 8))
+            {
+                return Status::overflow("NVMe tags exhausted");
+            }
+            if (exclusive_.load())
+            {
+                return contended();
             }
             for (usize slot = 0; slot < entries_ - 1; ++slot)
             {
@@ -502,12 +545,16 @@ private:
                     return item.tag;
                 }
             }
+            if (n + 1 == assigned_)
+            {
+                return contended();
+            }
             if (++index == assigned_)
             {
                 index = 0;
             }
         }
-        return Status::busy("NVMe queues full");
+        return Status::not_initialized("NVMe queues unavailable");
     }
 
     usize buffer(u32 index, usize slot) const

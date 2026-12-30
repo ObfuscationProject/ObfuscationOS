@@ -513,5 +513,16 @@ int main()
     assert(stopping.initialize() && stopping.limits().depth == 1);
     auto last_tag = stopping.submit({Kind::read, 2, data[0]});
     assert(last_tag && !stopping.preflight_shutdown() && stopping.stop_shutdown());
-    assert(!stopping.poll_tag(last_tag.value()) && !stopping.submit({Kind::flush}));
+    // Draining an old tag cannot reopen admission after stop.
+    for (unsigned pass = 0; pass < 2; ++pass)
+    {
+        assert(stopping.flush().code() == StatusCode::not_initialized);
+        assert(stopping.read_blocks(0, data[0]).code() == StatusCode::not_initialized);
+        assert(stopping.write_blocks(0, data[0]).code() == StatusCode::not_initialized);
+        assert(stopping.submit({Kind::read, 0, data[0]}).status().code() == StatusCode::not_initialized);
+        if (!pass)
+        {
+            assert(!stopping.poll_tag(last_tag.value()));
+        }
+    }
 }

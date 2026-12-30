@@ -1,7 +1,6 @@
 #include "driver_modules.hpp"
 
 #include <ok/arch/arch.hpp>
-#include <ok/arch/clock.hpp>
 #include <ok/arch/code_publication.hpp>
 #include <ok/audio/device.hpp>
 #include <ok/core/fixed.hpp>
@@ -14,7 +13,7 @@
 #endif
 #include "../../drivers/pci/window.hpp"
 #include "../../drivers/usb/usb.hpp"
-#include "../../drivers/virtio/poll.hpp"
+#include "raw_device.hpp"
 
 extern "C" void ok_platform_console_write_char(char);
 
@@ -76,10 +75,8 @@ ok::driver::BlockDevice* second_virtio{};
 constexpr std::array<std::string_view, 2> storage_modules{"nvme", "ahci"};
 DriverSlot<drivers::DiskDriver> storage_slots[storage_modules.size()];
 
-// A USB disk shares the host gate with the seat polls, and a taken gate
-// refuses at once. The filesystem expects a wait, so repeat such a request
-// until the gate opens or a second passes. Pulled disks keep failing: the
-// host never reuses a publication that is still referenced.
+// The pin stays stable across all attempts, including while a pulled
+// disk is still referenced. Only a drained slot may acquire another pin.
 class UsbDisk final
     : public ok::driver::BlockDevice
     , public drivers::Medium
@@ -94,10 +91,15 @@ public:
     // reference outlives this adapter, including while the slot is empty.
     void connect()
     {
+        (void)drivers::wait_for_slot([&] { return pin(); });
+    }
+
+    ok::Status pin()
+    {
         drivers::usb::Guard guard(*host);
         if (!guard)
         {
-            return;
+            return ok::Status::busy();
         }
         driver = host->storage(slot);
         __builtin_memset(model, 0, sizeof(model));
@@ -109,6 +111,7 @@ public:
                 __builtin_memcpy(model, label.data(), label.size() < sizeof(model) ? label.size() : sizeof(model));
             }
         }
+        return {};
     }
 
     ok::driver::BlockGeometry geometry() const override
@@ -128,52 +131,28 @@ public:
 
     ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override
     {
-        return driver ? admitted([&] { return driver->device().read_blocks(first, out); }) : ok::Status::no_device();
+        return driver ? raw::Device{driver->device()}.read_blocks(first, out) : ok::Status::no_device();
     }
 
     ok::Status write_blocks(ok::u64 first, std::span<const std::byte> in) override
     {
-        return driver ? admitted([&] { return driver->device().write_blocks(first, in); }) : ok::Status::no_device();
+        return driver ? raw::Device{driver->device()}.write_blocks(first, in) : ok::Status::no_device();
     }
 
     ok::Status flush() override
     {
-        return driver ? admitted([&] { return driver->device().flush(); }) : ok::Status::no_device();
+        return driver ? raw::Device{driver->device()}.flush() : ok::Status::no_device();
     }
 
     ok::Status check() override
     {
-        return driver ? admitted([&] { return driver->medium()->check(); }) : ok::Status::no_device();
+        return driver ? drivers::wait_for_slot([&] { return driver->medium()->check(); }) : ok::Status::no_device();
     }
 
     ok::Status reopen() override
     {
         connect();
-        return driver ? admitted([&] { return driver->medium()->reopen(); }) : ok::Status::no_device();
-    }
-
-    template <class Request>
-    static ok::Status admitted(Request request)
-    {
-        constexpr drivers::detail::WaitSubject gate{"USB disk clock regressed", "USB host gate stayed taken"};
-        const auto start = ok::arch::monotonic_nanoseconds();
-        if (!start)
-        {
-            return start.status();
-        }
-        ok::Status result;
-        const auto status = drivers::detail::poll_until(
-            gate,
-            [&]
-            {
-                result = request();
-                return result.code() != ok::StatusCode::busy;
-            },
-            [] { return ok::arch::monotonic_nanoseconds(); },
-            start.value(),
-            drivers::usb::disk_request_ns
-        );
-        return status ? result : status;
+        return driver ? drivers::wait_for_slot([&] { return driver->medium()->reopen(); }) : ok::Status::no_device();
     }
 };
 
@@ -317,7 +296,7 @@ private:
             }
             if (selected)
             {
-                keep(UsbDisk::admitted([&] { return action(*disk.driver); }));
+                keep(action(*disk.driver));
             }
             else if (all)
             {

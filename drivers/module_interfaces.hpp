@@ -59,7 +59,8 @@ protected:
 class Medium
 {
 public:
-    // no_device when the medium that was opened is gone, success otherwise.
+    // no_device when the opened medium is gone. A failed check of a
+    // present medium preserves its error and does not permit a reopen.
     virtual ok::Status check() = 0;
     virtual ok::Status reopen() = 0;
 

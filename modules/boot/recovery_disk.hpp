@@ -13,6 +13,7 @@
 #include <ok/driver/driver.hpp>
 #include <ok/fs/vfs.hpp>
 #include <ok/smp/gate.hpp>
+#include "raw_device.hpp"
 #include "recovery_transfer.hpp"
 
 #include <array>
@@ -82,7 +83,7 @@ public:
     ok::Status flush(bool only_dirty = false)
     {
         // Without FLUSH the disk cannot promise anything: the error stays.
-        return transfer_.flush([this] { return device_->flush(); }, only_dirty);
+        return transfer_.flush([this] { return raw::Device{*device_}.flush(); }, only_dirty);
     }
 
     bool lost{};
@@ -176,7 +177,8 @@ private:
             {
                 count = static_cast<ok::usize>(size - offset);
             }
-            if (auto status = owner_.transfer_.read(*owner_.device_, offset, std::span(bytes.data).first(count));
+            if (auto status =
+                    owner_.transfer_.read(raw::Device{*owner_.device_}, offset, std::span(bytes.data).first(count));
                 !status)
             {
                 return status;
@@ -192,7 +194,7 @@ private:
             {
                 return ok::Status::no_space("write beyond the end of the raw recovery disk");
             }
-            return owner_.transfer_.write(*owner_.device_, offset, data);
+            return owner_.transfer_.write(raw::Device{*owner_.device_}, offset, data);
         }
 
         ok::Status truncate(ok::usize length) override

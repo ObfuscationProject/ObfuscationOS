@@ -81,8 +81,9 @@ ok::Status select_root(Super& super, bool& fat)
         {
             continue;
         }
+        const os::boot::raw::Device device{*disk.device};
         std::array<std::byte, 512> boot{};
-        if (auto status = disk.device->read_blocks(0, boot); !status)
+        if (auto status = device.read_blocks(0, boot); !status)
         {
             failure = status;
             continue;
@@ -94,7 +95,7 @@ ok::Status select_root(Super& super, bool& fat)
             report("\n");
             continue;
         }
-        if (auto status = disk.device->read_blocks(2, super); !status)
+        if (auto status = device.read_blocks(2, super); !status)
         {
             failure = status;
             continue;
@@ -118,12 +119,12 @@ ok::Status select_root(Super& super, bool& fat)
                 {
                     continue;
                 }
-                if (!disk.device->read_blocks(extent.first, boot)
+                if (!device.read_blocks(extent.first, boot)
                     || !__builtin_memcmp(boot.data(), SETUP_PENDING, sizeof(SETUP_PENDING)))
                 {
                     continue;
                 }
-                if (auto read = disk.device->read_blocks(extent.first + 2, super); !read)
+                if (auto read = device.read_blocks(extent.first + 2, super); !read)
                 {
                     failure = read;
                     continue;
@@ -133,7 +134,7 @@ ok::Status select_root(Super& super, bool& fat)
                     if (!__builtin_memcmp(boot.data(), SETUP_SYSTEM, sizeof(SETUP_SYSTEM)))
                     {
                         ok::u64 order = 0;
-                        if (disk.device->read_blocks(extent.first + 1, boot)
+                        if (device.read_blocks(extent.first + 1, boot)
                             && !__builtin_memcmp(boot.data(), SETUP_ORDER, 8))
                         {
                             order = disk_le64(reinterpret_cast<const uint8_t*>(boot.data()) + 8);
@@ -161,7 +162,7 @@ ok::Status select_root(Super& super, bool& fat)
                 partition_number = selected.number;
                 return partition->read_blocks(2, super);
             }
-            if (table.count && !disk.device->read_blocks(0, boot))
+            if (table.count && !device.read_blocks(0, boot))
             {
                 continue;
             }

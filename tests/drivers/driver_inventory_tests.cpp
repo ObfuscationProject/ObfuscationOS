@@ -78,7 +78,7 @@ struct UsbPublication final
 {
     ok::u32 sector{512};
     unsigned busy{}, requests{}, stops{}, opened{};
-    ok::Status verdict{};
+    ok::Status verdict{}, terminal{};
 
     std::string_view model() const override
     {
@@ -106,10 +106,10 @@ struct UsbPublication final
         ++requests;
         if (!busy)
         {
-            return {};
+            return terminal;
         }
         --busy;
-        return ok::Status::busy();
+        return busy % 2 ? ok::Status::would_block() : ok::Status::busy();
     }
 
     ok::driver::BlockDevice& device() override
@@ -189,7 +189,86 @@ struct Broken final : os::drivers::DiskDriver
 
 UsbPublication usb_media[2];
 ok::u64 clock_now{1};
-unsigned released{};
+namespace usb = os::drivers::usb;
+
+struct Host final : usb::Host
+{
+    unsigned refused{3};
+    bool held{};
+
+    bool enter() override
+    {
+        assert(!held);
+        if (refused)
+        {
+            --refused;
+            return false;
+        }
+        return held = true;
+    }
+
+    void leave() override
+    {
+        assert(held);
+        held = false;
+    }
+
+    os::drivers::BlockDriver* storage(ok::usize slot) override
+    {
+        assert(held);
+        return slot < 2 ? &usb_media[slot] : nullptr;
+    }
+
+    ok::Status service() override
+    {
+        return {};
+    }
+
+    ok::u64 generation() const override
+    {
+        return 1;
+    }
+
+    bool connected_port(ok::u8) const override
+    {
+        return true;
+    }
+
+    bool returning(ok::u8) const override
+    {
+        return false;
+    }
+
+    void discard(ok::usize, DiscardReason) override
+    {
+        assert(false);
+    }
+
+    ok::usize device_count() const override
+    {
+        return 2;
+    }
+
+    const usb::DeviceInfo* device(ok::usize) const override
+    {
+        return nullptr;
+    }
+
+    ok::Status control(ok::usize, const usb::Setup&, std::span<ok::u8>) override
+    {
+        return {};
+    }
+
+    ok::Status start_interrupt(ok::usize) override
+    {
+        return {};
+    }
+
+    ok::Result<ok::usize> interrupt(ok::usize, std::span<ok::u8>) override
+    {
+        return ok::usize{};
+    }
+};
 
 void usb_catalog()
 {
@@ -197,16 +276,25 @@ void usb_catalog()
     usb_media[1].sector = 4096;
     DiskCatalog catalog{};
     static_assert(catalog.entries.size() >= 2 + 2 * 16 + 4);
+    Host host;
+    usb_host_slot.driver = &host;
+    usb_host_slot.reference = {0, 1, &host};
     append_usb_disks(catalog);
-    // The filesystems count 512-byte sectors, so the other disk is given back.
-    assert(catalog.count == 1 && released == 1 && catalog.entries[0].name == "usb0");
+    assert(!host.held && !host.refused);
+    // The bridge reserves the other slots, even one with incompatible sectors.
+    assert(catalog.count == usb::disk_slots && catalog.entries[0].name == "usb0");
+    assert(!catalog.entries[1].device->geometry().block_count);
     assert(catalog.entries[0].source == "usb" && catalog.entries[0].removable);
-    assert(catalog.entries[0].model == "Acme Stick 7 SN41");
+    assert(catalog.entries[0].model.starts_with("Acme Stick 7 SN41"));
     auto& disk = *catalog.entries[0].device;
     usb_media[0].busy = 3;
     assert(disk.flush() && usb_media[0].requests == 4);
-    usb_media[0].busy = ~0U;
-    assert(!disk.flush());
+    usb_media[0].busy = 31'000;
+    assert(disk.flush() && usb_media[0].requests == 31'005);
+    usb_media[0].terminal = ok::Status::io_error();
+    usb_media[0].busy = 2;
+    assert(disk.flush().code() == ok::StatusCode::io_error && usb_media[0].requests == 31'008);
+    usb_media[0].terminal = {};
     // The seat's poll can hold the gate here too.
     usb_media[0].busy = 2;
     assert(catalog.entries[0].medium->check() && !usb_media[0].busy);
@@ -233,6 +321,7 @@ void usb_catalog()
     storage_slots[0] = {};
     disks = {};
     usb_disks = {};
+    usb_host_slot = {};
 }
 } // namespace
 
@@ -243,35 +332,6 @@ Result<u64> arch::monotonic_nanoseconds()
     return clock_now += 1'000'000;
 }
 
-NativeModuleLoader& native_module_loader()
-{
-    static NativeModuleLoader loader;
-    return loader;
-}
-
-Result<ModuleDeviceRef> NativeModuleLoader::acquire_device(
-    ModuleDeviceClass device_class,
-    std::string_view name,
-    std::string_view interface
-)
-{
-    assert(device_class == ModuleDeviceClass::block && interface == os::drivers::block_interface);
-    for (u32 i = 0; i < 2; ++i)
-    {
-        if (name == os::boot::usb_publications[2 * i])
-        {
-            return ModuleDeviceRef{i, 1, static_cast<os::drivers::BlockDriver*>(&usb_media[i])};
-        }
-    }
-    return Status::not_found();
-}
-
-Status NativeModuleLoader::release_device(ModuleDeviceRef& reference)
-{
-    ++released;
-    reference = {};
-    return {};
-}
 } // namespace ok
 
 int main()

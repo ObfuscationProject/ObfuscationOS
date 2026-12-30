@@ -16,7 +16,7 @@ inline ok::Status select(std::span<std::byte, 1024> super)
     std::array<std::byte, 512> boot{};
     for (ok::usize i = 0; i < disks.count; ++i)
     {
-        auto& device = *disks.entries[i].device;
+        const raw::Device device{*disks.entries[i].device};
         if (!device.read_blocks(0, boot) || __builtin_memcmp(boot.data(), SETUP_LIVE, sizeof(SETUP_LIVE)))
         {
             continue;
@@ -33,8 +33,11 @@ inline ok::Status select(std::span<std::byte, 1024> super)
     }
     disks.selected = live;
     disks.root = disks.entries[live].device;
-    if (!disks.root->read_blocks(2, super) || super[56] != std::byte{0x53} || super[57] != std::byte{0xef}
-        || !(std::to_integer<unsigned>(super[92]) & 4))
+    if (auto status = raw::Device{*disks.root}.read_blocks(2, super); !status)
+    {
+        return status;
+    }
+    if (super[56] != std::byte{0x53} || super[57] != std::byte{0xef} || !(std::to_integer<unsigned>(super[92]) & 4))
     {
         return ok::Status::unsupported("installation image requires journalled ext4");
     }
@@ -76,7 +79,7 @@ inline ok::Status describe(const drivers::Disk& disk, bool mounted, setup_disk& 
         return {};
     }
     std::array<std::byte, 512> boot{};
-    if (!disk.device->read_blocks(0, boot))
+    if (!raw::Device{*disk.device}.read_blocks(0, boot))
     {
         return {};
     }
