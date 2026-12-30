@@ -24,7 +24,7 @@ PORT = ROOT / "ports/pace"
 # Mirrors xmake/targets.lua. The HTTP/1 library also owns gateway services.
 MODULES = {
     "runtime": "base64 cancellation file_watch io_context io_context_cancellation io_context_io io_context_timers "
-               "poller poller_iocp poller_native poller_obfuscation poller_uring remote runtime signal sync version",
+               "poller poller_iocp poller_obfuscation poller_uring remote runtime signal sync version",
     "net": "address local net original_destination proxy_protocol relay udp udp_route",
     "http": "authorization body datagram field_compression path_pattern router",
     "dns": "cache configuration connect custom resolver tcp_pipeline wire",
@@ -47,6 +47,7 @@ MODULES = {
     "http3": "http3 native qpack",
 }
 FEATURES = "HTTP1 HTTP_CLIENT WEBSOCKET DNS CRYPTO TLS HTTP2 PROXY DNS_ENCRYPTED DOH DOQ QUIC HTTP3"
+QUEUE_HEADERS = ("event_queue.h", "syscall.h")
 PLATFORM = ["-D__OBFUSCATIONOS__=1", "-D__unix__=1", "-U__linux__", "-U__linux", "-Ulinux", "-D_GNU_SOURCE"]
 
 
@@ -106,7 +107,16 @@ class Build:
         self.lib.mkdir(parents=True)
         self.include = self.sdk / "include"
         self.include.mkdir()
-        self.defines = ["-DPACE_TEMPORARY_EPOLL", *("-DPACE_HAS_" + feature for feature in FEATURES.split())]
+        self.defines = ["-DPACE_HAS_" + feature for feature in FEATURES.split()]
+        # The queue's records come from the kernel SDK, its calls from lib/eq.
+        self.queue = ["-isystem", self.kernel_headers(args.kernel_sdk), "-I", ROOT / "lib"]
+
+    def kernel_headers(self, sdk):
+        target = self.out / "kernel/ok/uapi"
+        target.mkdir(parents=True)
+        for name in QUEUE_HEADERS:
+            shutil.copyfile(sdk / "include/ok/uapi" / name, target / name)
+        return self.out / "kernel"
 
     def tool(self, name):
         return self.cc.with_name(self.cc.name[:-3] + name)
@@ -151,7 +161,8 @@ class Build:
             for name in names.split():
                 source = (pace / "src" / module / (name + ".cpp")).resolve()
                 obj = self.out / ("_".join(source.relative_to(pace / "src").with_suffix(".o").parts))
-                objects.append(self.compile(source, obj, [*self.defines, *private, "-I", pace / "src"]))
+                queue = self.queue if name == "poller_obfuscation" else []
+                objects.append(self.compile(source, obj, [*self.defines, *private, *queue, "-I", pace / "src"]))
             if module == "runtime" and self.arch in RUNTIME_ARCHES:
                 objects.append(self.compile(RUNTIME, self.out / "atomic.o"))
             self.archive("pace_" + module, objects)
@@ -226,7 +237,7 @@ class Build:
         objects = [self.compile(path, self.out / ("test_" + path.stem + ".o"), flags) for path in files]
         self.link(objects, directory / "pace-tests")
         model = self.compile(ROOT / "tests/pace/queue_model.cpp", self.out / "model.o",
-                             [*self.defines, "-UPACE_TEMPORARY_EPOLL", "-I", pace / "src"])
+                             [*self.defines, *self.queue, "-I", pace / "src"])
         self.link([model], directory / "queue-model")
         return {str(p.relative_to(directory)): ports.digest(p) for p in sorted(directory.rglob("*")) if p.is_file()}
 
@@ -237,7 +248,7 @@ def recipe_files():
         "tools/release_paths.py", "tools/static_elf.py", "tools/ports.py", "tools/package_seed.py", "tools/oap.py",
         "tests/musl/shared/cxx_crt.c", "tests/musl/shared/ppc_eabi.c", "ports/cacert/NOTICE",
         "ports/python/runtime.c", "ports/libstdcxx/i386-alltypes.h", "ports/openssl/obfuscation.conf",
-        "tests/pace/guest.cpp", "tests/pace/fairness.hpp", "tests/pace/queue_model.cpp")}
+        "lib/eq/eq.h", "tests/pace/guest.cpp", "tests/pace/fairness.hpp", "tests/pace/queue_model.cpp")}
 
 
 def write_sdk(sdk, path, roots=()):
@@ -318,11 +329,12 @@ def build_package(args):
     manifest = {"schema_version": 1, "name": "pace-package", "version": port["version"], "architecture": args.arch,
                 "mode": args.mode, "archives": archives, "inputs": ports.source_hashes(recipe_files(), archives),
                 "shared_manifest_sha256": args.shared_manifest_sha256, "libstdcxx_manifest_sha256": args.libstdcxx_manifest_sha256,
-                "backend": "temporary_epoll", "commands": commands, "executed": False, "status": "building"}
+                "backend": "obfuscation", "commands": commands, "executed": False, "status": "building"}
     try:
         build = Build(args, out, descriptors, log)
         manifest["compiler"] = {"path": str(build.cxx), "sha256": ports.digest(build.cxx)}
         manifest["abi_flags"] = build.abi
+        manifest["kernel_headers"] = {name: ports.digest(out / "kernel/ok/uapi" / name) for name in QUEUE_HEADERS}
         sources = {name: unpack(descriptors[name], args.archives, out) for name in archives
                    if name not in ("musl", "libstdcxx")}
         apply_series(sources["pace"], port, log)
@@ -352,6 +364,7 @@ def main():
     for option in ("shared", "libstdcxx"):
         parser.add_argument("--" + option + "-build", type=Path, required=True)
         parser.add_argument("--" + option + "-manifest-sha256", required=True)
+    parser.add_argument("--kernel-sdk", type=Path, required=True, help="exported SDK with the event queue's header")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--jobs", choices=(1, 2), type=int, default=1)
     result = build_package(parser.parse_args())["package"]
