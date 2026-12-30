@@ -349,6 +349,8 @@ class ReleaseTests(unittest.TestCase):
         for path in (b"/home/wiki/build", b"C:/bar/build", br"g:\build"):
             with self.assertRaisesRegex(SystemExit, "disk.img"):
                 release.check_paths("disk.img", path)
+        # A pointer to 0x402f3a58 in a table.
+        release.check_paths("git.oap", b"\0\0\0\0\x58\x3a\x2f\x40\0\0\0\0")
 
     def test_guest_literals_do_not_admit_host_paths(self):
         release.check_paths("kernel.bin", b"/home/user\0")
@@ -382,8 +384,8 @@ class ReleaseTests(unittest.TestCase):
             release.verify_package(made, {}, {})
 
     def test_compressed_bytes_are_not_read_as_text(self):
-        # Seen in two packages of alpha 1: a drive letter in deflated data.
-        chance = b'\xa2\tM:/L"\xc53'
+        # Like two packages of alpha 1: a drive letter in deflated data.
+        chance = b'\xa2\tM:/Lab"\xc53'
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "package.zip"
             with zipfile.ZipFile(path, "w") as archive:

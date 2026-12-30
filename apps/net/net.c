@@ -1057,7 +1057,7 @@ static int dns_lookup(
                     }
                     continue;
                 }
-                if (n < 12 || n > NP_DNS_MESSAGE_MAX)
+                if (n < 12 || (size_t)n > NP_DNS_MESSAGE_MAX)
                 {
                     continue;
                 }

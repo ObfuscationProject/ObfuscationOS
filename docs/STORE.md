@@ -428,7 +428,7 @@ the corresponding SysToolchain and the two original release archives.
 Use a private scratch directory with space for the build.
 
 ```sh
-TMPDIR="$SCRATCH" python3 -IB tests/tools/test_sdk_nano.py \
+TMPDIR="$SCRATCH" python3 -IB tests/tools/sdk_nano.py \
     --sdk-archive "$SDK_TAR" --sha256 "$SDK_TAR_SHA256" \
     --toolchain "$TOOLCHAIN" --archives "$ARCHIVES"
 ```

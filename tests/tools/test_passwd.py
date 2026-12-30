@@ -244,7 +244,9 @@ class PasswordClients(unittest.TestCase):
         self.assertEqual(self.process.wait(10), status)
         self.assertEqual(termios.tcgetattr(self.slave), self.before)
         if message:
-            text = os.read(self.master, 4096)
+            text = b""  # The terminal may hand the output over in pieces.
+            while message.encode() not in text and select.select([self.master], [], [], 5)[0]:
+                text += os.read(self.master, 4096)
             self.assertIn(message.encode(), text)
             self.assertNotIn(b"new\r\n", text)
 

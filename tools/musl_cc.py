@@ -166,6 +166,9 @@ def drive(profile: dict, args: list[str]) -> int:
         elif sources:
             args = [*profile.get("prefix_maps", []), *profile["defines"], "-fno-pie", "-ftls-model=local-exec", "-nostdinc",
                     "-isystem", profile["include"], "-isystem", profile["compiler_include"], *args]
+        if profile["frontend"]:
+            # Warnings were chosen for the frontend; the linking GCC may not know them.
+            args = [arg for arg in args if not arg.startswith("-W") or arg.startswith("-Wl,")]
         code = run(link_command(profile, args))
     if code:
         return code

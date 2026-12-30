@@ -30,8 +30,8 @@ static int save_status(prefs_app* app, int error)
     {
         const char* format =
             error < 0
-                ? gui_text("Changed, but may be lost after restart. Try again.", "已更改，但重启后可能丢失。请重试。")
-                : gui_text("Not saved. Check space and access.", "未保存。请检查空间和权限。");
+                ? text(app, "Changed, but may be lost after restart. Try again.", "已更改，但重启后可能丢失。请重试。")
+                : text(app, "Not saved. Check space and access.", "未保存。请检查空间和权限。");
         snprintf(line, sizeof(line), "%s", format);
     }
     else

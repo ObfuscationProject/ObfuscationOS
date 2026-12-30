@@ -88,6 +88,12 @@ static int model_chown(const char* path, uid_t uid, gid_t gid)
 
 static int model_verify(const char* path, struct stat* info)
 {
+    if (!strcmp(path, "/run/removable"))
+    {
+        assert(disk_added); /* Only looked for beside a disk record. */
+        errno = ENOENT;
+        return -1;
+    }
     assert(!strcmp(path, keyboard));
     if (scans == 6)
     {

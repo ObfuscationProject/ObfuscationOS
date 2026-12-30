@@ -289,6 +289,7 @@ int main(int argc, char** argv, char** env)
         return 0;
     }
     assert(argc == 4);
+    signal(SIGPIPE, SIG_IGN); /* as in sessiond: a refusing worker may be gone before its permission arrives */
     enum ss_kind kind = !strcmp(argv[1], "enroll")  ? SS_ENROLL
                         : !strcmp(argv[1], "first") ? SS_ENROLL_LOGIN
                                                     : SS_AUTHENTICATE;

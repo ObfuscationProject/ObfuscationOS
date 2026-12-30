@@ -229,7 +229,7 @@ on the extracted partition.
 
 For hosted references, set `OK_TEST_DESKTOP_HOST` to a matching
 `tools/build_desktop.py host` build and `OK_SETUP_PICTURES` to a new
-directory outside the source tree. Run `python3 tests/tools/test_setup.py`.
+directory outside the source tree. Run `python3 tests/tools/test_setup_tools.py`.
 It renders 1024 × 768 PNG pictures in both languages and text sizes using
 the toolkit fonts. Without a hosted desktop build the flow and disk models
 still run. These checks do not start a guest.

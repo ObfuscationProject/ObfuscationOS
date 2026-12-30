@@ -97,11 +97,8 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
         raise ValueError(f"{arch} has eight virtio-mmio slots. Select --no-network for sound")
     command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc", cpus=cpus,
                           sound=sound, sound_wav=sound_wav, storage=storage, extra_disks=extra_disks)
-    # The x86 loader is an IDE disk. Only the root disk should persist writes.
     for index, item in enumerate(command):
-        if item == f"file={kernel},format=raw,if=ide":
-            command[index] += ",snapshot=on"
-        elif item.startswith("rng-random,"):
+        if item.startswith("rng-random,"):
             command[index] = "rng-builtin," + item.split(",")[1]
     if "-vga" not in command:
         # A board's own card would be the first screen, the one a window shows.

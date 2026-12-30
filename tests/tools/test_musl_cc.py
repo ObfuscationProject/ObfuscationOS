@@ -76,6 +76,16 @@ class DriverModeTests(unittest.TestCase):
         argv = ["-O2", "-I", "inc", "t.c", "x.o", "-Wl,--gc-sections", "-L", "lib", "-lm", "-o", "t", "-static"]
         self.assertEqual(musl_cc.compile_options(argv, [3]), ["-O2", "-I", "inc"])
 
+    def test_the_linking_gcc_gets_no_warnings_of_another_frontend(self):
+        clang = {"path": "/usr/bin/clang-18", "flags": [], "include": "/clang/include"}
+        argv = ["-Wextra-semi-stmt", "-Wl,--gc-sections", "a.o", "-o", "prog"]
+        for frontend in (None, clang):
+            with patch.object(musl_cc, "run", return_value=0) as run:
+                musl_cc.drive(dict(PROFILE, frontend=frontend), list(argv))
+            command = run.call_args.args[0]
+            self.assertEqual("-Wextra-semi-stmt" in command, frontend is None)
+            self.assertIn("-Wl,--gc-sections", command)
+
     def test_release_strips_only_the_executable_link(self):
         for mode in ("release", "debug"):
             with patch.object(subprocess, "check_output", return_value="/include"):
