@@ -190,7 +190,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
     {
         return -1;
     }
-    if (start > UINT64_MAX - RS_DEADLINE_MS)
+    if (start > UINT64_MAX - START_BUDGET)
     {
         errno = EOVERFLOW;
         return -1;
@@ -225,7 +225,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
             errno = connected >= 0 ? EADDRINUSE : error;
             goto fail;
         }
-        if (budget(start + RS_DEADLINE_MS, &last) < 0)
+        if (budget(start + START_BUDGET, &last) < 0)
         {
             goto fail;
         }
@@ -238,7 +238,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
             errno = EIO;
             goto fail;
         }
-        if (budget(start + RS_DEADLINE_MS, &last) < 0)
+        if (budget(start + START_BUDGET, &last) < 0)
         {
             goto fail;
         }
@@ -251,7 +251,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
     {
         goto fail;
     }
-    if (budget(start + RS_DEADLINE_MS, &last) < 0)
+    if (budget(start + START_BUDGET, &last) < 0)
     {
         goto fail;
     }
@@ -279,7 +279,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
     }
     if (fstatat(server->run, RS_NAME, &server->socket_identity, AT_SYMLINK_NOFOLLOW) < 0
         || socket_metadata(&server->socket_identity) < 0 || ok_listen(server->listener, 1) < 0
-        || budget(start + RS_DEADLINE_MS, &last) < 0)
+        || budget(start + START_BUDGET, &last) < 0)
     {
         goto fail;
     }
