@@ -334,7 +334,7 @@ static int run_application(char** command)
         perror("application");
         _exit(127);
     }
-    int status;
+    int status = 0;
     need(child > 0 && waitpid(child, &status, 0) == child, "application");
     need(ioctl(manager, OK_WINDOW_IOC_END_DESKTOP, (unsigned long)desktop) == 0, "end-desktop");
     need(kill(compositor, SIGKILL) == 0 && waitpid(compositor, NULL, 0) == compositor, "compositor-exit");
