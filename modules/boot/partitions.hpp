@@ -1,6 +1,7 @@
 #pragma once
 #include "../../drivers/module_interfaces.hpp"
 #include "partition_table.h"
+#include "raw_device.hpp"
 
 namespace os::boot
 {
@@ -61,19 +62,19 @@ public:
 
     ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override
     {
-        return fits(first, out.size()) ? parent_->read_blocks(extent_.first + first, out)
+        return fits(first, out.size()) ? raw::Device{*parent_}.read_blocks(extent_.first + first, out)
                                        : ok::Status::invalid_argument("partition read");
     }
 
     ok::Status write_blocks(ok::u64 first, std::span<const std::byte> in) override
     {
-        return fits(first, in.size()) ? parent_->write_blocks(extent_.first + first, in)
+        return fits(first, in.size()) ? raw::Device{*parent_}.write_blocks(extent_.first + first, in)
                                       : ok::Status::invalid_argument("partition write");
     }
 
     ok::Status flush() override
     {
-        return parent_->flush();
+        return raw::Device{*parent_}.flush();
     }
 
 private:
@@ -101,12 +102,19 @@ public:
     )
     {
         table_reader t{};
-        t.context = disk.device;
-        t.read = [](void* device, uint64_t sector, uint8_t* dst) -> int
+
+        struct Reader
         {
-            return static_cast<ok::driver::BlockDevice*>(device)
-                ->read_blocks(sector, {reinterpret_cast<std::byte*>(dst), 512})
-                .ok();
+            raw::Device device;
+            ok::Status status{};
+        } reader{{*disk.device}};
+
+        t.context = &reader;
+        t.read = [](void* context, uint64_t sector, uint8_t* dst) -> int
+        {
+            auto& source = *static_cast<Reader*>(context);
+            source.status = source.device.read_blocks(sector, {reinterpret_cast<std::byte*>(dst), 512});
+            return source.status.ok();
         };
         t.scale = disk.logical_bytes == 4096 ? 8 : 1;
         t.capacity = disk.device->geometry().block_count / t.scale;
@@ -121,7 +129,7 @@ public:
         }
         if (result < 0)
         {
-            return ok::Status::io_error("partition table read");
+            return reader.status ? ok::Status::io_error("partition table read") : reader.status;
         }
         return result ? ok::Status{} : ok::Status::unsupported("invalid partition table");
     }

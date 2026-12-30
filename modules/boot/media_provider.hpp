@@ -27,7 +27,11 @@ inline Status open_volume(const media_command& cmd)
     else if (cmd.fs == FS_EXT4)
     {
         std::array<std::byte, 512> super{};
-        if (!partition.read_blocks(2, super) || (std::to_integer<unsigned>(super[92]) & 4))
+        if (auto st = partition.read_blocks(2, super); !st)
+        {
+            return st;
+        }
+        if (std::to_integer<unsigned>(super[92]) & 4)
         {
             return Status::unsupported("removable ext4 requires the legacy profile");
         }

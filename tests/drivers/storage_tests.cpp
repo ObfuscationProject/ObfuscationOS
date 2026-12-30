@@ -931,7 +931,17 @@ void nvme_tags()
     io.step();
     done(queue, next.value());
     auto last = queue.submit({Kind::read, 1, buffers[0]});
-    assert(last && controller.halt(true) && !queue.submit({Kind::flush}) && !queue.poll_tag(last.value()));
+    assert(last && second.flush().code() == StatusCode::busy);
+    // A controller failure or disconnect is visible before the next poll.
+    io.regs[0x1c / 4] = 3;
+    assert(second.flush().code() == StatusCode::io_error);
+    io.regs[0x1c / 4] = ~u32{};
+    assert(large.submit({Kind::flush}).status().code() == StatusCode::no_device);
+    io.regs[0x1c / 4] = 1;
+    assert(controller.halt(true));
+    assert(second.flush().code() == StatusCode::no_device);
+    assert(queue.submit({Kind::flush}).status().code() == StatusCode::no_device);
+    assert(!queue.poll_tag(last.value()));
     assert(io.pci.disable() && controller.release());
 }
 
@@ -999,12 +1009,22 @@ void sata_tags()
         {
             io.time += os::drivers::detail::request_deadline_ns;
         }
+        if (fault == Fault::remove)
+        {
+            assert(first.flush().code() == StatusCode::no_device);
+        }
+        if (fault == Fault::error)
+        {
+            assert(first.flush().code() == StatusCode::io_error);
+        }
         assert(!queue.poll_tag(b.value()) && !queue.poll_tag(a.value()));
         assert(buffers[0][0] == std::byte{1} && buffers[1][0] == std::byte{2});
     }
     assert(io.late == 1 && !queue.submit({Kind::flush}));
     auto last = plain.submit({Kind::read, 0, buffers[0]});
-    assert(last && controller.halt(true) && !plain.poll_tag(last.value()));
+    assert(last && controller.halt(true));
+    assert(second.flush().code() == StatusCode::no_device);
+    assert(!plain.poll_tag(last.value()));
     assert(io.pci.disable() && controller.release());
 }
 

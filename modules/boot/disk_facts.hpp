@@ -45,28 +45,35 @@ inline void describe(const drivers::Disk& disk, media_info& info, bool system)
 inline Status inspect(const drivers::Disk& disk, media_info& info, bool system)
 {
     describe(disk, info, system);
+    const raw::Device device{*disk.device};
     std::array<std::byte, 512> boot{};
-    if (auto st = disk.device->read_blocks(0, boot); !st)
+    if (auto st = device.read_blocks(0, boot); !st)
     {
         return st;
     }
     Partitions parts;
     if (auto st = parts.read(disk, boot, nullptr, info.readonly); !st)
     {
-        info.flags |= DISK_BAD_TABLE;
+        if (st.code() == StatusCode::unsupported)
+        {
+            info.flags |= DISK_BAD_TABLE;
+        }
         return st;
     }
-    info.count = parts.count ? parts.count : 1;
-    for (unsigned i = 0; i < info.count; i++)
+    const auto count = parts.count ? parts.count : 1;
+    for (unsigned i = 0; i < count; i++)
     {
         auto e = parts.count ? parts.entries[i] : Extent{0, info.sectors, 0, 0};
         info.start[i] = e.first;
         info.length[i] = e.sectors;
         info.number[i] = static_cast<uint8_t>(e.number);
         info.available[i] = DISK_UNKNOWN;
-        if (e.first && !disk.device->read_blocks(e.first, boot))
+        if (e.first)
         {
-            continue;
+            if (auto st = device.read_blocks(e.first, boot); !st)
+            {
+                return st;
+            }
         }
         auto* p = reinterpret_cast<const uint8_t*>(boot.data());
         if (disk_le16(p + 510) == 0xaa55 && !__builtin_memcmp(p + 3, "EXFAT   ", 8))
@@ -77,7 +84,15 @@ inline Status inspect(const drivers::Disk& disk, media_info& info, bool system)
         {
             info.fs[i] = FS_FAT32;
         }
-        else if (e.sectors > 2 && disk.device->read_blocks(e.first + 2, boot) && disk_le16(p + 56) == 0xef53)
+        else if (e.sectors <= 2)
+        {
+            continue;
+        }
+        else if (auto st = device.read_blocks(e.first + 2, boot); !st)
+        {
+            return st;
+        }
+        else if (disk_le16(p + 56) == 0xef53)
         {
             info.fs[i] = FS_EXT4;
             if (disk_le32(p + 24) <= 6)
@@ -89,12 +104,21 @@ inline Status inspect(const drivers::Disk& disk, media_info& info, bool system)
                 }
             }
         }
-        else if (e.sectors > 64 && disk.device->read_blocks(e.first + 64, boot) && !__builtin_memcmp(p + 1, "CD001", 5))
+        else if (e.sectors > 64)
         {
-            info.fs[i] = FS_ISO;
-            info.readonly[i] = 1;
+            if (auto read = device.read_blocks(e.first + 64, boot); !read)
+            {
+                return read;
+            }
+            if (!__builtin_memcmp(p + 1, "CD001", 5))
+            {
+                info.fs[i] = FS_ISO;
+                info.readonly[i] = 1;
+            }
         }
     }
+    // A failed probe must not publish a partly filled inventory at boot.
+    info.count = count;
     return {};
 }
 

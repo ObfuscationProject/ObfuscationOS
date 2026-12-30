@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../module_interfaces.hpp"
+#include "../storage/block_wait.hpp"
+#include "../virtio/poll.hpp"
 #include "configuration.hpp"
 
 namespace os::drivers::usb
@@ -83,11 +85,13 @@ struct Sense
     {
         *this = {};
         const auto format = n ? p[0] & 0x7f : 0;
-        if ((format == 0x70 || format == 0x71) && n >= 14)
+        // Deferred errors (71/73) say nothing about the current command.
+        // They cannot authorize a repeat, even with a not-ready sense key.
+        if (format == 0x70 && n >= 14)
         {
             *this = {static_cast<u8>(p[2] & 15), p[12], p[13]};
         }
-        else if ((format == 0x72 || format == 0x73) && n >= 4)
+        else if (format == 0x72 && n >= 4)
         {
             *this = {static_cast<u8>(p[1] & 15), p[2], p[3]};
         }
@@ -223,8 +227,7 @@ public:
             return Status::no_device();
         }
         const u8 cdb[16]{};
-        const auto status = command(cdb, 6, nullptr, 0, false);
-        return status.code() == ok::StatusCode::no_device ? status : Status{};
+        return readiness(command(cdb, 6, nullptr, 0, false));
     }
 
     Status reopen() override
@@ -263,7 +266,9 @@ public:
 
     Status stop_shutdown() override
     {
-        const auto status = eject();
+        // The kernel repeats a refused phase. A stopped CPU could hold the
+        // host gate for good, so nothing waits here.
+        const auto status = try_eject();
         if (status.code() == ok::StatusCode::busy)
         {
             return status;
@@ -340,10 +345,16 @@ public:
         {
             return Status::busy();
         }
-        return sync();
+        return readiness(sync());
     }
 
     Status eject()
+    {
+        return wait_for_slot([&] { return try_eject(); });
+    }
+
+private:
+    Status try_eject()
     {
         Guard lock(*bus_);
         if (!lock)
@@ -352,7 +363,7 @@ public:
         }
         if (ready())
         {
-            flushed_ = sync();
+            flushed_ = readiness(sync());
             if (!flushed_ && flushed_.code() != ok::StatusCode::no_device)
             {
                 return flushed_;
@@ -363,7 +374,33 @@ public:
         return {};
     }
 
-private:
+    // Unlike a host gate refusal, NOT READY comes from the medium. Bound
+    // this episode across attempts, without keeping the host gate taken.
+    Status readiness(Status status)
+    {
+        if (status.code() != ok::StatusCode::busy)
+        {
+            waiting_ = false;
+            return status;
+        }
+        const auto now = ok::arch::monotonic_nanoseconds();
+        if (!now)
+        {
+            return Status::io_error("USB disk readiness clock unavailable");
+        }
+        if (!waiting_)
+        {
+            waiting_ = true;
+            since_ = now.value();
+            readiness_clock_ = {since_};
+        }
+        else if (now.value() - since_ >= disk_request_ns || readiness_clock_.expired(now.value()))
+        {
+            return Status::io_error("USB disk stayed not ready");
+        }
+        return status;
+    }
+
     Status sync()
     {
         if (!ready())
@@ -400,7 +437,7 @@ private:
     // The next card must not see a request that was meant for this one.
     Status lose()
     {
-        opened_ = doubt_ = false;
+        opened_ = doubt_ = waiting_ = false;
         return Status::no_device("medium removed or changed");
     }
 
@@ -459,12 +496,12 @@ private:
 
     Status open()
     {
-        opened_ = doubt_ = false;
+        opened_ = doubt_ = waiting_ = false;
         uncached_ = false;
         geometry_ = {0, 512, false};
         const u8 cdb[16]{};
         const auto status = command(cdb, 6, nullptr, 0, false);
-        if (!online_ || status.code() == ok::StatusCode::no_device || status.code() == ok::StatusCode::busy)
+        if (!status)
         {
             return status;
         }
@@ -503,10 +540,12 @@ private:
     {
         const u8 cdb[16]{};
         Sense sense;
+        Status status;
         for (unsigned n = 0; n < 4; ++n)
         {
             usize moved = 0;
-            if (ask(cdb, 6, nullptr, 0, false, moved, sense) || !online_ || sense.key != 6 || sense.code == 0x28)
+            status = ask(cdb, 6, nullptr, 0, false, moved, sense);
+            if (status || !online_ || sense.key != 6 || sense.code == 0x28 || sense.code == 0x3a)
             {
                 break;
             }
@@ -519,6 +558,11 @@ private:
         {
             doubt_ = true;
             return Status::busy("disk becoming ready");
+        }
+        if (!status)
+        {
+            doubt_ = true;
+            return status;
         }
         ok::driver::BlockGeometry found;
         if (auto status = measure(found); !status)
@@ -542,6 +586,16 @@ private:
 
     Status transfer(u64 first, std::byte* out, const std::byte* in, usize bytes)
     {
+        usize at = 0;
+        auto resume = [&] { return transfer_from(first, out, in, bytes, at); };
+        auto status = resume();
+        // Only the driver knows how much was completed. Never refuse
+        // the whole request once a prefix has been transferred.
+        return at && slot_refused(status) ? wait_for_slot(resume) : status;
+    }
+
+    Status transfer_from(u64 first, std::byte* out, const std::byte* in, usize bytes, usize& at)
+    {
         Guard lock(*bus_);
         if (!lock)
         {
@@ -561,7 +615,8 @@ private:
         {
             return Status::invalid_argument();
         }
-        for (usize at = 0; at < bytes;)
+        first += at / size;
+        while (at < bytes)
         {
             const u32 n = bytes - at > sizeof(buffer_) ? sizeof(buffer_) : bytes - at;
             const bool wide = first + n / size - 1 > 0xffffffffull;
@@ -581,7 +636,7 @@ private:
                     buffer_[i] = static_cast<u8>(in[at + i]);
                 }
             }
-            if (auto status = command(cdb, wide ? 16 : 10, buffer_, n, out != nullptr); !status)
+            if (auto status = readiness(command(cdb, wide ? 16 : 10, buffer_, n, out != nullptr)); !status)
             {
                 return status;
             }
@@ -631,12 +686,17 @@ private:
             {
                 return lose();
             }
+            if (sense.key == 6 && sense.code == 0x28 && opened_)
+            {
+                return lose();
+            }
+            if (!read && moved)
+            {
+                doubt_ = opened_;
+                return Status::io_error("uncertain USB disk write");
+            }
             if (sense.key == 6)
             {
-                if (sense.code == 0x28 && opened_)
-                {
-                    return lose();
-                }
                 doubt_ = opened_ && !verifying_;
                 continue;
             }
@@ -646,7 +706,14 @@ private:
                 if (sense.qualifier == 2)
                 {
                     const u8 start[16]{0x1b, 1, 0, 0, 1};
-                    static_cast<void>(ask(start, 6, nullptr, 0, false, moved, sense));
+                    if (auto started = ask(start, 6, nullptr, 0, false, moved, sense); !started && !sense.waits())
+                    {
+                        if (sense.code == 0x3a || (sense.key == 6 && sense.code == 0x28 && opened_))
+                        {
+                            return lose();
+                        }
+                        return started;
+                    }
                 }
                 return Status::busy("disk becoming ready");
             }
@@ -821,6 +888,12 @@ private:
         {
             return reset();
         }
+        if (!read && size && response[12]
+            && ((got == bulk_stalled && !residue) || (got != bulk_stalled && got != size - residue)))
+        {
+            // Inconsistent transfer counts cannot prove a write was refused.
+            return Reply::broken;
+        }
         // A stalled data phase counts as far as the disk admits to it.
         moved = got != bulk_stalled ? got : residue ? size - residue : 0;
         if (moved > size - residue)
@@ -835,7 +908,9 @@ private:
     u64 generation_{}, lun_{};
     // Attached, with the medium that its users know, and still to be compared.
     bool online_{}, opened_{}, doubt_{};
-    bool verifying_{}, proven_{}, uncached_{};
+    bool verifying_{}, proven_{}, uncached_{}, waiting_{};
+    u64 since_{};
+    detail::PollLimit readiness_clock_{};
     Status flushed_{};
     Label label_{};
     mutable bool sealed_{};

@@ -121,7 +121,7 @@ public:
     {
         if (shutdown_started_)
         {
-            return Status::would_block("Virtio block shutdown closed admission");
+            return Status::not_initialized("Virtio block shutdown closed admission");
         }
         return detail::probe_device(
             transport_,
@@ -388,7 +388,7 @@ private:
     {
         if (shutdown_started_)
         {
-            return Status::would_block("Virtio block shutdown already consumed its transport");
+            return Status::not_initialized("Virtio block shutdown already consumed its transport");
         }
         if (transport_.legacy())
         {
@@ -430,7 +430,7 @@ private:
                     { return load(ring.available.index) == lane.available && load(ring.used.index) == lane.used; }
                 ))
             {
-                return Status::busy("Virtio block queue ownership differs");
+                return Status::fault("Virtio block queue ownership differs");
             }
         }
         return {};
@@ -477,7 +477,7 @@ private:
     {
         if (shutdown_started_)
         {
-            return Status::would_block("Virtio block shutdown closed admission");
+            return Status::not_initialized("Virtio block shutdown closed admission");
         }
         if (!ready_)
         {
@@ -594,6 +594,12 @@ private:
 
     Status synchronous(BlockTransfer request)
     {
+        // Retired tags still have results to collect. They cannot make
+        // a stopped or failed device usable again.
+        if (auto status = validate(0, 0); !status)
+        {
+            return status;
+        }
         if (outstanding_)
         {
             return Status::busy("Virtio tagged I/O active");

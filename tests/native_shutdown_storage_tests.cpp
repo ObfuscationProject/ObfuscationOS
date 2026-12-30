@@ -69,10 +69,16 @@ public:
     }
 
     ok::u64 last_read{}, last_write{};
+    ok::u64 refuse_sector{~ok::u64{}};
     std::vector<char> contents{};
 
     ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override
     {
+        if (first == refuse_sector)
+        {
+            refuse_sector = ~ok::u64{};
+            return ok::Status::would_block();
+        }
         last_read = first;
         std::memset(out.data(), 0, out.size());
         if (!contents.empty())
@@ -836,6 +842,7 @@ void selection(const char* file, unsigned sector)
     assert(disks.append({&other_disk, "nvme40n7", "nvme", sector}));
     Super super{};
     bool fat{};
+    other_disk.refuse_sector = 4098;
     assert(select_root(super, fat) && !fat && disks.selected == 1 && partition_number == 2);
     assert(disks.root->geometry().block_count == 8 && disks.root->read_blocks(2, super));
     assert(super[56] == std::byte{0x53} && super[57] == std::byte{0xef});
@@ -875,6 +882,7 @@ void selection(const char* file, unsigned sector)
     assert(select_root(super, fat) && partition_number == 1);
     std::memcpy(second + 512, SETUP_ORDER, 8);
     second[520] = 2;
+    other_disk.refuse_sector = 4097;
     assert(select_root(super, fat) && partition_number == 2);
     std::memcpy(second, SETUP_PENDING, sizeof(SETUP_PENDING));
     assert(select_root(super, fat) && partition_number == 1);

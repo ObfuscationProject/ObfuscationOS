@@ -3,6 +3,7 @@
 #include "client.h"
 #include "service.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/socket.h>
@@ -77,7 +78,7 @@ int main(void)
         int fd = open("/run/disks.lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd < 0 || flock(fd, (request.action ? LOCK_EX : LOCK_SH) | LOCK_NB))
         {
-            result = DISK_BUSY;
+            result = disk_error(errno);
         }
         else if (!(result = disk_devices(&s)))
         {
