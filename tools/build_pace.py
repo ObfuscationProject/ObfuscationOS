@@ -366,7 +366,7 @@ def main():
         parser.add_argument("--" + option + "-manifest-sha256", required=True)
     parser.add_argument("--kernel-sdk", type=Path, required=True, help="exported SDK with the event queue's header")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--jobs", choices=(1, 2), type=int, default=1)
+    parser.add_argument("--jobs", choices=range(1, 33), metavar="N", type=int, default=1)
     result = build_package(parser.parse_args())["package"]
     print(f"{result['file']} ({result['bytes']} bytes)")
 
