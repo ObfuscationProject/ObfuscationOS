@@ -79,6 +79,11 @@ name, model, byte capacity and target, then asks you to type the disk name.
 Keep the device connected until completion. Neither action securely wipes
 old data. An interruption can leave the table or filesystem unusable.
 
+`scripts/test_removable_media.py` drives these commands in the desktop of a
+product image on the six profiles with a USB controller: a stick is read,
+written, ejected and pulled, another one is pulled while mounted, and the
+first one comes back.
+
 ### Inventory and authority
 
 Boot keeps the existing `/run/disks` text format. Optional root-owned
