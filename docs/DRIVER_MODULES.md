@@ -881,7 +881,7 @@ booted guest, in both personalities, before any DRM code exists.
   (ObfuscationKernel `src/user/runtime/entry.cpp` routes only an allow-list
   of generic numbers to the syscall table).
 - The gate requires the module loaded at boot, both probes' lines with
-  `result=pass` (`pio`, `anon_stat`, `windows` and `window_input` included), the native probe's
+  `result=pass` (`pio`, `anon_stat`, `windows`, `window_input` and `events` included), the native probe's
   `epoll=n/a threads=n/a`, and
   `mmap=pass` or `mmap=absent` (the kernel refuses `mmap` of a module file
   with `ENODEV`, as every kernel before row 15 does, or a profile that
