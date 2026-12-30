@@ -37,11 +37,11 @@ class MountInfoSdkTests(unittest.TestCase):
         good = uapi.read_text()
         marker = profile.read_text()
         cases = []
-        cases.append((uapi, good.replace('#define OK_UAPI_VERSION_MINOR 24',
+        cases.append((uapi, good.replace('#define OK_UAPI_VERSION_MINOR 25',
             '#define OK_UAPI_VERSION_MINOR 10 /* wrong compiled version */\n'
-            '/*\n#define OK_UAPI_VERSION_MINOR 24\n*/')))
+            '/*\n#define OK_UAPI_VERSION_MINOR 25\n*/')))
         for before, after in (
-            ('MINOR 24', 'MINOR 10'), ('MINOR 24', 'MINOR 16'), ('MINOR 24', 'MINOR 25'),
+            ('MINOR 25', 'MINOR 10'), ('MINOR 25', 'MINOR 16'), ('MINOR 25', 'MINOR 26'),
             ('OK_SYS_MOUNT_INFO 1034ULL', 'OK_SYS_MOUNT_INFO 1035ULL'),
             ('OK_NATIVE_MOUNT_INFO_VERSION 1', 'OK_NATIVE_MOUNT_INFO_VERSION 2'),
             ('OK_MOUNT_INFO_CAPACITY 9U', 'OK_MOUNT_INFO_CAPACITY 8U'),

@@ -71,7 +71,7 @@ class UapiFieldsTests(unittest.TestCase):
         mode = os.environ.get('OK_TEST_KERNEL_MODE', 'debug')
         self.assertIn(mode, ('debug', 'release'))
         manifest = validate_sdk(sdk, os.environ.get('OK_TEST_KERNEL_ARCH', 'x86_64'), mode)
-        self.assertEqual(manifest['abi_version'], 108)
+        self.assertEqual(manifest['abi_version'], 109)
         self.assertEqual(manifest['native_pty_profile'], 'bootcpu-native-pair-devpts-counted-endpoints-ntty-hangup-v2')
         self.assertEqual(manifest['native_tty_profile'], 'bootcpu-ntty-template-console-pts8-devfs-ptmx-tty-console-v1')
         values = parse_defines((sdk / 'include/ok/uapi/syscall.h').read_text())
@@ -158,20 +158,20 @@ class UapiFieldsTests(unittest.TestCase):
             'wait4-expression': good.replace('OK_SYS_WAIT4 61', 'OK_SYS_WAIT4 (1035ULL + 1ULL)'),
             'unknown-expression': good.replace('#endif', '#define OK_SYS_OTHER (60ULL + 1ULL)\n#endif'),
             'child-event-collision': good.replace('#endif', '#define OK_SYS_OTHER 1036ULL\n#endif'),
-            'numeric-prefix-expression': good.replace('#define OK_UAPI_VERSION_MINOR 24',
-                                                      '#define OK_UAPI_VERSION_MINOR 24 + 1'),
-            'conditional-definition': good.replace('#define OK_UAPI_VERSION_MINOR 24',
-                '#if 0\n#define OK_UAPI_VERSION_MINOR 24\n#endif'),
-            'undef-after-definition': good.replace('#define OK_UAPI_VERSION_MINOR 24',
-                '#define OK_UAPI_VERSION_MINOR 24\n#undef OK_UAPI_VERSION_MINOR'),
-            'spaced-redefinition': good.replace('#define OK_UAPI_VERSION_MINOR 24',
-                '#define OK_UAPI_VERSION_MINOR 24\n# define OK_UAPI_VERSION_MINOR 10'),
-            'function-like-duplicate': good.replace('#define OK_UAPI_VERSION_MINOR 24',
-                '#define OK_UAPI_VERSION_MINOR 24\n#define OK_UAPI_VERSION_MINOR() 13'),
-            'malformed-duplicate': good.replace('#define OK_UAPI_VERSION_MINOR 24',
-                '#define OK_UAPI_VERSION_MINOR 24\n#define OK_UAPI_VERSION_MINOR OTHER'),
-            'comment-decoy': good.replace('#define OK_UAPI_VERSION_MINOR 24',
-                '#define OK_UAPI_VERSION_MINOR 10 /* actual */\n/*\n#define OK_UAPI_VERSION_MINOR 24\n*/'),
+            'numeric-prefix-expression': good.replace('#define OK_UAPI_VERSION_MINOR 25',
+                                                      '#define OK_UAPI_VERSION_MINOR 25 + 1'),
+            'conditional-definition': good.replace('#define OK_UAPI_VERSION_MINOR 25',
+                '#if 0\n#define OK_UAPI_VERSION_MINOR 25\n#endif'),
+            'undef-after-definition': good.replace('#define OK_UAPI_VERSION_MINOR 25',
+                '#define OK_UAPI_VERSION_MINOR 25\n#undef OK_UAPI_VERSION_MINOR'),
+            'spaced-redefinition': good.replace('#define OK_UAPI_VERSION_MINOR 25',
+                '#define OK_UAPI_VERSION_MINOR 25\n# define OK_UAPI_VERSION_MINOR 10'),
+            'function-like-duplicate': good.replace('#define OK_UAPI_VERSION_MINOR 25',
+                '#define OK_UAPI_VERSION_MINOR 25\n#define OK_UAPI_VERSION_MINOR() 13'),
+            'malformed-duplicate': good.replace('#define OK_UAPI_VERSION_MINOR 25',
+                '#define OK_UAPI_VERSION_MINOR 25\n#define OK_UAPI_VERSION_MINOR OTHER'),
+            'comment-decoy': good.replace('#define OK_UAPI_VERSION_MINOR 25',
+                '#define OK_UAPI_VERSION_MINOR 10 /* actual */\n/*\n#define OK_UAPI_VERSION_MINOR 25\n*/'),
             'conditional-record': good.replace('struct ok_mount_info', '#if 0\nstruct ok_mount_info', 1),
             'type-shadow': good.replace('#endif', '#define uint32_t uint16_t\n#endif'),
             'pragma-pack': good.replace('#endif', '#pragma pack(1)\n#endif'),
