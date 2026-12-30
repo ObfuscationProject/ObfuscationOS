@@ -276,7 +276,10 @@ class Session(shell.PanelDriver):
     def change_appearance(self, wallpaper: str, number: int) -> str:
         locale = "en" if self.locale == "zh" else "zh"
         language = int(locale == "zh")
-        self.settings.write_text(f"locale = {locale}\nnames = fun\nwallpaper = {wallpaper}\n")
+        # Replaced as Settings does it: a reader never sees a truncated file.
+        new = self.settings.with_suffix(".new")
+        new.write_text(f"locale = {locale}\nnames = fun\nwallpaper = {wallpaper}\n")
+        new.replace(self.settings)
         look = f"locale={language} style=1 wallpaper={number}"
         self.until("desktop", rf"surface=background .* {look}$", "the new desktop")
         self.wait(lambda: self.sessiond.sessions[1].get("look") == f"{language}1{number}", "the settings at sessiond")
