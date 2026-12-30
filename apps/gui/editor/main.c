@@ -85,7 +85,8 @@ static void positions(editor* ed, int save)
             const editor_position* pos = &ed->recent[i];
             if (pos->path[0] && !strpbrk(pos->path, "\r\n\t"))
             {
-                used += (size_t)snprintf(out + used, sizeof(out) - used, "%zu\t%s\n", pos->caret, pos->path);
+                used +=
+                    (size_t)snprintf(out + used, sizeof(out) - used, "%lu\t%s\n", (unsigned long)pos->caret, pos->path);
             }
         }
         if (used)
@@ -673,7 +674,7 @@ int main(int argc, char** argv)
         {
             char hex[1025];
             report_path(hex, app.ed.recent[i].path);
-            gui_report("OK_EDIT recent=%zu path=%s\n", app.ed.recent[i].caret, hex);
+            gui_report("OK_EDIT recent=%lu path=%s\n", (unsigned long)app.ed.recent[i].caret, hex);
         }
     }
     gui_report("OK_EDIT async\n");
