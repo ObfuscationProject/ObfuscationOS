@@ -515,6 +515,12 @@ class HostedPackages(unittest.TestCase):
             self.assertNotIn("differ", result.stderr)
             if records:
                 self.assertIn("checked=1 result=unreadable", result.stdout)
+        # An ordinary user reads without the lock of the package state.
+        for records in (False, True):
+            result = self.run_pkg("verify", ok=False, records=records, PKG_UNREADABLE="/files/private",
+                                  PKG_UNPRIVILEGED="1")
+            self.assertEqual(result.returncode, 3)
+            self.assertIn("unreadable", result.stdout)
         (self.root / "var/pkg/store/tool/1/files/visible").write_text("no")
         result = self.run_pkg("verify", ok=False, PKG_UNREADABLE="/files/private")
         self.assertEqual(result.returncode, 1)

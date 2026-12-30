@@ -3890,10 +3890,6 @@ int main(int argc, char** argv)
     else if (!strcmp(command, "verify") && rest <= 1)
     {
         status = command_verify(rest ? args[0] : NULL);
-        if (status == VERIFY_UNREADABLE)
-        {
-            return status;
-        }
     }
     else if (!strcmp(command, "recover") && !rest)
     {
@@ -3977,5 +3973,5 @@ int main(int argc, char** argv)
     {
         clean_cache();
     }
-    return status ? 1 : 0;
+    return reader && status == VERIFY_UNREADABLE ? status : status ? 1 : 0;
 }

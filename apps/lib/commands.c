@@ -12,6 +12,17 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Native stdio writes at once, so its result tells about a full disk. */
+static int printed(const char* command, int result)
+{
+    if (result < 0)
+    {
+        perror(command);
+        return 1;
+    }
+    return 0;
+}
+
 static int copy_fd(int fd)
 {
     char buf[512];
@@ -45,8 +56,7 @@ int cmd_hello(int argc, char** argv)
 {
     (void)argc;
     (void)argv;
-    puts("hello from ObfuscationOS userland");
-    return 0;
+    return printed("hello", puts("hello from ObfuscationOS userland"));
 }
 
 int cmd_cat(int argc, char** argv)
@@ -75,6 +85,7 @@ int cmd_cat(int argc, char** argv)
     return rc;
 }
 
+/* -1: nothing more can be printed. */
 static int list_dir(const char* path)
 {
     _Alignas(8) unsigned char buffer[512];
@@ -106,7 +117,11 @@ static int list_dir(const char* path)
             {
                 break;
             }
-            printf("%s\n", entry->d_name);
+            if (printed("ls", printf("%s\n", entry->d_name)))
+            {
+                close(fd);
+                return -1;
+            }
             offset += entry->d_reclen;
         }
     }
@@ -119,20 +134,22 @@ int cmd_ls(int argc, char** argv)
 {
     if (argc == 1)
     {
-        return list_dir(".");
+        return list_dir(".") != 0;
     }
 
     int rc = 0;
     for (int i = 1; i < argc; ++i)
     {
-        if (argc > 2)
+        if (argc > 2 && printed("ls", printf("%s:\n", argv[i])))
         {
-            printf("%s:\n", argv[i]);
+            return 1;
         }
-        if (list_dir(argv[i]) != 0)
+        int result = list_dir(argv[i]);
+        if (result < 0)
         {
-            rc = 1;
+            return 1;
         }
+        rc |= result;
     }
     return rc;
 }
@@ -168,7 +185,7 @@ int cmd_stat(int argc, char** argv)
             rc = 1;
             continue;
         }
-        printf(
+        int result = printf(
             "%s: type=%s size=%ld mode=%lx ino=%lu\n",
             argv[i],
             file_type(st.st_mode),
@@ -176,6 +193,10 @@ int cmd_stat(int argc, char** argv)
             (unsigned long)st.st_mode,
             (unsigned long)st.st_ino
         );
+        if (printed("stat", result))
+        {
+            return 1;
+        }
     }
     return rc;
 }
@@ -444,14 +465,12 @@ int cmd_echo(int argc, char** argv)
 {
     for (int i = 1; i < argc; ++i)
     {
-        if (i > 1)
+        if (printed("echo", printf(i > 1 ? " %s" : "%s", argv[i])))
         {
-            putchar(' ');
+            return 1;
         }
-        fputs(argv[i], stdout);
     }
-    putchar('\n');
-    return 0;
+    return printed("echo", putchar('\n'));
 }
 
 int cmd_pwd(int argc, char** argv)
@@ -465,8 +484,7 @@ int cmd_pwd(int argc, char** argv)
         perror("pwd");
         return 1;
     }
-    puts(cwd);
-    return 0;
+    return printed("pwd", puts(cwd));
 }
 
 int cmd_cd(int argc, char** argv)
@@ -486,23 +504,14 @@ int cmd_whoami(int argc, char** argv)
     (void)argv;
 
     uid_t uid = geteuid();
-    if (uid == 0)
-    {
-        puts("root");
-    }
-    else
-    {
-        printf("uid%u\n", (unsigned)uid);
-    }
-    return 0;
+    return printed("whoami", uid == 0 ? puts("root") : printf("uid%u\n", (unsigned)uid));
 }
 
 int cmd_uname(int argc, char** argv)
 {
     (void)argc;
     (void)argv;
-    puts("ObfuscationOS");
-    return 0;
+    return printed("uname", puts("ObfuscationOS"));
 }
 
 int cmd_uptime(int argc, char** argv)
@@ -516,8 +525,7 @@ int cmd_uptime(int argc, char** argv)
         perror("uptime");
         return 1;
     }
-    printf("up %ld seconds\n", seconds);
-    return 0;
+    return printed("uptime", printf("up %ld seconds\n", seconds));
 }
 
 int cmd_touch(int argc, char** argv)
@@ -569,7 +577,10 @@ int cmd_help(int argc, char** argv)
     (void)argv;
     for (const struct command_entry* cmd = COMMANDS; cmd->name; ++cmd)
     {
-        printf("%s\t%s\n", cmd->name, cmd->summary);
+        if (printed("help", printf("%s\t%s\n", cmd->name, cmd->summary)))
+        {
+            return 1;
+        }
     }
     return 0;
 }

@@ -592,7 +592,7 @@ static void storage_tests(void)
 }
 
 static int socket_exists, socket_owner, socket_kind, socket_mode, socket_inode, socket_swap, connect_error,
-    listen_error, bind_error, mask_value;
+    connect_full, listen_error, bind_error, mask_value;
 static int socket_live, accept_available, peer_uid, peer_gid, peer_pid, peer_short, peer_error, accepted, unlinks;
 static int recv_again, recv_interrupt, peek_interrupt, recv_flags, recv_control, recv_oversize, recv_eof, send_again,
     send_interrupt, send_error, send_oversize;
@@ -722,6 +722,13 @@ int ok_connect(int fd, const struct ok_sockaddr_un* a, ok_socklen_t length)
     if (connect_error)
     {
         errno = connect_error;
+        return -1;
+    }
+    if (connect_full)
+    {
+        --connect_full; /* another client is queued */
+        advance(10);
+        errno = EAGAIN;
         return -1;
     }
     return 0;
@@ -1044,8 +1051,8 @@ static ssize_t t_write(int fd, const void* p, size_t n)
 
 static void transport_reset(void)
 {
-    socket_exists = socket_owner = socket_swap = connect_error = listen_error = bind_error = mask_value = socket_live =
-        0;
+    socket_exists = socket_owner = socket_swap = connect_error = connect_full = listen_error = bind_error = mask_value =
+        socket_live = 0;
     socket_kind = 0140000;
     socket_mode = 0600;
     socket_inode = 99;
@@ -1500,6 +1507,23 @@ static void client_tests(void)
     clock_backwards = 1;
     assert(lg_exchange((const unsigned char*)"a", 1, &seq) < 0 && !held);
     cleanup();
+    /* Other clients are ahead: the message waits for a place in the queue,
+     * within the same second. */
+    for (unsigned queued = 3; queued <= 1000; queued += 997)
+    {
+        setup();
+        transport_reset();
+        socket_exists = 1;
+        connect_full = (int)queued;
+        input_size = 25;
+        memcpy(input, "OKL1 OK 0000000000000001\n", 25);
+        recv_eof = 1;
+        const uint64_t start = milliseconds;
+        int result = lg_exchange((const unsigned char*)"abc", 3, &seq);
+        assert(queued == 3 ? !result && seq == 1 && !connect_full : result < 0 && errno == EAGAIN && !output_size);
+        assert(!held && (queued == 3 || milliseconds == start + LG_DEADLINE));
+        cleanup();
+    }
     /* Partial sends retain one fixed second; progress cannot renew it or
      * start another send at the exact admission boundary. */
     for (unsigned kind = 0; kind < 2; ++kind)

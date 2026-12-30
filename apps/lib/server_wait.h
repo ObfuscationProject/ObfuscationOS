@@ -16,6 +16,27 @@ static inline int server_backoff(int timeout)
     return delay && nanosleep(&pause, 0) < 0 && errno != EINTR ? -1 : 0;
 }
 
+/* A service takes one client at a time and queues one more. Another client waits
+ * for that place within its own deadline: its first poll would already end at
+ * once, because the socket is not connected yet. */
+static inline int client_connect(
+    int fd,
+    int (*connect_socket)(int),
+    int (*budget)(uint64_t, uint64_t*),
+    uint64_t deadline,
+    uint64_t* last
+)
+{
+    while (connect_socket(fd) < 0)
+    {
+        if (errno != EAGAIN || budget(deadline, last) < 0 || server_backoff(10) < 0)
+        {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* A complete buffered request needs no further input after an interrupted peek.
  * A full descriptor table leaves the listener readable until accept can retry. */
 enum

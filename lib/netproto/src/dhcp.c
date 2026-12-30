@@ -866,6 +866,7 @@ uint64_t np_dhcp_client_wait_ms(const struct np_dhcp_client* c, uint64_t now)
             break;
         }
         case NP_DHCP_REBINDING:
+        case NP_DHCP_REBOOTING: /* a replug keeps the lease, but not past its end */
         {
             uint64_t end = lease_at(c, c->lease.lease_s);
             at = c->next_ms < end ? c->next_ms : end;

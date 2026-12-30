@@ -16,6 +16,14 @@ static int model_sync(int fd)
     return fd < 0;
 }
 
+static int saved_step(void)
+{
+    char text[9] = {0};
+    int fd = openat(directory, "settings.conf", O_RDONLY | O_CLOEXEC);
+    assert(fd >= 0 && read(fd, text, 9) == 9 && !memcmp(text, "# setup ", 8) && !close(fd));
+    return text[8] - '0';
+}
+
 static void save(int city, int minutes)
 {
     struct ts_zone choice = {city, minutes};
@@ -164,6 +172,17 @@ int main(int argc, char** argv)
     assert(setup_parse(&request, sizeof(request), &parsed));
     assert(setup_save(directory, &parsed, model_sync) == SAVED);
     assert(!strcmp(ts_cities[53].en, "Sydney"));
+    /* The last step must not count as saved before the choice to skip the
+     * network is: without the marker netd would go online later. */
+    parsed.step = 4;
+    parsed.network = 0;
+    assert(!mkdirat(directory, "offline", 0755));
+    assert(setup_save(directory, &parsed, model_sync) == SAVE_FAILED && saved_step() == 3);
+    assert(!unlinkat(directory, "offline", AT_REMOVEDIR));
+    assert(setup_save(directory, &parsed, model_sync) == SAVED && saved_step() == 4);
+    assert(!faccessat(directory, "offline", F_OK, 0));
+    parsed.network = 1;
+    assert(setup_save(directory, &parsed, model_sync) == SAVED && faccessat(directory, "offline", F_OK, 0));
     check(1767225600, 660, 1);
     check(1782864000, 600, 0);
     request.zone = TS_CITY_COUNT;
