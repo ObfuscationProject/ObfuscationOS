@@ -393,6 +393,19 @@ static void exfat(uint64_t base)
     assert(!scan(NULL, 0, &current) && current.rows[1].free_bytes == (uint64_t)(count - 5) * 4096);
 }
 
+static off_t bad_sector = -1;
+ssize_t __real_pread(int fd, void* bytes, size_t size, off_t offset);
+
+ssize_t __wrap_pread(int fd, void* bytes, size_t size, off_t offset)
+{
+    if (offset == bad_sector)
+    {
+        errno = EIO;
+        return -1;
+    }
+    return __real_pread(fd, bytes, size, offset);
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 3);
@@ -441,6 +454,12 @@ int main(int argc, char** argv)
     assert(!scan(NULL, 0, &current) && current.rows[1].fs == FS_EXFAT);
     assert(!run(DISK_EXT4, 1));
     assert(!scan(NULL, 0, &current) && current.rows[1].fs == FS_EXT4 && current.rows[1].free_bytes < 134 * MB);
+    for (unsigned sectors = 0; sectors < 3; sectors += 2)
+    {
+        bad_sector = MB + sectors * 512;
+        assert(!scan(NULL, 0, &current) && current.count == 2 && current.rows[1].fs == FS_UNKNOWN);
+    }
+    bad_sector = -1;
     int ext = open(argv[2], O_RDWR | O_CREAT | O_EXCL, 0600);
     assert(ext >= 0 && !ftruncate(ext, 134 * MB));
     for (unsigned group = 0; group < 2; group++)

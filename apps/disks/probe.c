@@ -179,6 +179,7 @@ int disk_probe(int fd, struct disk* d)
     {
         return volume(fd, disk);
     }
+    int damaged = 0;
     for (unsigned i = 0; i < t.count; ++i)
     {
         const struct setup_extent* e = parts + i;
@@ -203,10 +204,12 @@ int disk_probe(int fd, struct disk* d)
             }
         }
         int error = volume(fd, r);
-        if (error)
+        if (error && error != DISK_IO)
         {
             return error;
         }
+        damaged |= error;
     }
-    return DISK_OK;
+    /* A bad sector in one partition leaves the others usable. A disk that is gone answers no more. */
+    return damaged && !sector(&fd, 0, boot) ? DISK_IO : DISK_OK;
 }

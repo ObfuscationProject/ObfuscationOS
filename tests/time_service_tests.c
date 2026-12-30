@@ -1404,6 +1404,7 @@ static int apply_change(const struct ts_request* request)
 {
     assert(request);
     ++configured;
+    milliseconds += 3000; /* the disk is busy */
     return 0;
 }
 
@@ -1424,7 +1425,7 @@ static void configuration_tests(void)
         start(&server, pass < 2 ? "OKT1 ZONE -720\n" : "OKT1 ZONE @3\n");
         peer_uid = user;
         server.configure = apply_change;
-        assert(!step(&server, 101) && !step(&server, 102));
+        assert(!step(&server, 101) && !step(&server, user ? 102 : 3102));
         const char* expected = user ? "OKT1 ERROR\n" : "OKT1 OK\n";
         assert(configured == !user && output_size == strlen(expected) && !memcmp(output, expected, output_size));
         finish(&server);

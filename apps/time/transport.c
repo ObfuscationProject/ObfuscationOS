@@ -431,6 +431,12 @@ int ts_server_step(struct ts_server* server, uint64_t now)
         const char* response = ok ? "OKT1 OK\n" : "OKT1 ERROR\n";
         client->reply.size = strlen(response);
         memcpy(client->reply.bytes, response, client->reply.size);
+        /* A saved zone waited for the disk, and its answer still has to arrive. */
+        if (ts_clock(&server->last) < 0 || server->last > UINT64_MAX - TS_DEADLINE_MS)
+        {
+            return -1;
+        }
+        client->deadline = server->last + TS_DEADLINE_MS;
         return 0;
     }
     struct ts_reply reply;

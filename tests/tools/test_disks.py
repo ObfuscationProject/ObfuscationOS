@@ -71,7 +71,7 @@ class Disks(unittest.TestCase):
                        for name in ("protocol", "client", "service", "device", "format", "probe")]
             subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-Wall", "-Wextra", "-Werror",
                             "-Wno-unused-parameter", ROOT / "tests/disks/images.c", *sources,
-                            "-Wl,--wrap=send", "-o", out / "images"],
+                            "-Wl,--wrap=send,--wrap=pread", "-o", out / "images"],
                            check=True)
             subprocess.run([out / "images", out / "disk", out / "ext4"], check=True)
             if shutil.which("e2fsck"):
