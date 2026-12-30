@@ -49,7 +49,7 @@ class CommandTests(unittest.TestCase):
                                                   arch == "ppc", devices)
                     bound = [item.split(",")[0] for item in command if "display=" in item]
                     self.assertEqual(bound, list(devices))
-                    self.assertIn("qemu-xhci,id=xhci,p2=5", command)
+                    self.assertIn("qemu-xhci,id=xhci,p2=9", command)
                     self.assertEqual(command[-2:], ["-qmp", "unix:/s.sock,server=on,wait=off"])
 
 
