@@ -41,7 +41,7 @@ static int queue_stream(int listener)
     struct ok_sockaddr_in name = {.family = OK_AF_INET, .port_be = {0xb3, 0xaf}, .address = {127, 0, 0, 1}};
     const struct ok_sockaddr_un* address = (const struct ok_sockaddr_un*)(const void*)&name;
     const int fd = ok_socket(OK_AF_INET, OK_SOCK_STREAM, 0);
-    const int failure = fd < 0 ? fd
+    const int failure = fd < 0     ? fd
                         : listener ? ok_bind(fd, address, sizeof name) || ok_listen(fd, 4)
                                    : ok_connect(fd, address, sizeof name);
 #else
@@ -49,7 +49,7 @@ static int queue_stream(int listener)
     name.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     const struct sockaddr* address = (const struct sockaddr*)&name;
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
-    const int failure = fd < 0 ? fd
+    const int failure = fd < 0     ? fd
                         : listener ? bind(fd, address, sizeof name) || listen(fd, 4)
                                    : connect(fd, address, sizeof name);
 #endif

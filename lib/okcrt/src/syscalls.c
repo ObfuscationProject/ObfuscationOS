@@ -77,8 +77,7 @@ int ioctl(int fd, unsigned long request, ...)
             /* Every request of the window service (ok/uapi/window.h) and of an
              * event queue (ok/uapi/event_queue.h) has one: a record or a
              * desktop's number, both of this width. */
-            if ((uint32_t)request >> 16 == OK_WINDOW_IOC_CONNECT >> 16
-                || (uint32_t)request >> 16 == EQ_COMMAND >> 16)
+            if ((uint32_t)request >> 16 == OK_WINDOW_IOC_CONNECT >> 16 || (uint32_t)request >> 16 == EQ_COMMAND >> 16)
             {
                 argument = (long)va_arg(arguments, unsigned long);
             }

@@ -111,25 +111,9 @@ enum field
 };
 
 static const char* const field_names[F_COUNT] = {
-    "open",
-    "ioctl",
-    "efault",
-    "read_eagain",
-    "read_wake",
-    "poll",
-    "epoll",
-    "anon",
-    "scm_rights",
-    "threads",
-    "pio",
-    "anon_stat",
-    "signal_read",
-    "signal_wait",
-    "mmap",
-    "windows",
-    "window_input",
-    "events",
-    "close",
+    "open", "ioctl",      "efault",       "read_eagain", "read_wake", "poll",        "epoll",
+    "anon", "scm_rights", "threads",      "pio",         "anon_stat", "signal_read", "signal_wait",
+    "mmap", "windows",    "window_input", "events",      "close",
 };
 static const char* field_values[F_COUNT];
 static int failed;
