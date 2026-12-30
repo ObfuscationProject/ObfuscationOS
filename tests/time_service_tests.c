@@ -1071,7 +1071,7 @@ static void endpoint_tests(void)
             assert(ts_server_open(&server) < 0 && !held && !unlinks);
         }
     }
-    for (unsigned kind = 0; kind < 12; ++kind)
+    for (unsigned kind = 0; kind < 13; ++kind)
     {
         reset();
         socket_exists = 1;
@@ -1117,11 +1117,15 @@ static void endpoint_tests(void)
         }
         if (kind == 11)
         {
-            clock_step = 1000;
+            clock_step = 25000;
+        }
+        if (kind == 12)
+        {
+            clock_step = 2000; /* a slow disk */
         }
         int result = ts_server_open(&server);
-        assert((result == 0) == (kind == 2));
-        assert(unlinks == (kind == 2));
+        assert((result == 0) == (kind == 2 || kind == 12));
+        assert(unlinks == (kind == 2 || kind == 12));
         finish(&server);
     }
     reset();
