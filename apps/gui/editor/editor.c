@@ -1636,17 +1636,26 @@ static void run_file(void* data)
                        : ed->io.load(ed->io.context, r->path, &r->data, &r->length);
     if (!r->save && !r->error && r->length <= EDITOR_MAX_DOCUMENT)
     {
-        r->index = calloc(1, sizeof(*r->index));
-        if (r->index)
-        {
-            r->index->count = 1;
-            index_splice(r->index, r->data, r->length, 0, 0, r->length);
-        }
-        syntax_reset(&r->code, r->path, r->data, r->length);
         int lf = 0, crlf = 0;
         for (size_t i = 0; i < r->length; ++i)
         {
-            if (r->data[i] == '\n')
+            if (!r->data[i])
+            {
+                r->error = EILSEQ;
+                return;
+            }
+            if ((unsigned char)r->data[i] >= 128)
+            {
+                uint32_t c;
+                size_t n = gui_utf8_next(r->data + i, r->length - i, &c);
+                if (c == GUI_REPLACEMENT && (n != 3 || memcmp(r->data + i, "\xef\xbf\xbd", 3)))
+                {
+                    r->error = EILSEQ;
+                    return;
+                }
+                i += n - 1;
+            }
+            else if (r->data[i] == '\n')
             {
                 if (i && r->data[i - 1] == '\r')
                 {
@@ -1660,6 +1669,13 @@ static void run_file(void* data)
         }
         r->mixed = lf && crlf;
         r->crlf = crlf && !lf;
+        r->index = calloc(1, sizeof(*r->index));
+        if (r->index)
+        {
+            r->index->count = 1;
+            index_splice(r->index, r->data, r->length, 0, 0, r->length);
+        }
+        syntax_reset(&r->code, r->path, r->data, r->length);
     }
 }
 
@@ -1914,7 +1930,8 @@ static void loaded(void* context, int start_error)
             message,
             sizeof(message),
             "%s",
-            gui_text("Open failed. Check the name and access.", "打开失败。请检查名称和权限。")
+            error == EILSEQ ? gui_text("Cannot open. Choose a UTF-8 text file.", "无法打开。请选择 UTF-8 文本文件。")
+                            : gui_text("Open failed. Check the name and access.", "打开失败。请检查名称和权限。")
         );
         set_message(ed, message);
         update_status(ed);

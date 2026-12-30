@@ -160,6 +160,8 @@ int run_window(gui_window* window)
     press(a, 109, 0);
     finish(a);
     assert(!v->picture.pixels && v->message);
+    press(a, 2, 0);
+    assert(v->message); /* Still explain why there is no picture. */
     press(a, 109, 0);
     finish(a);
     assert(v->picture.width == 16);
@@ -171,6 +173,8 @@ int run_window(gui_window* window)
     start(a, 0, 0);
     finish(a);
     click(a, NEXT);
+    press(a, 2, 0);
+    assert(v->message); /* Still loading. */
     finish(a);
     assert(v->message && strstr(v->message, "Files") && interval == 50);
     timer(a);
@@ -178,6 +182,7 @@ int run_window(gui_window* window)
     assert(v->picture.pixels[0] == 0xff00ff00);
     /* A smaller window pulls a moved picture back into view. */
     press(a, 2, 0);
+    assert(!v->message); /* 1:1 must uncover the picture after Next found no other pictures. */
     int middle = (v->top + v->bottom) / 2;
     button(a, 180, middle, 0x110, 1);
     motion(a, 5000, middle);

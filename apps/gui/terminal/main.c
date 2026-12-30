@@ -756,10 +756,16 @@ static void paste(void* user, const char* text, size_t length, int error)
     size_t sent;
     int bracketed = terminal->term.bracketed_paste;
     char* bytes = term_paste_bytes(text, length, bracketed, &sent);
-    scroll_view(terminal, 0);
-    if (!bytes || send_bytes(terminal, bytes, sent))
+    if (!sent)
     {
-        gui_message("OK_TERM paste error=%d\n", bytes ? EAGAIN : ENOMEM);
+        gui_message("OK_TERM paste error=%d\n", bytes ? ENOENT : ENOMEM);
+        free(bytes);
+        return;
+    }
+    scroll_view(terminal, 0);
+    if (send_bytes(terminal, bytes, sent))
+    {
+        gui_message("OK_TERM paste error=%d\n", EAGAIN);
     }
     else
     {

@@ -26,7 +26,7 @@ typedef struct logs_io
 {
     /* 0 or an errno value. */
     int (*size)(void* context, const char* path, unsigned long long* size);
-    /* The last LOGS_TAIL_BYTES bytes (or all of a shorter file), malloc'd. */
+    /* The last LOGS_TAIL_BYTES bytes plus the preceding byte if present, malloc'd. */
     int (*read)(void* context, const char* path, char** data, size_t* length);
     /* The source cannot be shown: told once, not at every look (may be NULL). */
     void (*failed)(void* context, const char* step, int error);

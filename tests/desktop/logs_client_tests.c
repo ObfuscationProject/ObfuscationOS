@@ -84,6 +84,20 @@ int main(int argc, char** argv)
     assert(!gui_durable_create(long_name, "line", 4));
     logs_select(&app.logs, logs_add_file(&app.logs, long_name));
     assert(!app.logs.error && app.logs.size == 4 && !strcmp(app.logs.path, long_name));
+    /* A full tail can start on a line boundary or in the middle of a record. */
+    char tail[LOGS_TAIL_BYTES + 1];
+    memset(tail, 'a', sizeof(tail));
+    memcpy(tail, "\nfirst\n", 7);
+    assert(!gui_durable_write(long_name, tail + 1, LOGS_TAIL_BYTES));
+    logs_select(&app.logs, app.logs.current);
+    assert(app.logs.line_count == 2 && !strcmp(app.logs.lines[0], "first"));
+    assert(!gui_durable_write(long_name, tail, sizeof(tail)));
+    logs_select(&app.logs, app.logs.current);
+    assert(app.logs.line_count == 2 && !strcmp(app.logs.lines[0], "first"));
+    tail[0] = 'x';
+    assert(!gui_durable_write(long_name, tail, sizeof(tail)));
+    logs_select(&app.logs, app.logs.current);
+    assert(app.logs.line_count == 1 && app.logs.lines[0][0] == 'a');
     assert(!unlink(long_name));
     memset(long_name, 'a', LOGS_PATH_MAX);
     long_name[LOGS_PATH_MAX] = 0;

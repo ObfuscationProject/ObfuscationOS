@@ -976,17 +976,39 @@ static int transfer(file_task* task, const file_path* from, const char* to, int 
     for (int i = 2; error == EEXIST && task->keep && i <= 9999; i++)
     {
         finish(&s);
-        const char* ext = strrchr(leaf(target), '.');
-        if (directory || !ext || ext == leaf(target))
+        const char* name = leaf(target);
+        const char* ext = strrchr(name, '.');
+        if (directory || !ext || ext == name)
         {
             ext = target + strlen(target);
         }
-        int n = snprintf(alternative, sizeof(alternative), "%.*s (%d)%s", (int)(ext - target), target, i, ext);
-        if (n < 0 || (size_t)n >= sizeof(alternative))
+        /* Shorten only the generated stem. Keep the parent, extension and whole UTF-8 characters. */
+        char suffix[sizeof(" (9999)")];
+        snprintf(suffix, sizeof(suffix), " (%d)", i);
+        size_t limit = sizeof(alternative) - (name - target);
+        if (limit > FILES_NAME_MAX)
+        {
+            limit = FILES_NAME_MAX;
+        }
+        size_t tail = strlen(suffix) + strlen(ext) + 1;
+        if (tail >= limit)
         {
             release(&tr);
             return ENAMETOOLONG;
         }
+        size_t stem = ext - name;
+        if (stem > limit - tail)
+        {
+            stem = limit - tail;
+            while (stem && ((unsigned char)name[stem] & 0xc0) == 0x80)
+            {
+                --stem;
+            }
+        }
+        size_t prefix = name - target + stem;
+        memcpy(alternative, target, prefix);
+        strcpy(alternative + prefix, suffix);
+        strcpy(alternative + prefix + strlen(suffix), ext);
         error = prepare(&s, alternative, st.st_mode & S_IFMT, 0);
     }
     if (!error && s.replace && identity(&st, &s.previous))

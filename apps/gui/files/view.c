@@ -533,10 +533,7 @@ void files_key(files_app* app, const gui_key* key)
         {
             files_command(app, CANCEL);
         }
-        if (app->confirm_delete >= 0 || app->empty_question || app->purge.count)
-        {
-            files_message(app, "");
-        }
+        files_forget_question(app);
         files_hide_preview(app);
         gui_focus(&app->ui, app->list);
         return;
@@ -795,6 +792,7 @@ void files_pointer_button(files_app* app, int x, int y, unsigned button, int pre
     }
     if (pressed && inside(app->list, x, y))
     {
+        files_forget_question(app);
         files_clear_marks(app);
         return;
     }

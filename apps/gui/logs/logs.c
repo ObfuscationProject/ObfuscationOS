@@ -223,8 +223,8 @@ static void load(logs_app* app, const char* data, size_t length, int decode)
 {
     clear_lines(app);
     size_t start = 0;
-    /* A tail read may begin inside a line: drop that partial first line. */
-    if (length >= LOGS_TAIL_BYTES)
+    /* The extra byte is the previous newline or part of a line that started earlier. */
+    if (length > LOGS_TAIL_BYTES)
     {
         const char* newline = memchr(data, '\n', length);
         start = newline ? (size_t)(newline - data) + 1 : length;

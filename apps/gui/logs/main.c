@@ -85,7 +85,7 @@ static int real_read(void* context, const char* path, char** data, size_t* lengt
 {
     (void)context;
     int stream = !strcmp(path, "/dev/kmsg") || !strcmp(path, "/proc/kmsg");
-    return gui_read_tail(path, LOGS_TAIL_BYTES, data, length, stream);
+    return gui_read_tail(path, stream ? LOGS_TAIL_BYTES : LOGS_TAIL_BYTES + 1, data, length, stream);
 }
 
 static void report_log(const logs_request* r)

@@ -231,6 +231,15 @@ static void test_vt_wide(void)
     feed(&term, "\x96\x87");
     CHECK(vt_view_cell(&term, 0, 2, 0)->marks[0] == 0x301);
     CHECK(vt_view_cell(&term, 0, 2, 0)->codepoint == 'e' && vt_view_cell(&term, 0, 2, 1)->codepoint == 0x6587);
+    /* Resizing between writes must not overwrite the last alternate-screen glyph. */
+    feed(&term, "\033c\033[?1049habcd中");
+    CHECK(!vt_resize(&term, 6, 4));
+    feed(&term, "x");
+    CHECK(!strcmp(row(&term, 0), "abcd中") && !strcmp(row(&term, 1), "x"));
+    feed(&term, "yz123");
+    CHECK(!vt_resize(&term, 8, 4));
+    feed(&term, "4");
+    CHECK(!strcmp(row(&term, 1), "xyz1234"));
     vt_free(&term);
 }
 
@@ -564,6 +573,12 @@ static void test_entry_selection(gui_fontset* fonts)
     press(&ui, 47, GUI_MOD_CTRL);
     gui_ui_paste(&ui, large, sizeof(large));
     CHECK(entry->length == GUI_ENTRY_LIMIT - 2);
+    /* A paste with no room for even one cluster must leave the selection intact. */
+    press(&ui, 105, GUI_MOD_SHIFT);
+    press(&ui, 47, GUI_MOD_CTRL);
+    CHECK(!gui_ui_paste(&ui, "\xf0\x9f\x98\x80", 4));
+    gui_entry_selection(entry, &from, &to);
+    CHECK(from == GUI_ENTRY_LIMIT - 3 && to == GUI_ENTRY_LIMIT - 2 && entry->length == to);
 
     /* The mouse: a drag selects, a double click takes a word, a triple all. */
     gui_set_text(entry, "one " ZHONG WEN " two");
@@ -836,6 +851,7 @@ static void test_terminal_select(void)
     vt_free(&narrow);
 
     CHECK(pastes_as("a\nb\r\n", 0, "a\rb\r"));
+    CHECK(pastes_as("\x1b", 1, ""));
     CHECK(pastes_as("x\x1b[201~rm\n", 1, "\x1b[200~x[201~rm\r\x1b[201~"));
     CHECK(!term.bracketed_paste);
     feed(&term, "\x1b[?2004h");
@@ -1183,6 +1199,21 @@ static void test_failed_open(gui_fontset* fonts)
     fs.fail_load = ENOENT;
     editor_open(&ed, ed.path);
     CHECK(!strcmp(ed.data, "abcde"));
+    fs.fail_load = 0;
+    fs.length = 2;
+    memcpy(fs.data, "\xe4\xb8", 2);
+    editor_disk_changed(&ed);
+    CHECK(!strcmp(ed.data, "abcde") && strstr(ed.message, "UTF-8"));
+    memcpy(fs.data, "a\0", 2);
+    editor_open(&ed, ed.path);
+    CHECK(!strcmp(ed.data, "abcde") && strstr(ed.message, "UTF-8"));
+    editor_undo(&ed);
+    CHECK(!strcmp(ed.data, "abc") && ed.dirty);
+    memcpy(fs.data, "中�", 6);
+    fs.length = 6;
+    editor_open(&ed, ed.path);
+    editor_open(&ed, ed.path);
+    CHECK(!strcmp(ed.data, "中�"));
     editor_free(&ed);
 }
 
@@ -1528,6 +1559,7 @@ struct fake_tree
     char names[16][96];
     char dirs[16][96]; /* parent path of each name */
     int directory[16];
+    int size[16];
     int count;
     char opened[256];
     char log[512];
@@ -1582,6 +1614,10 @@ static int fake_list(void* context, const char* path, files_entry** entries, siz
             snprintf(entry->name, sizeof(entry->name), "%s", tree->names[index]);
             entry->directory = tree->directory[index];
             entry->size = tree->directory[index] ? 4096 : strlen(tree->names[index]);
+            if (tree->size[index])
+            {
+                entry->size = tree->size[index];
+            }
         }
     }
     return 0;
@@ -1678,6 +1714,18 @@ static void test_files(gui_fontset* fonts)
         && !strcmp(app.entries[2].name, "notes.txt")
     );
     CHECK(!strcmp(app.name_entry->text, "docs") && !strcmp(app.message, "3 entries"));
+    /* Size changes reorder the list, but the same file should stay marked. */
+    press_mod(&app, 31, GUI_MOD_CTRL);
+    CHECK(!strcmp(app.entries[1].name, "notes.txt"));
+    press_mod(&app, 108, 0);
+    press_mod(&app, 57, 0);
+    press_mod(&app, 103, GUI_MOD_CTRL);
+    tree.size[0] = 1;
+    files_refresh(&app);
+    CHECK(app.entries[2].selected && !strcmp(app.entries[2].name, "notes.txt"));
+    press_mod(&app, 102, 0);
+    press_mod(&app, 31, GUI_MOD_CTRL);
+    press_mod(&app, 31, GUI_MOD_CTRL);
     gui_focus(&app.ui, app.name_entry);
     press_mod(&app, 30, GUI_MOD_CTRL);
     press_mod(&app, 45, GUI_MOD_CTRL); /* No clipboard installed. */
@@ -1718,6 +1766,16 @@ static void test_files(gui_fontset* fonts)
     CHECK(!strcmp(app.message, "Name too long. Try a shorter name."));
     /* Delete asks once; moving the selection cancels the question. */
     int before = tree.count;
+    gui_focus(&app.ui, app.list);
+    press_mod(&app, 57, 0); /* Mark the file and move only the cursor. */
+    press_mod(&app, 103, GUI_MOD_CTRL);
+    press_mod(&app, 111, 0);
+    CHECK(strstr(app.message, "renamed.txt") && app.confirm_delete >= 0);
+    files_pointer_button(&app, app.list->x + 5, app.list->y + app.list->height - 5, 0x110, 1);
+    CHECK(app.confirm_delete == -1 && !strstr(app.message, "Press Delete again"));
+    press_mod(&app, 111, 0);
+    press_mod(&app, 108, 0);
+    CHECK(app.confirm_delete == -1 && !strstr(app.message, "Press Delete again"));
     gui_focus(&app.ui, app.delete_button);
     press_mod(&app, 28, 0);
     CHECK(gui_focused(&app.ui) == app.list && app.confirm_delete >= 0);
@@ -1949,7 +2007,11 @@ static void test_input_during_open(gui_fontset* fonts)
 static int full_load(void* context, const char* path, char** data, size_t* length)
 {
     *length = EDITOR_MAX_DOCUMENT;
-    *data = calloc(1, *length + 1);
+    *data = malloc(*length);
+    if (*data)
+    {
+        memset(*data, 'a', *length);
+    }
     return *data ? 0 : ENOMEM;
 }
 
@@ -3895,7 +3957,6 @@ static void test_full_find(gui_fontset* fonts)
     editor_io io = {.load = full_load, .save = full_save};
     CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
     editor_open(&ed, "full");
-    memset(ed.data, 'a', ed.length);
     ctrl(&ed, 35);
     type(&ed, "a");
     CHECK(ed.find.count == EDITOR_MAX_DOCUMENT);
