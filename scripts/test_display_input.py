@@ -173,13 +173,23 @@ KERNEL_INTERJECTION = re.compile(rb"\r?\nOK_NATIVE scope=hardware (?:interrupt|t
 PROMPT_BEFORE_REPORT = re.compile(rb"^((?:Login|(?:New a|A)ccount name|(?:New p|Repeat new p|P)assword):|oksh>) "
                                   rb"(?=OK_|NATIVE_PID1 |netd: )", re.M)
 
+# The console takes a long line in pieces of 256 bytes, and the kernel's periodic
+# reports can come between two of them.
+SPLIT_RECORD = re.compile(rb"^((?!OK_[A-Z0-9_]+ (?:version=\d+ )?scope=)OK_[^\r\n]{253}(?:[^\r\n]{256})*)"
+                          rb"(\r?\n(?:\r?\n|OK_[A-Z0-9_]+ (?:version=\d+ )?scope=[^\n]*\n)+)"
+                          rb"((?!OK_)[^\r\n]+)(?=\r?\n)", re.M)
+
 
 def client_view(data: bytes) -> bytes:
     def rejoin(match: re.Match) -> bytes:
         rest = data[match.end():match.end() + 3]
         return b"\n" if not rest or rest.startswith(b"OK_") or rest.startswith(b"oks") else b""
     # As long as before: callers keep offsets into the view.
-    return PROMPT_BEFORE_REPORT.sub(rb"\1\n", KERNEL_INTERJECTION.sub(rejoin, data))
+    view = PROMPT_BEFORE_REPORT.sub(rb"\1\n", KERNEL_INTERJECTION.sub(rejoin, data))
+    joined = 1
+    while joined:
+        view, joined = SPLIT_RECORD.subn(rb"\1\3\2", view)
+    return view
 
 
 def smp_checks(serial: bytes, cpus: int) -> dict:

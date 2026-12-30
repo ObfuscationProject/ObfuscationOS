@@ -380,17 +380,28 @@ static const char* forward_control(const char* control)
     {
         return "failed";
     }
-    int fd = st_connect_to(path);
-    if (fd < 0)
+    uint64_t now, start;
+    if (st_clock(&start) < 0)
     {
         return "failed";
     }
-    uint64_t now;
+    /* A service queues one client. Another one waits for that place. */
+    int fd;
+    while ((fd = st_connect_to(path)) < 0)
+    {
+        if (errno != EAGAIN || st_clock(&now) < 0 || now - start >= 1500)
+        {
+            return "failed";
+        }
+        pause_ms(10);
+    }
     const char* error = "failed";
     if (!st_clock(&now) && !st_send_all(fd, line, size, now + 1500))
     {
         /* A lost acknowledgement cannot rule out a completed change. */
-        int length = st_read_line(fd, buffer, &used, line, now + 1500);
+        /* A time zone is on the disk before its answer comes. */
+        const unsigned wait = strncmp(control, "OKT1 ZONE ", 10) ? 1500 : 10000;
+        int length = st_read_line(fd, buffer, &used, line, now + wait);
         error = "uncertain";
         if (length >= 5 && !used && !memcmp(line, control, 5))
         {

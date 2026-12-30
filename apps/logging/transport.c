@@ -155,7 +155,7 @@ int lg_server_open(struct lg_server* s)
     {
         return -1;
     }
-    if (start > UINT64_MAX - LG_DEADLINE)
+    if (start > UINT64_MAX - LG_START_BUDGET)
     {
         errno = EOVERFLOW;
         return -1;
@@ -190,7 +190,7 @@ int lg_server_open(struct lg_server* s)
             errno = result >= 0 ? EADDRINUSE : error;
             goto fail;
         }
-        if (lg_clock(&end) < 0 || end < start || end - start >= LG_DEADLINE)
+        if (lg_clock(&end) < 0 || end < start || end - start >= LG_START_BUDGET)
         {
             errno = EAGAIN;
             goto fail;
@@ -240,7 +240,7 @@ int lg_server_open(struct lg_server* s)
     {
         goto fail;
     }
-    if (lg_clock(&end) < 0 || end < start || end - start >= LG_DEADLINE)
+    if (lg_clock(&end) < 0 || end < start || end - start >= LG_START_BUDGET)
     {
         errno = EAGAIN;
         goto fail;

@@ -89,7 +89,8 @@ URL = "http://files.example.test/payload.bin"
 DEFAULT_SIZE = "1024x768"
 SYNC_CLOCK = ("loongarch64", "ppc")
 LOG_GENERATIONS = 8
-MARKED = re.compile(rb"\n(?=OK_(?!NATIVE))")
+# Never before a line of the kernel: it may stand inside a program's line.
+MARKED = re.compile(rb"\n(?=OK_(?:TERM|WINDOW_COMPOSITOR) )")
 
 
 class Guest(gate.Guest):

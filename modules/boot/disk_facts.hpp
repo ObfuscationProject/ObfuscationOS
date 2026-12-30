@@ -61,6 +61,8 @@ inline Status inspect(const drivers::Disk& disk, media_info& info, bool system)
         return st;
     }
     const auto count = parts.count ? parts.count : 1;
+    // A bad sector in one partition leaves the others usable.
+    const auto fatal = [&](Status st) { return !st && !(parts.count && st.code() == StatusCode::io_error); };
     for (unsigned i = 0; i < count; i++)
     {
         auto e = parts.count ? parts.entries[i] : Extent{0, info.sectors, 0, 0};
@@ -72,7 +74,11 @@ inline Status inspect(const drivers::Disk& disk, media_info& info, bool system)
         {
             if (auto st = device.read_blocks(e.first, boot); !st)
             {
-                return st;
+                if (fatal(st))
+                {
+                    return st;
+                }
+                continue;
             }
         }
         auto* p = reinterpret_cast<const uint8_t*>(boot.data());
@@ -90,7 +96,10 @@ inline Status inspect(const drivers::Disk& disk, media_info& info, bool system)
         }
         else if (auto st = device.read_blocks(e.first + 2, boot); !st)
         {
-            return st;
+            if (fatal(st))
+            {
+                return st;
+            }
         }
         else if (disk_le16(p + 56) == 0xef53)
         {
@@ -108,7 +117,11 @@ inline Status inspect(const drivers::Disk& disk, media_info& info, bool system)
         {
             if (auto read = device.read_blocks(e.first + 64, boot); !read)
             {
-                return read;
+                if (fatal(read))
+                {
+                    return read;
+                }
+                continue;
             }
             if (!__builtin_memcmp(p + 1, "CD001", 5))
             {

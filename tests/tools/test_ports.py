@@ -99,10 +99,8 @@ class PortsFrameworkTests(unittest.TestCase):
         for symbol in ("STTY", "RESET", "BC", "DC", "BZIP2", "ASH_JOB_CONTROL", "FEATURE_EDITING", "FEATURE_EDITING_SAVEHISTORY",
                        "FEATURE_EDITING_WINCH", "FEATURE_EDITING_FANCY_PROMPT", "FEATURE_TAB_COMPLETION",
                        "UNICODE_SUPPORT", "UNICODE_USING_LOCALE", "UNICODE_WIDE_WCHARS",
-                       "UNICODE_COMBINING_WCHARS"):
+                       "UNICODE_COMBINING_WCHARS", "VI", "FEATURE_VI_8BIT", "FEATURE_VI_UNDO"):
             self.assertIn(f"CONFIG_{symbol}=y", requested)
-
-        self.assertFalse(any(line.startswith(("CONFIG_VI=", "CONFIG_FEATURE_VI_")) for line in requested))
 
     def test_cli_validate(self):
         result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/ports.py"), "validate"],

@@ -1309,7 +1309,7 @@ static void server_tests(void)
     }
     /* No duplicate startup may steal a live or full-backlog endpoint. Only an
      * unchanged owned ECONNREFUSED socket is reclaimed. */
-    for (unsigned kind = 0; kind < 8; ++kind)
+    for (unsigned kind = 0; kind < 10; ++kind)
     {
         setup();
         transport_reset();
@@ -1342,9 +1342,17 @@ static void server_tests(void)
         {
             socket_swap = 1;
         }
+        if (kind == 8)
+        {
+            clock_step = 2000; /* a slow start */
+        }
+        if (kind == 9)
+        {
+            clock_step = 25000;
+        }
         int result = lg_server_open(&server);
-        assert((kind == 2) == (result == 0));
-        assert(unlinks == (kind == 2));
+        assert((kind == 2 || kind == 8) == (result == 0));
+        assert(unlinks == (kind == 2 || kind == 8));
         assert(!lg_server_close(&server));
         cleanup();
     }

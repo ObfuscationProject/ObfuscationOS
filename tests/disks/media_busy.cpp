@@ -395,6 +395,17 @@ void exercise(std::string_view scenario)
             assert(inspect(disks.entries[0], info, false) && info.start[0] == 2048);
             disk.served();
         }
+        // A bad sector in a partition leaves the table usable.
+        for (unsigned sector : {2048, 2050, 2112})
+        {
+            disk.refuse(Op::read, sector, 0, Status::io_error());
+            assert(inspect(disks.entries[0], info, false) && info.count == 1 && info.fs[0] == FS_UNKNOWN);
+            disk.served();
+            disk.refuse(Op::read, sector, 0, Status::no_device());
+            assert(inspect(disks.entries[0], info, false).code() == StatusCode::no_device);
+            disk.served();
+            disk.removed = false;
+        }
     }
     else if (scenario == "install")
     {
