@@ -10,7 +10,8 @@ static int run_worker(enum ss_kind kind, const char* name, const char* password)
     int fd, permit;
     struct ac_result result;
     pid_t pid = ac_start(kind, name, (const unsigned char*)password, strlen(password), "", &fd, &permit);
-    assert(pid > 0 && write(permit, "C", 1) == 1);
+    /* Early, not at the worker's request: one that refuses at once may be gone. */
+    assert(pid > 0 && (write(permit, "C", 1) == 1 || errno == EPIPE));
     close(permit);
     assert(pid > 0 && waitpid(pid, NULL, 0) == pid);
     unsigned char data[sizeof(result) + 1];
