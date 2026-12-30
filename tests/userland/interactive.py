@@ -380,8 +380,22 @@ class Interactive(unittest.TestCase):
         self.vi_edit("aèéèb", "2fè,x", "aéèb")
         self.vi_edit("a𠀀𠀁z", "df𠀁", "z")
 
+    def test_busybox_vi(self):
+        # The vi of an image without Vim.
+        self.assertIn("vi", subprocess.check_output([BUSYBOX, "--list"], text=True).splitlines())
+        note = self.home / "note"
+        note.write_text("old\n中文\n")
+        vi = Session(self, self.home, "sh", "-c", f"exec '{BUSYBOX}' vi note", cols=80)
+        vi.expect(b"old")
+        # Escape with more input right behind it is an Alt key to this vi.
+        vi.send("cwnew\033")
+        vi.expect(b"- note [Modified]")
+        vi.send("oline\033")
+        vi.expect(b"- note [Modified]")
+        vi.exit(":wq\r")
+        self.assertEqual(note.read_text(), "new\nline\n中文\n")
+
     def test_vim_features(self):
-        self.assertNotIn("vi", subprocess.check_output([BUSYBOX, "--list"], text=True).splitlines())
         version = subprocess.check_output([VIM, "--version"], text=True)
         for feature in ("+multi_byte", "+syntax", "+terminfo", "+termguicolors", "+diff", "-clipboard", "-clipboard_provider",
                         "-X11", "-wayland", "-netbeans_intg", "-job", "-channel", "-terminal", "-lua",

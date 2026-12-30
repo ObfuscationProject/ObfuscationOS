@@ -705,13 +705,19 @@ int main(int argc, char** argv, char** environment)
         logname,
         "TERM=vt100",
         "LANG=C.UTF-8",
-        "EDITOR=vim",
-        "VISUAL=vim",
+        "EDITOR=vi",
+        "VISUAL=vi",
         console,
         0
     };
     users.directory = -1;
     (void)argv;
+    struct stat vim;
+    if (!stat("/bin/vim", &vim))
+    {
+        shell_environment[6] = "EDITOR=vim";
+        shell_environment[7] = "VISUAL=vim";
+    }
     /* Keyboard and job-control signals from the pts never cut an account
      * transaction short; the shell keeps ignoring them at its prompt and gives
      * its commands the defaults. A hangup ends login and the shell. */

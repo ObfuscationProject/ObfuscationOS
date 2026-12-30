@@ -1788,8 +1788,10 @@ static void shell_defaults(void)
 {
     /* Ash excludes bracketed escapes from the prompt width. */
     setenv("LANG", "C.UTF-8", 0);
-    setenv("EDITOR", "vim", 0);
-    setenv("VISUAL", "vim", 0);
+    /* A small image has BusyBox's vi only. */
+    const char* editor = access("/bin/vim", X_OK) ? "vi" : "vim";
+    setenv("EDITOR", editor, 0);
+    setenv("VISUAL", editor, 0);
     setenv("PS1", geteuid() ? "\\[\033[33m\\]$ \\[\033[0m\\]" : "\\[\033[33m\\]# \\[\033[0m\\]", 0);
 }
 

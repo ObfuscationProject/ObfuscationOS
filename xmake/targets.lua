@@ -693,14 +693,16 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     end
     local vim = get_config("vim_build")
     local vim_pin = get_config("vim_manifest_sha256")
-    if (vim ~= nil) ~= (vim_pin ~= nil) or (vim ~= nil) ~= (userland ~= nil) then
-        raise("the musl userland requires vim_build and vim_manifest_sha256 together")
+    if (vim ~= nil) ~= (vim_pin ~= nil) or (vim ~= nil and userland == nil) then
+        raise("vim_build and vim_manifest_sha256 must be supplied together, and with userland_build")
     end
     if userland and profile ~= "rescue" then
-        table.insert(args, "--vim-build")
-        table.insert(args, path.absolute(vim))
-        table.insert(args, "--vim-manifest-sha256")
-        table.insert(args, vim_pin)
+        if vim then
+            table.insert(args, "--vim-build")
+            table.insert(args, path.absolute(vim))
+            table.insert(args, "--vim-manifest-sha256")
+            table.insert(args, vim_pin)
+        end
         table.insert(args, "--userland-build")
         table.insert(args, path.absolute(userland))
         table.insert(args, "--userland-manifest-sha256")

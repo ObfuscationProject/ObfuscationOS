@@ -227,8 +227,6 @@ class RootfsProfileTests(unittest.TestCase):
         vim, pin = vim_build(self.work)
         args = ("--arch", "x86_64", "--userland-build", str(build), "--userland-manifest-sha256", sha)
         with self.assertRaisesRegex(SystemExit, "together"):
-            self.run_stage("no-vim", *args, with_vim=False)
-        with self.assertRaisesRegex(SystemExit, "together"):
             self.run_stage("missing", *args, "--vim-build", str(vim))
         with self.assertRaisesRegex(SystemExit, "together"):
             self.run_stage("alone", "--vim-build", str(vim), "--vim-manifest-sha256", pin)
@@ -247,10 +245,20 @@ class RootfsProfileTests(unittest.TestCase):
         (vim / "stage/usr/share/vim/defaults.vim").write_text("replacement")
         with self.assertRaisesRegex(SystemExit, "artifact mismatch"):
             self.run_stage("changed", *args, "--vim-build", str(vim), "--vim-manifest-sha256", pin)
-        old, old_pin = userland_build(self.work / "old", applets=("sh", "vi"))
+        old, old_pin = userland_build(self.work / "old", applets=("sh", "view"))
         with self.assertRaisesRegex(SystemExit, "displace Vim"):
             self.run_stage("conflict", "--arch", "x86_64", "--userland-build", str(old),
                            "--userland-manifest-sha256", old_pin)
+
+    def test_vi_is_busybox_without_vim(self):
+        build, sha = userland_build(self.work, applets=("sh", "vi"))
+        args = ("--profile", "release", "--arch", "x86_64", "--userland-build", str(build),
+                "--userland-manifest-sha256", sha)
+        small = self.run_stage("small", *args, with_vim=False)
+        self.assertEqual(os.readlink(small / "bin/vi"), "busybox")
+        for name in ("bin/vim", "bin/view", "usr/share/vim"):
+            self.assertFalse((small / name).exists())
+        self.check_vim(self.run_stage("default", *args))
 
     def check_vim(self, out):
         self.assertEqual((out / "bin/vim").read_bytes(), static_elf())
@@ -417,6 +425,16 @@ void report(const char* text) { log_text += text; }
 void report_unsigned(unsigned value) { log_text += std::to_string(value); }
 void ok_platform_console_write_char(char c) { log_text += c; }
 ok::Status mount_boot_root(ok::fs::VirtualFileSystem& fs) { return fs.status; }
+bool durable_root = true;
+unsigned media_attached = 0;
+ok::Status ensure_runtime_mountpoint(ok::fs::VirtualFileSystem&, int, std::string_view path) {
+    assert(path == "/media");
+    return {};
+}
+namespace os::boot::media {
+bool available() { return true; }
+void attach(ok::fs::VirtualFileSystem&) { ++media_attached; }
+}
 ''' + boundary + r'''
 int main() {
     ok::fs::VirtualFileSystem fs{};
@@ -424,6 +442,7 @@ int main() {
         fs.status = {code, "disk reason"};
         log_text.clear();
         auto result = ok_boot_filesystem(fs);
+        assert(!media_attached);
 #ifdef OS_PRODUCT_ROOT
         assert(!result && result.code() != 7 && result.message() == "disk reason");
         assert(log_text.contains("disk reason") && log_text.contains("disk.img"));
@@ -439,7 +458,8 @@ int main() {
     assert(!ok_boot_filesystem(fs) && log_text.contains("executable"));
     fs.init.result->mode = 0755;
     log_text.clear();
-    assert(ok_boot_filesystem(fs) && log_text.empty());
+    media_attached = 0;
+    assert(ok_boot_filesystem(fs) && log_text.empty() && media_attached == 1);
 #endif
 }
 '''

@@ -171,7 +171,7 @@ class PythonFormat(unittest.TestCase):
             repo = Path(temp)
             cmd = "bin/" + "x" * 25
             tree = make_tree(repo / "tree", {cmd: "x"})
-            for name, version, exports in (("a" * 24, "1", []), ("a", "1", [cmd]),
+            for name, version, exports in (("a" * 24, "1.0", []), ("a", "1", [cmd]),
                                             ("a", "12345.12345.12345.12345-1", [])):
                 with self.assertRaises(ValueError):
                     oap.pack(name, version, ARCH, "store", tree, exports)

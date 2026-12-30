@@ -164,6 +164,8 @@ def stage_vim(out: Path, build: Path, manifest: dict) -> None:
                 (out / parent).chmod(0o755)
         copy_admitted(build, manifest, name, target, 0o755 if name == "stage/bin/vim" else 0o644)
     for name in LINKS:
+        # Vim takes vi over from BusyBox.
+        (out / "bin" / name).unlink(missing_ok=True)
         (out / "bin" / name).symlink_to("vim")
 
 
@@ -465,8 +467,8 @@ def main() -> int:
     if args.profile == "release":
         apps = tuple(app for app in apps if app not in ACCEPTANCE_APPS)
     mode = "release" if args.profile == "release" else None
-    if bool(args.vim_build) != bool(args.vim_manifest_sha256) or bool(args.vim_build) != bool(args.userland_build):
-        raise SystemExit("supply the musl userland, Vim build and manifest pins together")
+    if bool(args.vim_build) != bool(args.vim_manifest_sha256) or args.vim_build and not args.userland_build:
+        raise SystemExit("supply the Vim build and its manifest pin together, and with the musl userland")
     userland = None
     if args.userland_build:
         import build_vim
@@ -475,10 +477,12 @@ def main() -> int:
             raise SystemExit("userland requires an explicit architecture")
         try:
             userland = admit_port(args.userland_build, args.userland_manifest_sha256, args.arch, mode)
-            vim = build_vim.admit(args.vim_build, args.vim_manifest_sha256, args.arch, userland["mode"])
-            if vim["musl_manifest_sha256"] != userland.get("musl_manifest_sha256"):
+            # A minimal image leaves Vim out and keeps BusyBox's vi.
+            vim = args.vim_build and build_vim.admit(args.vim_build, args.vim_manifest_sha256, args.arch,
+                                                     userland["mode"])
+            if vim and vim["musl_manifest_sha256"] != userland.get("musl_manifest_sha256"):
                 raise ValueError("Vim and BusyBox require the same musl build")
-            if set(userland["applets"]).intersection(("vim", *build_vim.LINKS)):
+            if vim and set(userland["applets"]).intersection({"vim", *build_vim.LINKS} - {"vi"}):
                 raise ValueError("userland applets would displace Vim")
         except ValueError as error:
             raise SystemExit(str(error)) from error
@@ -651,7 +655,8 @@ def main() -> int:
         dst.chmod(0o755)
     if userland:
         stage_userland(out, args.userland_build.resolve(), userland, tests=args.profile == "full", project=project)
-        stage_vim(out, args.vim_build.resolve(), vim)
+        if vim:
+            stage_vim(out, args.vim_build.resolve(), vim)
 
     if net_services:
         build = args.net_services_build.resolve()

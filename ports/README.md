@@ -121,7 +121,9 @@ An okcrt program whose name an applet takes moves to `/rescue/<name>`; init,
 oksh, login, posix-check and sync are never displaced (decision 0001). The full
 profile also carries the upstream test suite under `/usr/share/<name>` and
 guest scripts under `/usr/share/userland-tests`. `scripts/test_musl_shell.py`
-runs the shell and utility checks. Run the Vim exercise interactively. The `rescue` profile (SimpleFS) stays okcrt-only.
+runs the shell and utility checks. Run the Vim exercise interactively. Without the Vim inputs the
+image is smaller and `vi` is BusyBox's, which keeps UTF-8 text intact but
+shows it as dots. The `rescue` profile (SimpleFS) stays okcrt-only.
 
 ## System Vim
 
