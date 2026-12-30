@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from qemu_distro import command_for
 from build_musl_probe import admit_musl_build
-from kernel_sdk import ARCH_TRIPLES
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES
 from musl_source import FLAGS, inspect_elf, ppc_frontend
 from mips64_softfp import admit as admit_softfp
 from object_pressure_evidence import (admit_sources,
@@ -111,14 +111,14 @@ def run(args):
         raise ValueError('qualification output must be outside the mutable OS source tree')
     out.mkdir(parents=True, exist_ok=False)
     record = dict(schema=1, status='preparing', architecture=args.arch, mode=args.mode,
-                  sdk_abi=31, musl_mode=args.musl_mode, kernel_mode=args.mode, distribution_mode=args.mode,
+                  sdk_abi=MODULE_ABI, musl_mode=args.musl_mode, kernel_mode=args.mode, distribution_mode=args.mode,
                   native_signal_profile='bounded-bootcpu-v1', private_fixture=False,
                   probe_kind=args.probe, sdk_only=True, kernel_source_compiled=False, cpus=1,
                   physical=False, smp=False, executed=False, native_execution_accepted=False,
                   probe_commands_submitted=0, probe_commands_returned=0, observed_pass_markers=0,
                   guest_begin_markers_observed=0, guest_invocation_starts_observed=0, guest_failure_markers_observed=0,
                   commands=[], inputs={},
-                  scope='SDK31 ordinary bounded-bootcpu-v1 signal user observations in Debug/Release. Internal blocked waits, resource reclaim ledger and fault injection are not verified; no full POSIX, SMP or physical acceptance')
+                  scope=f'SDK{MODULE_ABI} ordinary bounded-bootcpu-v1 signal user observations in Debug/Release. Internal blocked waits, resource reclaim ledger and fault injection are not verified; no full POSIX, SMP or physical acceptance')
     if args.arch == 'ppc':
         record.update(cpu_profile='e500v2_v22', serialized_cpu=0,
                       cpu_abi_profile='ppc32-be-e500v2-scalar')

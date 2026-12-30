@@ -1,5 +1,9 @@
 # Private child-exit userland probe
 
+The guest procedure below belongs to the original signal tests.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_child_exit.c` is an OS-owned musl probe for the private kernel
 child-exit policy experiment. Compilation and hosted parser tests do not qualify
 native execution. Root integration must provide an exact exported Kernel SDK,

@@ -82,6 +82,17 @@ int main(int argc, char** argv)
     struct shot_view* v = &app.view;
     assert(!shot_init(v, &app.chrome));
     app.window = &window;
+    shot_page(v, FAILED);
+    v->image.error = EACCES;
+    shot_draw(v, &canvas);
+    uint32_t failure = gui_canvas_digest(&canvas);
+    v->image.error = ENOSPC;
+    shot_draw(v, &canvas);
+    assert(gui_canvas_digest(&canvas) == failure);
+    v->image.error = 0;
+    shot_page(v, CHOOSE);
+    shot_draw(v, &canvas);
+    assert(gui_canvas_digest(&canvas) != failure);
     for (unsigned i = 0; i < 4; ++i)
     {
         app.channel = i == 0 ? -1 : 3;
@@ -91,6 +102,8 @@ int main(int argc, char** argv)
         v->action = v->primary;
         act(&app);
         assert(v->page == UNAVAILABLE && !app.confirmed && !hidden);
+        timer(&app);
+        assert(!window.quit);
         shot_page(v, CHOOSE);
     }
 
@@ -146,9 +159,13 @@ int main(int argc, char** argv)
     assert(!v->closing && !window.quit);
     shot_page(v, SELECT_AREA);
     close_request(&app);
-    assert(v->page == DISCARD && !window.quit);
-    v->action = v->primary;
-    act(&app);
+    assert(v->page == DISCARD && !window.quit && gui_focused(&v->ui) == v->primary);
+    key(&app, &(gui_key){.sym = GUI_KEY_LEFT, .pressed = 1});
+    assert(gui_focused(&v->ui) == v->secondary);
+    key(&app, &(gui_key){.sym = GUI_KEY_ENTER, .pressed = 2});
+    assert(!window.quit && v->page == DISCARD);
+    key(&app, &right);
+    key(&app, &(gui_key){.sym = GUI_KEY_ENTER, .pressed = 1});
     assert(v->page == SELECT_AREA && !window.quit);
     close_request(&app);
     v->action = v->secondary;

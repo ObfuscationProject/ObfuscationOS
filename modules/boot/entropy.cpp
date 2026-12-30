@@ -2,6 +2,11 @@
 #include <ok/posix/posix.hpp>
 #include "driver_modules.hpp"
 
+#ifdef OS_NET_DHCP
+#include <ok/net/interface.hpp>
+#include "network_policy.hpp"
+#endif
+
 extern "C" void ok_platform_console_write_char(char);
 
 namespace
@@ -48,6 +53,12 @@ extern "C" ok::Status ok_boot_entropy(ok::posix::PosixService& posix)
     }
 #endif
     posix.set_entropy_source(&driver.value()->source());
+#ifdef OS_NET_DHCP
+    if (os::boot::network_policy.temporary)
+    {
+        os::boot::network_policy.prepare<ok::net::InterfaceConfig>(driver.value()->source());
+    }
+#endif
     report(ready);
     return ok::Status::success();
 }

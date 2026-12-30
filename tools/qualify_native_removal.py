@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute a pinned static-musl removal probe through a fresh SDK45-only consumer."""
+"""Execute a pinned static-musl removal probe through a fresh SDK-only consumer."""
 from __future__ import annotations
 import argparse
 import json
@@ -14,7 +14,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from qemu_distro import command_for
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES, validate_sdk
 from build_musl_probe import admit_musl_build
 from object_pressure_evidence import admit_sources, relative_file, require_hash, sha, source_files
 from native_removal_evidence import failure_line, validate
@@ -93,8 +93,8 @@ def run(args):
         for name in manifest['files']:
             relative_file(original_sdk, name)
         validate_sdk(original_sdk, args.arch, args.mode, compiler)
-        if manifest['abi_version'] != 52 or manifest['compiler'].get('family') != 'gcc':
-            raise ValueError('removal qualification requires SDK53 GCC ABI52')
+        if manifest['abi_version'] != MODULE_ABI or manifest['compiler'].get('family') != 'gcc':
+            raise ValueError(f'removal qualification requires SDK{MODULE_ABI} with GCC')
         record['sdk_abi'] = manifest['abi_version']
         copy(original_sdk, sdk, {**manifest['files'], 'manifest.json': args.sdk_manifest_sha256})
         validate_sdk(sdk, args.arch, args.mode, compiler)

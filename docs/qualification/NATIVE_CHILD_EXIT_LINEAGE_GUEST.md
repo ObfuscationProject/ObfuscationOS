@@ -1,5 +1,9 @@
 # Private child-exit lineage probe
 
+The guest procedure below belongs to the original signal tests.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_child_exit_lineage.c` extends the policy probe with seven
 isolated user processes. Its `child-exit-lineage` command is
 `/bin/native-child-lineage-<arch>` using `x86-64`/`la64` filename aliases. There

@@ -1,6 +1,7 @@
 #include <ok/socket.h>
 #include <ok/syscall.h>
 #include "../lib/server_wait.h"
+#include "../lib/startup.h"
 #include "resolver.h"
 
 #include <errno.h>
@@ -189,7 +190,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
     {
         return -1;
     }
-    if (start > UINT64_MAX - RS_DEADLINE_MS)
+    if (start > UINT64_MAX - START_BUDGET)
     {
         errno = EOVERFLOW;
         return -1;
@@ -224,7 +225,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
             errno = connected >= 0 ? EADDRINUSE : error;
             goto fail;
         }
-        if (budget(start + RS_DEADLINE_MS, &last) < 0)
+        if (budget(start + START_BUDGET, &last) < 0)
         {
             goto fail;
         }
@@ -237,7 +238,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
             errno = EIO;
             goto fail;
         }
-        if (budget(start + RS_DEADLINE_MS, &last) < 0)
+        if (budget(start + START_BUDGET, &last) < 0)
         {
             goto fail;
         }
@@ -250,7 +251,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
     {
         goto fail;
     }
-    if (budget(start + RS_DEADLINE_MS, &last) < 0)
+    if (budget(start + START_BUDGET, &last) < 0)
     {
         goto fail;
     }
@@ -278,7 +279,7 @@ int rs_server_open(struct rs_server* server, const struct rs_hosts* hosts)
     }
     if (fstatat(server->run, RS_NAME, &server->socket_identity, AT_SYMLINK_NOFOLLOW) < 0
         || socket_metadata(&server->socket_identity) < 0 || ok_listen(server->listener, 1) < 0
-        || budget(start + RS_DEADLINE_MS, &last) < 0)
+        || budget(start + START_BUDGET, &last) < 0)
     {
         goto fail;
     }
@@ -427,6 +428,18 @@ int rs_server_step(struct rs_server* server, uint64_t now)
     {
         return errno == EAGAIN ? drop(client) : -1;
     }
+    if (request.operation == RS_DNS)
+    {
+        if (!count)
+        {
+            return drop(client);
+        }
+        int ok = !client->peer.uid && server->configure && !server->configure(&request);
+        const char* response = ok ? "OKR1 OK\n" : "OKR1 ERROR\n";
+        client->reply.size = strlen(response);
+        memcpy(client->reply.bytes, response, client->reply.size);
+        return 0;
+    }
     struct rs_reply reply;
     rs_dispatch(&request, server->hosts, &reply);
     /* Neither request fragments nor response progress renew this deadline. */
@@ -482,6 +495,7 @@ int rs_service_open(struct rs_server* server, struct rs_hosts* hosts, struct rs_
         errno = EAGAIN;
         goto fail;
     }
+    STARTUP("resolved", "config");
     if (rs_server_open(server, hosts) < 0 || rs_clock(&end) < 0)
     {
         goto fail;
@@ -550,7 +564,7 @@ int rs_exchange(const struct rs_request* request, struct rs_buffer* wire, struct
         goto done;
     }
     fd = new_socket();
-    if (fd < 0 || connect_socket(fd) < 0)
+    if (fd < 0 || client_connect(fd, connect_socket, budget, deadline, &last) < 0)
     {
         goto done;
     }

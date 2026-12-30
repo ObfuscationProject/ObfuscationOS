@@ -1,0 +1,31 @@
+name: Fetch pinned archives
+description: Recheck each input even on a cache hit
+inputs:
+  group:
+    description: assets, desktop, native, notices or store
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+      run: PYTHONPATH=tools python3 -B "$GITHUB_ACTION_PATH/inputs.py" plan "$GROUP" >> "$GITHUB_OUTPUT"
+    # A server that does not answer costs only its own archives in the next run.
+    - id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.plan.outputs.path }}
+        key: ${{ steps.plan.outputs.key }}
+        restore-keys: ${{ steps.plan.outputs.key }}-partial-
+    - id: fetch
+      shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+      run: PYTHONPATH=tools python3 -B "$GITHUB_ACTION_PATH/inputs.py" fetch "$GROUP"
+    - if: always() && steps.plan.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.plan.outputs.path }}
+        key: ${{ steps.plan.outputs.key }}${{ steps.fetch.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}

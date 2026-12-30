@@ -6,8 +6,10 @@
  * functions over caller memory.
  *
  * client to admind:
+ *   OKADMIN1 DISKS                  one OKD1 media request
  *   OKADMIN1 PASSWD current=HEX new=HEX   the peer's own account
  *   OKADMIN1 RESET name=NAME new=HEX      UID 0 only
+ *   OKADMIN1 CONTROL secret=HEX REQUEST   one service operation, root uses -
  *   OKADMIN1 AUTH secret=HEX         the administrator's password
  *   OKADMIN1 RUN tty=N bytes=M       after OK; M bytes follow
  * admind to client:
@@ -46,10 +48,12 @@ enum ad_kind
     AD_PASSWD,
     AD_RESET,
     AD_AUTH,
+    AD_CONTROL,
     AD_RUN,
     AD_OK,
     AD_ERROR,
-    AD_EXIT
+    AD_EXIT,
+    AD_DISKS
 };
 
 struct ad_message
@@ -60,6 +64,7 @@ struct ad_message
     char code[AD_CODE];
     /* Whoever has the message clears it after use. */
     char name[AD_NAME];
+    char control[96];
     size_t current_size;
     unsigned char current[AD_SECRET];
     size_t secret_size; /* AUTH or the new password */

@@ -1,15 +1,17 @@
 # Bounded native PID 1 supervisor candidate
 
-The static-musl program in `apps/init/pid1.c` is an OS-owned first service
-supervisor. It requires an exported SDK33 with
+This historical candidate describes the optional static-musl supervisor
+in `apps/init/pid1.c` at SDK33. Use [native init](../native-init.md) for the
+ordinary PID 1 and the [build instructions](../../CONTRIBUTING.md) for
+current SDK requirements. The original contract used
 `native_init_profile=designated-pid1-adoption-v1` and
-`native_signal_profile=bounded-bootcpu-v1`. The kernel reserves user-visible
-PID 1 and adopts Linux user descendants to that live process; `/init` supplies
+`native_signal_profile=bounded-bootcpu-v1`. The kernel reserves PID 1
+and adopts Linux user descendants to that live process; `/init` supplies
 the distribution policy. The [SDK33 init contract](../qualification/KERNEL_SDK33_INIT.md)
 records the boundary. The OS build validates the SDK artifact manifest and
 never compiles kernel source.
 
-The current policy has one foreground service, `/bin/oksh`. PID 1 forks with
+This candidate has one foreground service, `/bin/oksh`. PID 1 forks with
 an explicit argument vector and small environment, uses a CLOEXEC error pipe
 to distinguish exec failure, and never interprets a child PID as readiness.
 It reaps with `waitpid(-1, WNOHANG)`, including adopted unknown children.

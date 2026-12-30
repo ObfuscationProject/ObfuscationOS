@@ -9,6 +9,10 @@ rule("ok.app")
         if config.gui then
             table.insert(args, "--gui")
         end
+        if config.launcher then
+            table.insert(args, "--launcher")
+            table.insert(args, config.launcher)
+        end
         for _, source in ipairs(config.sources) do
             table.insert(args, source)
         end

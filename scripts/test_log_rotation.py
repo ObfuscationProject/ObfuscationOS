@@ -118,6 +118,12 @@ def retire(guest: Guest, disk: Path, durable: bool, sealed: bytes) -> str:
     return 'sync-retire-replay'
 
 
+def logd_answers(guest: Guest) -> None:
+    """Services start beside each other: the shell can be there before logd is."""
+    guest.wait_for(lambda: re.search(rb'event=notify-ready service=logd\b|logd: failed errno=\d+',
+                                     bytes(guest.serial)), 'logd readiness or failure')
+
+
 def log_messages(guest: Guest, label: str, count: int, persisted: dict[int, str]) -> list[int]:
     acknowledged = []
     for index in range(count):
@@ -157,8 +163,7 @@ def main() -> int:
         guest = Guest(args, disk, args.out / 'boot1.log', reboot=False)
         try:
             guest.boot(durable=durable)
-            guest.wait_for(lambda: re.search(rb'event=notify-ready service=logd\b|logd: failed errno=\d+',
-                                             bytes(guest.serial)), 'logd readiness or failure')
+            logd_answers(guest)
             serial = bytes(guest.serial).decode(errors='replace')
             refused = re.search(r'logd: failed errno=(\d+)', serial)
             if durable and refused and refused[1] == '95':
@@ -190,6 +195,7 @@ def main() -> int:
         guest = Guest(args, disk, args.out / 'boot2.log', reboot=False)
         try:
             guest.boot(durable=durable)
+            logd_answers(guest)
             second = log_messages(guest, 'boot2', 3, persisted)
             if second[0] != first[-1] + 1:
                 raise RuntimeError(f'the second boot continued at {second[0]}, not {first[-1] + 1}')

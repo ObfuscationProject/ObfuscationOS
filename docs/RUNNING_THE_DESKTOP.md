@@ -1,9 +1,13 @@
 # Running the desktop
 
-This page takes a checkout to a desktop in a QEMU window. Every architecture
-works the same way; `x86_64` is the example. The first build takes some
-minutes for BusyBox, Vim and the graphics libraries. Later builds reuse
-unchanged inputs.
+For the live installation image and first start, see
+[Installing ObfuscationOS](INSTALLING.md).
+
+This example builds the native desktop for x86_64 and starts it in QEMU.
+Use the matching architecture, SDK, compiler and build mode for each
+of the ten profiles. Later builds can reuse
+unchanged inputs. For first-frame timings, memory accounting and a
+128 MiB release run, see [Measuring startup](STARTUP.md).
 
 You need xmake, Python 3, a C compiler for the host, bison, the expat headers
 (`libexpat1-dev`), `mke2fs`, `debugfs` and `e2fsck` (e2fsprogs), and two checkouts side by side: `ObfuscationKernel` and
@@ -49,8 +53,11 @@ python3 tools/build_net_services.py --arch x86_64 --mode debug --musl-build $D/m
   --toolchain $TOOLCHAIN --out $D/net
 ```
 
-ppc also needs `--ppc-clang=/usr/lib/llvm-18/bin/clang`, and mips64 a soft-float
-library ([COMPOSITOR](COMPOSITOR.md#ports)), for every one of these builds.
+For ppc follow the [toolchain notes](CI.md#optional-store) and use the
+pinned Clang frontend for the target builds. For mips64 build the
+[binary128 supplement](qualification/MIPS64_COMPILER_RUNTIME.md)
+and pass `--softfp-build` and `--softfp-manifest-sha256` to the builds
+that link it. See [compositor ports](COMPOSITOR.md#ports).
 
 Rebuild the compositor and desktop when their recorded inputs change.
 A new manifest pin alone cannot admit stale inputs. The graphical image
@@ -61,7 +68,8 @@ Supply BusyBox and Vim together. Omit the compositor and desktop builds
 for a serial login with the same shell tools and editor.
 
 ```sh
-xmake f -y -a x86_64 -m debug --systoolchain_dir=$TOOLCHAIN \
+xmake f -y -a x86_64 -m debug --kernel_sdk="$SDK" --desktop_backend=native \
+  --systoolchain_dir="$TOOLCHAIN" \
   --vim_build=$D/vim --vim_manifest_sha256=$(pin vim) \
   --userland_build=$D/busybox --userland_manifest_sha256=$(pin busybox) \
   --compositor_build=$D/compositor --compositor_manifest_sha256=$(pin compositor) \
@@ -75,8 +83,10 @@ xmake f -y -a x86_64 -m debug --systoolchain_dir=$TOOLCHAIN \
 xmake qemu-desktop
 ```
 
-This builds the kernel and the image if they changed and opens the machine in a
-window, 1024x768. Use `--size=800x600` for a smaller window or choose
+This task needs the toolchain directory and the BusyBox, Vim, compositor
+and desktop builds above. It builds `distro_image` and `rootfs-desktop`
+and starts QEMU with SDL at 1024x768. Use `--display=gtk` for GTK.
+Use `--size=800x600` for a smaller window or choose
 1280x720, 1280x800, 1366x768, 1600x900 or 1920x1080. GTK can report
 640x480 before its window is sized, which starts the guest at 1024x768.
 The pointer follows yours without being captured.
@@ -109,9 +119,26 @@ the image on the first start and then kept, with its accounts, documents and
 settings, and also with its programs: after a rebuild, `xmake qemu-desktop
 --fresh` starts over with the new image and **loses what was on the old disk**.
 `--disk=FILE` names another one, so that several machines can exist.
+On a [PCI profile](STORAGE.md), select `--storage=nvme` or
+`--storage=ahci` to attach the same image through a different controller.
+Virtio remains the default. The Python runner accepts additional snapshot
+disks with `--extra-disk ahci=FILE` or `--extra-disk nvme=FILE`.
 
-The network needs a QEMU with user networking. The packaged QEMU has none, and
-the machine says at the start that it has no network. If the host has another
+For a USB test on x86_64, set `QEMU` to the executable path and `STICK`
+to a raw disk image. Run this after the first launch and a clean shutdown.
+
+```sh
+B=build/x86_64/debug
+python3 -B scripts/qemu_desktop.py --arch x86_64 --qemu "$QEMU" \
+  --kernel "$B/distro/kernel.bin" --rootfs "$B/rootfs.desktop.img" \
+  --disk "$B/desktop-disk.img" --usb-storage "$STICK"
+```
+
+Changes to the USB image disappear when QEMU exits. See
+[using a stick](USER_GUIDE.md#use-a-data-stick).
+
+The network needs a QEMU with user networking. If it is missing, the
+launcher reports that the machine is offline. If the host has another
 QEMU, name it: `--qemu=/usr/bin/qemu-system-x86_64`.
 
 Sound is opt-in. Both `xmake qemu-desktop` and `xmake qemu-distro` take
@@ -129,44 +156,56 @@ PCM WAV with `wavplay FILE.wav`. Use `audioctl` to list levels,
 to silence notices. See the [desktop playback check](qualification/DESKTOP_AUDIO.md#guest-gate)
 and the separate [maintenance probe](qualification/AUDIO_PLAYBACK.md).
 
+On PCI profiles, `scripts/qemu_desktop.py` also accepts `--usb-hub`,
+`--usb-storage RAW`, `--usb-uas RAW`, `--usb-tablet`, `--usb-audio` and
+`--intel-hda hda-duplex` or `--intel-hda hda-output`. USB disks use
+temporary snapshot overlays. The hub carries the tablet, USB audio
+and bulk-only disk. UAS keeps a separate root port. Use
+`--pc-backend sdl` to listen, or leave the default silent backend.
+See [PC device qualification](qualification/PC_DEVICES.md).
+
 The terminal the command runs in is the machine's serial console. It has a
 login of its own for the same accounts. After graphical enrolment the
 console switches to the login prompt automatically.
 
 ## Use
 
-1. **The first start asks for an account**: a name, and a password twice. This
-   is the account you work with; its files are in `/home/NAME`. The same start
-   makes the administrator, `root`, with the same password. The
-   name takes 1–31 characters. Start with a-z or _ and continue with
-   a-z, 0-9, _ or -. The keyboard layout is US. Passwords use 1–128 ASCII
-   characters, without pinyin. Ctrl+U clears the field. The button at the
-   lower left switches the screen between English and Chinese. The language of
-   this first form becomes the system's.
+1. **First start** on a fresh desktop image opens **Create your account**.
+   After an [installation](INSTALLING.md) there are extra choices for
+   language, keyboard, time zone, wallpaper and networking. Enter a name
+   and a password twice. Your files go in `/home/NAME`. The administrator,
+   `root`, starts with the same password. Names take 1–31 characters.
+   Start with `a-z` or `_` and continue with `a-z`, `0-9`, `_` or `-`.
+   Avoid `root`, `display`, `greeter` and `audio`. Passwords take 1–128 printable
+   ASCII characters, without pinyin. Ctrl+U clears the field. The button at
+   the lower left of the usual account form switches between English and
+   Chinese. The initial choice sets the system language.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-   Picture Viewer, Package Manager and Help. Click Previous or Next, scroll
-   or use Page Up and Page Down to change pages. Click an entry or choose
+   Picture Viewer, Disks, Package Manager, About and Help. Use the page buttons,
+   scroll or use Page Up and Page Down to change pages. Click an entry or choose
    one with the arrow keys and Enter. Every window has
    a button in the panel; clicking
    the button of the front window minimises it.
-3. **At the panel's right** are the input method, the network, the clock and the
+3. **At the panel’s right** are the input method, the network, the clock and the
    power button, which locks, logs out, restarts or shuts down. Log out, restart
    and shut down ask first, and there Enter alone means *Cancel*.
 4. **Chinese**: Ctrl+Space switches the input method to pinyin and back. Type
-   the syllables, take the first candidate with Space or another by its number,
+   the syllables, take the highlighted candidate with Space or another by its number,
    turn the page with Page Up and Page Down. The engine learns what is chosen.
 5. **Copy and paste**: Ctrl+C and Ctrl+V, in the terminal Ctrl+Shift+C and
    Ctrl+Shift+V. Double-click selects a word.
 6. **Pictures**: open one in Files. PNG, JPEG, GIF, BMP, PGM and PPM files open
-   in Picture Viewer whatever their name, up to 16 MiB and 64 million pixels.
+   in Picture Viewer whatever their name, up to 16 MiB and 67,108,864 pixels.
+   Each side can have up to 16,384 pixels. Large pictures are scaled down.
    The wheel zooms at the pointer, dragging moves, Page Up and Page Down show
    the folder's other pictures, R rotates the view, F fits, 1 is actual size.
-7. **A program that hangs**: open Task Manager, choose it, press Delete. It is
-   asked to end first; if it does not, the same button ends it by force.
-8. **Shut down from the panel.** The machine writes everything to its disk and
-   the window closes. Closing the window is like pulling the plug: the file system
-   recovers, but what was not saved is lost.
+7. **A program that hangs** may still be saving a file. Wait, then select it
+   in Task Manager and choose **End task**. Confirm the name. Use **Force end**
+   only if you can afford to lose unsaved changes.
+8. **Shut down from the panel.** Save work first. Choose **Ask to close**
+   if offered. Check for unsaved work before forcing any program to exit.
+   Wait for shutdown. Closing the QEMU window cuts power.
 
 Language, wallpaper and the style of the programs' names are in Settings and
 hold for your account. The lock screen follows those choices. The login
@@ -193,31 +232,243 @@ to compare files. The login shell and Terminal default both `EDITOR` and
 
 ## Quick guide
 
-Open **Help** in the launcher to read this page in your desktop language.
+Open **Help** in the launcher to read the following handbook in English or
+Chinese. The build installs just the marked section. It uses the default
+application names. The development build above omits the optional
+[package seed](PACKAGES.md).
 
 <!-- guide -->
 Desktop quick guide
 
-Open Desktop to start a program. Click its panel button to minimise or restore it.
+Page Down and Page Up scroll. Ctrl+F finds. Ctrl+Q closes.
 
-In Files, press Enter to open a folder, text file or supported picture. Backspace goes up.
+1 / First start
 
-In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S to save a copy under a new name.
+After installing, choose language, US/UK keys, time zone and background.
 
-Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.
+Names take 1-31 characters. Start with a-z or _. Digits and - may follow.
 
-Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept the first candidate.
+Reserved names include root, display, greeter and audio.
 
-Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.
+Type your password twice. Choose Create account.
 
-Press Ctrl+Q to close this guide.
+Use 1-128 printable ASCII characters. Ctrl+U clears the field.
+
+If asked, choose Use DHCP or Skip network.
+
+Later select your name, type your password and choose Log in or Unlock.
+
+2 / Desktop
+
+Desktop lists apps. Page Down and Page Up turn pages. Use arrows and press
+Enter.
+
+Panel buttons raise or minimise windows.
+
+Native defaults follow. Super opens Desktop, Super+P the panel. Tab or
+arrows move. Press Enter or Esc. Super+L locks.
+
+Right-click or Shift+F10 opens pin options. Panel menus move pins and
+reopen files. Click the clock for dates.
+
+Alt+Tab previews, Shift reverses. Release Alt to switch, Esc to cancel.
+Super+D hides/restores.
+
+Click desktop numbers to switch. The window menu offers On all desktops.
+
+Super+Up maximises, Super+Down restores. Drag to an edge to tile.
+
+Right-click the clock (click on Wayland) for notifications. Ctrl+Alt+N in
+apps or F8 in menus also works. Arrows browse up to 16.
+
+Press Enter to reopen if offered, Delete dismisses, Esc closes. D toggles
+Do not disturb.
+
+3 / Files and text
+
+In Files double-click or press Enter to open. Backspace goes up. Tab
+reaches the sidebar. Alt+Home goes home. Ctrl+L edits the path.
+
+Ctrl+1 list, Ctrl+2 icons, Ctrl+S sort, Ctrl+H hidden, Ctrl+I owner,
+permissions and size, Ctrl+R refresh.
+
+Shift selects ranges. Ctrl-click toggles items. Try Ctrl and arrows then
+Space. Ctrl+A selects all. Drag to move, hold Ctrl to copy.
+
+Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes in this Files window. R
+replaces, K keeps both, S skips. A first applies to all. Esc cancels.
+
+Ctrl+N edits the name. Replace it, then F2 renames, F5 copies, F6 moves or
+F7 creates a folder.
+
+Delete twice moves to Trash. If asked to delete permanently instead, press
+Delete again or Esc to keep.
+
+Ctrl+T opens Trash. Press Enter to restore, Delete twice empties forever.
+Ctrl+Z undoes rename, move or trash.
+
+F8 packs a .zip, .tar or .tar.gz. Shift+F8 stores ZIP without compression.
+F9 extracts to a new folder. Esc closes preview.
+
+In Text Editor Ctrl+N starts a file, Ctrl+S saves, Ctrl+Shift+S saves as.
+
+Ctrl+T new tab, Ctrl+W close, Ctrl+O open. Ctrl+E lists recent files. Type
+a number to resume.
+
+You can keep typing during highlighting. Press Enter to indent. Ctrl+/
+toggles comments. Ctrl+Z undoes.
+
+4 / Terminal
+
+Type pwd and press Enter for your folder, ls for files, exit to quit.
+
+Ctrl+Shift+C copies, Ctrl+Shift+V pastes. Text Editor uses Ctrl+C and
+Ctrl+V.
+
+Ctrl+Shift+T opens a shell here or in your home folder. Ctrl+Shift+Q
+closes a tab. Repeat after a warning to confirm. Native Ctrl+Shift+P
+toggles Private input.
+
+Ctrl+Tab switches tabs in both apps. Shift reverses. Middle-click a tab to
+close it.
+
+Hold Ctrl and scroll to zoom. Shift selects in mouse apps. Ctrl-click a
+link for its full address.
+
+Ctrl+Shift+Y copies, Esc cancels. These also approve or deny clipboard
+changes.
+
+5 / Packages
+
+In Package Manager F5 reloads. Under Available use Ctrl+F, select a
+package and choose Install.
+
+Update from Updates, remove from Installed. Check names, versions and
+space.
+
+Choose Continue, type the administrator password, then Apply. Stop safely
+keeps completed changes.
+
+Check online refreshes a saved index. Update all ignores search filters.
+Some packages add commands only.
+
+In Terminal replace HOST/PATH with your repository.
+
+admin pkg -r http://HOST/PATH update
+
+6 / Accounts and passwords
+
+Settings > Password needs your old password and the new one twice. Choose
+Change password.
+
+root starts with the first desktop user's password. Run admin passwd root
+to change it separately.
+
+Add users at the serial Login: prompt with :useradd and administrator
+credentials.
+
+7 / Network
+
+Click the network icon for addresses. Allow time for DHCP.
+
+For temporary changes open Settings > System. Use arrows and press Enter.
+Tab moves. Choose Apply.
+
+Network offers DHCP, Fixed (IPv4/prefix and optional gateway) or DNS
+(blank resets).
+
+Date and time saves a city for everyone. Sync now needs a server.
+
+Settings > Network saves for all users. Leave IPv4 blank for DHCP or
+include /prefix. Manual DNS overrides auto. Choose Save, give the
+administrator password, then Save network.
+
+IPv6 Auto and On accept router advertisements. Check Status after saving.
+
+8 / Sound
+
+In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.
+
+The release launcher starts without sound.
+
+9 / Keyboard and languages
+
+In Settings > Language, Auto follows the system. Reopen apps.
+
+Ctrl+Space toggles pinyin. Type nihao. Space accepts the highlight. Keys
+1-7 choose words.
+
+Page Up and Page Down turn pages. Esc cancels. Password fields use direct
+input.
+
+System sets key repeat, Y/Z order, scrolling and default readers.
+
+Use native Desktop keys for 2-8 desktops, reduced motion, larger text
+(reopen apps) and high contrast.
+
+Select a shortcut, press Enter and type keys. Check warnings. Native Help
+lists current bindings.
+
+10 / Screenshots
+
+In native Screenshot choose Whole screen, Active window or Rectangle.
+Click Capture.
+
+Print captures, Alt+Print targets windows, Shift+Print areas. Confirm in
+apps.
+
+Drag in preview and Save. See ~/Pictures for the PNG or choose Show in
+Files.
+
+11 / Stuck or closed apps
+
+In Task Manager Ctrl+T toggles the tree, Ctrl+G cycles CPUs. Delete
+requests End task. Ctrl+P stops or continues a task.
+
+Ctrl+S opens Services. Tab to Start or Stop. Give the administrator
+password if asked. Esc returns.
+
+Wait for saves. Verify the name before End task.
+
+Use Force end last. It risks data loss.
+
+After crashes use Open again or restart from Desktop. Check saved work.
+
+12 / Leaving safely
+
+Use the top right power menu. Lock keeps your session. Save and Log out to
+switch users.
+
+Close apps. Confirm Shut down or Ask to close. At Force exit choose Cancel
+to check work.
+
+Wait for power off. Closing the machine window risks data loss.
+
+13 / Alpha limits
+
+Back up elsewhere. Only run trusted apps. They can read your files. Real
+hardware is untested.
+
+No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.
+
+14 / Disks
+
+Plug in USB. Choose Open in the notice, or select a volume in Disks. Tab
+then press Enter.
+
+Choose Mount. In Files use Ctrl+L for the path, e.g. /media/usb0. Close
+files and leave the folder. Unmount, select the disk and Eject. Wait for
+Done before unplugging.
+
+New table… replaces all partitions. Formatting erases one. Back up and
+check the disk before Erase data. Stay connected until done.
 <!-- /guide -->
 
 ## Change your password
 
 Open **Settings → Password** or type `passwd` in Terminal. Enter your current
 password, then type the new one twice. Use 1–128 printable ASCII characters
-on the US keyboard. In Settings, Enter advances through the fields and
+on the selected keyboard layout. In Settings, Enter advances through the fields and
 submits the last one. Escape clears the form and goes back. Switching away
 clears the fields too. In Terminal, Ctrl+C cancels a prompt.
 
@@ -231,9 +482,11 @@ On the native desktop, open **Screenshot** (截图) from the launcher. Choose
 Whole screen, Active window or Rectangle and optionally In 3 seconds.
 Click Capture or press Enter. With the launcher or chooser focused, Print
 takes the screen immediately, Alt+Print takes the active window and
-Shift+Print starts a rectangle. These keys cannot reach the shell while an
-ordinary application has focus. Capture is unavailable at login, on the
-lock screen and in the Wayland build.
+Shift+Print starts a rectangle. With a native okgui application or a
+bridged window focused, press Enter in the desktop prompt to confirm the
+requested mode. Escape cancels. The shell checks the requesting process
+and waits for the prompt to appear before accepting the press. Capture is
+unavailable at login, on the lock screen and in the Wayland build.
 
 Drag on the preview or use arrows to move and Shift+arrows to resize.
 Hold Ctrl for ten-pixel steps. Press Enter to save or Escape to cancel.
@@ -293,7 +546,8 @@ and leave alternate-screen mode. If Enter does nothing, try Ctrl+J.
 ## The administrator
 
 Changes to the system need the administrator. Put `admin` in front of the command in
-the terminal and give the administrator's password, which begins as your own:
+the terminal and give the administrator's password. It starts as the first
+graphical user's password. The first example assumes the repository includes Python.
 
 ```sh
 admin pkg install python
@@ -320,15 +574,15 @@ account name and its current password.
 - Without a network time client running, the clock is the machine's own. The ppc
   and loongarch64 machines have a clock the kernel cannot read. With working
   networking, run `admin sntp SERVER` with a reachable NTP host
-  name or address. In the release, bare `sntp` needs an NTP server from DHCP.
+  name or address. In the release, `admin sntp` without a server needs an NTP server from DHCP.
   Only the test network supplies a static fallback.
-- An x86 machine with a card that asks for a very large PCI window, such as a VGA
-  or ivshmem device with 256 MiB, is not supported.
+- On x86 the driver must fit each PCI resource into a supported window.
+  See [PCI placement](VIRTIO_BLOCK.md) for the tested configurations.
 - One person uses the screen at a time; logging in as somebody else means
   logging out.
 
 What each part does is in [DESKTOP_SHELL](DESKTOP_SHELL.md),
-[DESKTOP_APPS](DESKTOP_APPS.md) and [COMPOSITOR](COMPOSITOR.md);
+[DESKTOP_APPS](DESKTOP_APPS.md) and [WINDOW_COMPOSITOR](WINDOW_COMPOSITOR.md);
 `scripts/test_desktop_workflow.py` exercises the desktop on all ten
 architectures. Its Package Manager step opens the window from the launcher,
 compares the local list or error message with the reference and closes it

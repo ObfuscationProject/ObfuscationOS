@@ -10,7 +10,8 @@ static int run_worker(enum ss_kind kind, const char* name, const char* password)
     int fd, permit;
     struct ac_result result;
     pid_t pid = ac_start(kind, name, (const unsigned char*)password, strlen(password), "", &fd, &permit);
-    assert(pid > 0 && write(permit, "C", 1) == 1);
+    /* Early, not at the worker's request: one that refuses at once may be gone. */
+    assert(pid > 0 && (write(permit, "C", 1) == 1 || errno == EPIPE));
     close(permit);
     assert(pid > 0 && waitpid(pid, NULL, 0) == pid);
     unsigned char data[sizeof(result) + 1];
@@ -242,6 +243,31 @@ int main(int argc, char** argv, char** env)
     {
         return sessiond_main(argc, argv, env);
     }
+    if (argc == 2 && !strcmp(argv[1], "setup"))
+    {
+        const struct pr_launch like = {
+            .name = "live",
+            .uid = 1000,
+            .gid = 1000,
+            .session = 1,
+            .program = "/bin/wlgreeter",
+            .display = "/run/wayland/session-1",
+            .home = "/home/live"
+        };
+        pid_t leader = pr_start(PR_DESKTOP, &like, NULL);
+        assert(leader > 0 && ss_create_graphical(&table, 1, 1000, 1000, leader, like.name));
+        strcpy(login_display, like.display);
+        login.phase = LAUNCH_RUNNING;
+        mapped(1);
+        mapped(1);
+        int status;
+        for (int i = 0; i < 2; ++i)
+        {
+            assert(waitpid(-1, &status, 0) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 3);
+        }
+        assert(waitpid(-1, &status, 0) == -1 && errno == ECHILD);
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "users"))
     {
         extern int host_send_result, host_sends;
@@ -264,6 +290,10 @@ int main(int argc, char** argv, char** env)
         return 0;
     }
     assert(argc == 4);
-    int verdict = run_worker(!strcmp(argv[1], "enroll") ? SS_ENROLL : SS_AUTHENTICATE, argv[2], argv[3]);
+    signal(SIGPIPE, SIG_IGN); /* as in sessiond: a refusing worker may be gone before its permission arrives */
+    enum ss_kind kind = !strcmp(argv[1], "enroll")  ? SS_ENROLL
+                        : !strcmp(argv[1], "first") ? SS_ENROLL_LOGIN
+                                                    : SS_AUTHENTICATE;
+    int verdict = run_worker(kind, argv[2], argv[3]);
     return verdict == AC_GRANTED ? 0 : verdict == AC_FAILED ? 1 : 2;
 }

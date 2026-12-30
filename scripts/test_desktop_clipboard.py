@@ -178,7 +178,7 @@ def samples(text: str) -> list[dict]:
         for line in bytes.fromhex(data).decode().splitlines():
             if line.startswith("T "):
                 total = [int(v) for v in line.split()[1:]]
-            else:
+            elif line.startswith("P "):  # the other lines are totals and details
                 pid, parent, uid, state, may, start, ticks, resident, user, name = line.split(" ", 10)[1:]
                 rows[int(pid)] = {"uid": int(uid), "state": state, "may": int(may), "ticks": int(ticks),
                                   "resident_kb": int(resident), "user": user, "name": name}
@@ -223,7 +223,7 @@ def runaway_session(guest: Guest, reference: dict) -> dict:
         tap("a", "ctrl")
         for qcode, _ in ds.key_strokes(str(pid)):
             tap(qcode)
-        tap("tab")
+        tap("down")
         tap("home")
         drawn()
 

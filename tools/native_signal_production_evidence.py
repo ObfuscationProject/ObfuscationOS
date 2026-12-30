@@ -1,4 +1,4 @@
-"""Ordinary SDK31 signal user observations; journal replay is not execution.
+"""Ordinary SDK signal user observations; journal replay is not execution.
 
 General resource/image records and Debug wait records are strictly decoded.
 Private signal/lifetime ledgers are absent. The SDK-only runner separately
@@ -7,7 +7,7 @@ establishes provenance and actual QEMU execution.
 import re
 import shlex
 
-from kernel_sdk import ARCH_TRIPLES
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES
 from object_pressure_evidence import admit_sdk as admit_common_sdk, failure_line as general_failure
 from object_pressure_evidence import decode_frames
 from entry_stack_evidence import decode_stacks, COUNTERS
@@ -53,7 +53,7 @@ def admit_profile(manifest, arch, mode):
     """Additional ordinary-service admission, independent of private collectors."""
     if arch not in ARCH_TRIPLES or mode not in ('debug', 'release'):
         raise ValueError('unsupported ordinary architecture or mode')
-    for key, expected in (('abi_version', 31), ('arch', arch), ('mode', mode),
+    for key, expected in (('abi_version', MODULE_ABI), ('arch', arch), ('mode', mode),
                           ('native_signal_profile', 'bounded-bootcpu-v1')):
         if manifest.get(key) != expected:
             raise ValueError('ordinary SDK capability mismatch: ' + key)
@@ -283,7 +283,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
             any(row['frames'][key] != baseline['frames'][key] for key in ('used', 'user', 'objects')) or
             row['entry_stacks']['leased'] != baseline['entry_stacks']['leased'] for row in resource_ends):
         raise ValueError('ordinary command resources do not return to shell baseline')
-    return dict(runs=2, kind=kind, architecture=arch, mode=mode, sdk_abi=31,
+    return dict(runs=2, kind=kind, architecture=arch, mode=mode, sdk_abi=MODULE_ABI,
                 scope='ordinary-bounded-bootcpu-user-observations', observations=observations,
                 native_execution=False, parser_replay_only=True, private_diagnostics=False,
                 internal_blocked_waits_verified=False, internal_reclaim_ledger_verified=False,

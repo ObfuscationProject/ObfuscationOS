@@ -39,10 +39,52 @@ A desktop change or lost registration closes the listener and drops
 outstanding transfers, including requests waiting through a delay.
 
 Window interface v3 sends key events to the focused connection. Neither
-the manager nor the compositor receives a global Print event. Print works
-with a shell menu or Screenshot focused. Global shortcuts would need a
-trusted route for the press and modifiers on the shown user desktop.
-Forwarding a claim from a focused application would allow silent capture.
+the manager nor the compositor receives a global Print event. The shell
+and Screenshot can act directly on their own key events. A request from
+a focused application opens a shell prompt for the selected mode. It
+takes a fresh press after presentation to launch Screenshot. A client
+claim alone cannot authorise a capture.
+
+## Window previews and sizing
+
+A shell overlay requests a preview with the layer title
+`okgui-preview-ID-ZONE`. Only a 301 by 215 shell layer with a matching
+title serial participates. The compositor samples the current toplevel
+picture with that ID from the same scene. It fits the picture inside
+the frame without stretching it and updates the preview when its source
+changes. No pixels are returned to the shell or kept from an old desktop.
+
+Super+Left and Right request half the work area. Add Shift for the upper
+quarters or Alt for the lower quarters. Super+Up maximises and Super+Down
+restores. Native clients temporarily set equal size limits, respecting
+their minimum and buffer budget, then release the limits. The compositor
+outlines the requested zone. During a framed move, the outer six pixels
+of the left, right and top edges and the four corners select a guide.
+Window v3 keeps toplevel origins in the service. `REPOSITION` is for
+popups. A scene contains the move cursor and pointer position but no
+authoritative drop event. Edge dragging shows a guide only. The size
+shortcuts cannot guarantee the requested origin. Drawing a window at a
+different origin would leave input and frame hit testing behind.
+
+## Outputs
+
+Without `--display`, the compositor tries the remaining display devices
+at lease acquisition. Each mapped output mirrors the primary scene at
+its own active mode, with aspect-preserving nearest-neighbour scaling.
+A new mapping redraws the whole mirror and bars. Later updates resample
+damaged spans. Mode changes replace the mapping. The primary vblank
+alone completes a window frame. A failed secondary present keeps full
+damage for retry. The poll loop consumes the mirror deadline when it
+requests a repaint. If a missing picture prevents presentation, its
+mapping backoff determines when to try again. The mirror still needs a
+full redraw. A mode change clears the previous mapping's retry state.
+An explicit display selects only that device.
+
+The display interface exposes up to four devices. The window interface
+exposes one logical work area and reserves the layer output and scale
+fields. Independent monitor placement, per-monitor scaling and moving a
+window between logical outputs need service support. Settings changes
+the primary size using the existing trial and rollback protocol.
 
 ## Mode changes
 
@@ -64,7 +106,8 @@ interrupted present gets no frame acknowledgement from a stale vblank.
 
 ## Settings
 
-ABI 102 gives the compositor only the number of the shown desktop.
+The compositor uses the shown desktop number and a separate owner
+registration from the session manager.
 It opens the control sockets even at the greeter. Without a registered
 owner it applies the machine preference but refuses Settings connections.
 The fixture can still supply `--user-desktop ID UID` at startup.
@@ -126,7 +169,8 @@ return is complete. Both compositors use the trial in
    and disconnects. Scene changes gather into one notification.
 2. `GET_SCENE` gives the visible windows from the bottom up, the pointer and what
    changed in each picture. The compositor asks for eight entries at first and
-   doubles the capacity on `ENOSPC` up to the desktop limit. On `ENOMEM` it
+   grows its scratch array on `ENOSPC`, doubling up to the desktop limit.
+   On allocation failure or kernel `ENOMEM` it releases the larger array,
    keeps the last composed image and retries from eight entries after 25 ms,
    doubling the delay up to 1 s. Scene changes coalesce during the wait.
    Lease loss still ends the compositor. After a successful request it
@@ -144,6 +188,10 @@ return is complete. Both compositors use the trial in
    wait for recovery, which redraws the whole window. Opaque pictures above
    a changed region hide the covered parts until exposure. The result is
    bounded to 24 rectangles, with extra painting allowed on overflow.
+   For moves, the old and new extents are clipped against their own
+   occluders. Overlapping damage can split into exposed strips instead of
+   painting the bounding box. Hard shadows reuse cached corner coverage
+   masks at the theme radii.
 5. `compose()` divides each rectangle into visible parts. Each starts at
    the highest opaque picture covering it or at the background. Alpha
    pictures leave what is below them visible. With more than 24 pieces to
@@ -153,6 +201,13 @@ return is complete. Both compositors use the trial in
    the accepted scene. A failed scene copy forces a full repaint. A window
    FRAME paces drawing and does not prove visibility or physical scanout.
 
+
+With `--trace`, each accepted frame emits `OK_WINDOW_PIXELS`.
+`composed` counts the destination pixels visited by the visible pieces.
+`copied` counts opaque picture copies, preview samples and mirror samples.
+`scanout` counts full output extents submitted successfully. The display
+present interface has no damage argument. Alpha blending and decorations
+are part of composition. See the [hosted pixel counts](qualification/NATIVE_DESKTOP.md#hosted-pixel-model) for the workloads and limits.
 
 On the version 3 connection every display `PRESENT` carries the serial returned
 by the corresponding `GET_SCENE`.
@@ -217,6 +272,9 @@ Frames, shadows and colours come from `lib/gui/theme.h`. The frame's parts are
 told to the kernel with `SET_SCREEN`, because it finds the title bar, the three
 buttons (minimize, maximize, close) and the edges when the pointer is over them.
 Titles use the toolkit's two fonts through FreeType, one glyph after another.
+The first framed window with title space opens them. The display-ready
+line reports the mode. A later `OK_WINDOW_COMPOSITOR fonts=N` records
+the number of faces opened. A session showing only layers skips both files.
 Without the fonts there are no titles. Invalid UTF-8 becomes U+FFFD. A failed
 `GET_TITLE` is tried again in the next scene. Masks cover the space for text
 in the window's title bar, including any part beyond the screen. Resizing
@@ -244,6 +302,12 @@ the image's `--kernel-sdk`, validates it and requires the same manifest digest
 before staging the programs for `window-compositor-fixture-image`. The output
 must be separate from the inputs. The packager builds alongside the previous
 package and replaces it only after the archive and manifest are complete.
+
+The [application SDK runner](APP_SDK.md#run-test-and-debug) can use the
+matching `stage/bin/window-probe` as part of a disposable development
+image. Its `--app COMMAND [ARGS...]` mode starts a compositor and runs
+the command on a fresh desktop as uid 1000, returning the program's exit
+status. This fixture stays out of product images and application headers.
 
 ### Checks
 
@@ -280,7 +344,9 @@ package and replaces it only after the archive and manifest are complete.
 
 ## Limits
 
-- One display, up to eight modes. A mode change cancels the pending flip,
+- One logical desktop with up to four displays and up to eight modes per
+  display. Additional outputs mirror the primary unless `--display` selects
+  just one device. A mode change cancels the pending flip,
   replaces the scanout buffer, updates SET_SCREEN and repaints. If the new
   size cannot be admitted, a smaller one is tried.
 - A process may have 128 windows and half of its desktop's picture memory. A

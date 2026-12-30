@@ -1,0 +1,536 @@
+tmux 3.5a source file notices
+
+alerts.c, cmd-find.c, proc.c
+Copyright (c) 2015 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+arguments.c, layout-custom.c, tty-acs.c
+Copyright (c) 2010 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+attributes.c, osdep-darwin.c
+Copyright (c) 2009 Joshua Elsasser <josh@elsasser.org>
+
+cfg.c, cmd-command-prompt.c, cmd-lock-server.c, cmd-move-window.c, cmd-respawn-window.c, cmd-send-keys.c, compat/forkpty-haiku.c, compat/forkpty-hpux.c, compat/forkpty-sunos.c, grid-view.c, grid.c, options.c, tty-term.c, utf8.c
+Copyright (c) 2008 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+client.c, cmd-attach-session.c, cmd-bind-key.c, cmd-copy-mode.c, cmd-detach-client.c, cmd-kill-server.c, cmd-kill-session.c, cmd-kill-window.c, cmd-list-buffers.c, cmd-list-clients.c, cmd-list-keys.c, cmd-list-sessions.c, cmd-list-windows.c, cmd-new-session.c, cmd-new-window.c, cmd-paste-buffer.c, cmd-refresh-client.c, cmd-rename-session.c, cmd-rename-window.c, cmd-select-window.c, cmd-set-buffer.c, cmd-set-option.c, cmd-show-options.c, cmd-swap-window.c, cmd-switch-client.c, cmd-unbind-key.c, cmd.c, compat.h, image.c, input-keys.c, input.c, key-bindings.c, key-string.c, log.c, paste.c, resize.c, screen-redraw.c, screen-write.c, screen.c, server-fn.c, server.c, session.c, status.c, tmux.c, tmux.h, tty-keys.c, tty.c, window-copy.c, window.c
+Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+cmd-break-pane.c, cmd-display-panes.c, cmd-find-window.c, cmd-kill-pane.c, cmd-list-panes.c, cmd-pipe-pane.c, cmd-resize-pane.c, cmd-rotate-window.c, cmd-select-layout.c, cmd-select-pane.c, cmd-set-environment.c, cmd-show-environment.c, cmd-show-messages.c, cmd-split-window.c, cmd-swap-pane.c, compat/forkpty-aix.c, environ.c, job.c, layout-set.c, names.c, osdep-cygwin.c, osdep-dragonfly.c, osdep-freebsd.c, osdep-haiku.c, osdep-hpux.c, osdep-linux.c, osdep-netbsd.c, osdep-openbsd.c, osdep-unknown.c, server-client.c, window-clock.c
+Copyright (c) 2009 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+cmd-capture-pane.c
+Copyright (c) 2009 Jonathan Alvarado <radobobo@users.sourceforge.net>
+
+cmd-choose-tree.c
+Copyright (c) 2012 Thomas Adam <thomas@xteddy.org>
+
+cmd-confirm-before.c, cmd-display-message.c, cmd-load-buffer.c, cmd-save-buffer.c
+Copyright (c) 2009 Tiago Cunha <me@tiagocunha.org>
+
+cmd-display-menu.c, cmd-parse.y, file.c, format-draw.c, image-sixel.c, menu.c, regsub.c, spawn.c
+Copyright (c) 2019 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+cmd-if-shell.c, cmd-run-shell.c
+Copyright (c) 2009 Tiago Cunha <me@tiagocunha.org>
+Copyright (c) 2009 Nicholas Marriott <nicm@openbsd.org>
+
+cmd-join-pane.c
+Copyright (c) 2011 George Nachman <tmux@georgester.com>
+Copyright (c) 2009 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+cmd-queue.c
+Copyright (c) 2013 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+cmd-resize-window.c
+Copyright (c) 2018 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+cmd-respawn-pane.c
+Copyright (c) 2008 Nicholas Marriott <nicholas.marriott@gmail.com>
+Copyright (c) 2011 Marcel P. Partap <mpartap@gmx.net>
+
+cmd-server-access.c
+Copyright (c) 2021 Dallas Lyons <dallasdlyons@gmail.com>
+
+cmd-show-prompt-history.c
+Copyright (c) 2021 Anindya Mukherjee <anindya49@hotmail.com>
+
+cmd-source-file.c
+Copyright (c) 2008 Tiago Cunha <me@tiagocunha.org>
+
+cmd-wait-for.c
+Copyright (c) 2013 Nicholas Marriott <nicholas.marriott@gmail.com>
+Copyright (c) 2013 Thiago de Arruda <tpadilha84@gmail.com>
+
+colour.c
+Copyright (c) 2008 Nicholas Marriott <nicholas.marriott@gmail.com>
+Copyright (c) 2016 Avi Halachmi <avihpit@yahoo.com>
+
+compat/asprintf.c
+Copyright (c) 2006 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+compat/cfmakeraw.c
+Copyright (c) 2013 Dagobert Michelsen
+Copyright (c) 2013 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+compat/clock_gettime.c, tmux-protocol.h
+Copyright (c) 2021 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+compat/daemon-darwin.c, compat/err.c, compat/fdforkpty.c, compat/freezero.c, compat/getdtablecount.c, mode-tree.c, window-buffer.c, window-client.c, window-tree.c
+Copyright (c) 2017 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+compat/getdtablesize.c, popup.c, tty-features.c, window-customize.c
+Copyright (c) 2020 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+compat/getpeereid.c, compat/systemd.c
+Copyright (c) 2022 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+compat/getprogname.c, compat/setproctitle.c
+Copyright (c) 2016 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+compat/htonll.c, compat/ntohll.c
+Copyright (c) 2024 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+compat/setenv.c
+Copyright (c) 2010 Dagobert Michelsen
+Copyright (c) 2010 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+compat/utf8proc.c
+Copyright (c) 2016 Joshua Rubin <joshua@rubixconsulting.com>
+
+control-notify.c, control.c
+Copyright (c) 2012 Nicholas Marriott <nicholas.marriott@gmail.com>
+Copyright (c) 2012 George Nachman <tmux@georgester.com>
+
+format.c, options-table.c, osdep-aix.c
+Copyright (c) 2011 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+grid-reader.c
+Copyright (c) 2020 Anindya Mukherjee <anindya49@hotmail.com>
+
+hyperlinks.c
+Copyright (c) 2021 Will <author@will.party>
+Copyright (c) 2022 Jeff Chiang <pobomp@gmail.com>
+
+layout.c
+Copyright (c) 2009 Nicholas Marriott <nicholas.marriott@gmail.com>
+Copyright (c) 2016 Stephen Kent <smkent@smkent.net>
+
+notify.c
+Copyright (c) 2012 George Nachman <tmux@georgester.com>
+
+osdep-sunos.c
+Copyright (c) 2009 Todd Carson <toc@daybefore.net>
+
+server-acl.c
+Copyright (c) 2021 Holland Schutte, Jayson Morberg
+Copyright (c) 2021 Dallas Lyons <dallasdlyons@gmail.com>
+
+style.c
+Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
+Copyright (c) 2014 Tiago Cunha <tcunha@users.sourceforge.net>
+
+utf8-combined.c
+Copyright (c) 2023 Nicholas Marriott <nicholas.marriott@gmail.com>
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF MIND, USE, DATA OR PROFITS, WHETHER
+IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING
+OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+compat/base64.c
+Copyright (c) 1996 by Internet Software Consortium.
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND INTERNET SOFTWARE CONSORTIUM DISCLAIMS
+ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL INTERNET SOFTWARE
+CONSORTIUM BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
+DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS
+ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+SOFTWARE.
+
+compat/base64.c
+Portions Copyright (c) 1995 by International Business Machines, Inc.
+
+International Business Machines, Inc. (hereinafter called IBM) grants
+permission under its copyrights to use, copy, modify, and distribute this
+Software with or without fee, provided that the above copyright notice and
+all paragraphs of this notice appear in all copies, and that the name of IBM
+not be used in connection with the marketing of any product incorporating
+the Software or modifications thereof, without specific, written prior
+permission.
+
+To the extent it has a right to do so, IBM grants an immunity from suit
+under its patents, if any, for the use, sale or manufacture of products to
+the extent that such products are used for performing Domain Name System
+dynamic updates in TCP/IP networks by means of the Software.  No immunity is
+granted for any product per se or for any other function of any product.
+
+THE SOFTWARE IS PROVIDED "AS IS", AND IBM DISCLAIMS ALL WARRANTIES,
+INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE.  IN NO EVENT SHALL IBM BE LIABLE FOR ANY SPECIAL,
+DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER ARISING
+OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE, EVEN
+IF IBM IS APPRISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+compat/bitstring.h
+Copyright (c) 1989, 1993
+	The Regents of the University of California.  All rights reserved.
+
+This code is derived from software contributed to Berkeley by
+Paul Vixie.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the University nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+	@(#)bitstring.h	8.1 (Berkeley) 7/19/93
+
+compat/closefrom.c
+Copyright (c) 2004-2005 Todd C. Miller <Todd.Miller@courtesan.com>
+
+compat/fgetln.c
+Copyright (c) 2015 Joerg Jung <jung@openbsd.org>
+
+compat/imsg-buffer.c, compat/imsg.c
+Copyright (c) 2023 Claudio Jeker <claudio@openbsd.org>
+Copyright (c) 2003, 2004 Henning Brauer <henning@openbsd.org>
+
+compat/imsg.h
+Copyright (c) 2023 Claudio Jeker <claudio@openbsd.org>
+Copyright (c) 2006, 2007 Pierre-Yves Ritschard <pyr@openbsd.org>
+Copyright (c) 2006, 2007, 2008 Reyk Floeter <reyk@openbsd.org>
+Copyright (c) 2003, 2004 Henning Brauer <henning@openbsd.org>
+
+compat/reallocarray.c
+Copyright (c) 2008 Otto Moerbeek <otto@drijf.net>
+
+compat/recallocarray.c
+Copyright (c) 2008, 2017 Otto Moerbeek <otto@drijf.net>
+
+compat/strlcat.c, compat/strlcpy.c
+Copyright (c) 1998 Todd C. Miller <Todd.Miller@courtesan.com>
+
+compat/strndup.c, compat/strnlen.c
+Copyright (c) 2010 Todd C. Miller <Todd.Miller@courtesan.com>
+
+compat/strtonum.c
+Copyright (c) 2004 Ted Unangst and Todd Miller
+All rights reserved.
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+compat/daemon-darwin.c
+Copyright (c) 2011-2013, Chris Johnsen <chris_johnsen@pobox.com>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+    1. Redistributions of source code must retain the above
+       copyright notice, this list of conditions and the following
+       disclaimer.
+
+    2. Redistributions in binary form must reproduce the above
+       copyright notice, this list of conditions and the following
+       disclaimer in the documentation and/or other materials
+       provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+compat/daemon.c, compat/strsep.c
+-
+Copyright (c) 1990, 1993
+	The Regents of the University of California.  All rights reserved.
+
+compat/getopt.c
+Copyright (c) 1987, 1993, 1994
+	The Regents of the University of California.  All rights reserved.
+
+compat/unvis.c, compat/vis.c
+-
+Copyright (c) 1989, 1993
+	The Regents of the University of California.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the University nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+compat/explicit_bzero.c
+Public domain.
+Written by Matthew Dempsky.
+
+compat/getline.c
+-
+Copyright (c) 2011 The NetBSD Foundation, Inc.
+All rights reserved.
+
+This code is derived from software contributed to The NetBSD Foundation
+by Christos Zoulas.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+compat/memmem.c
+-
+Copyright (c) 2005 Pascal Gloor <pascal.gloor@spale.com>
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior written
+   permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+compat/queue.h
+Copyright (c) 1991, 1993
+	The Regents of the University of California.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the University nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+	@(#)queue.h	8.5 (Berkeley) 8/20/94
+
+compat/strcasestr.c
+-
+Copyright (c) 1990, 1993
+	The Regents of the University of California.  All rights reserved.
+
+This code is derived from software contributed to Berkeley by
+Chris Torek.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the University nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+compat/tree.h
+Copyright 2002 Niels Provos <provos@citi.umich.edu>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+compat/vis.h
+-
+Copyright (c) 1990 The Regents of the University of California.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the University nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+	@(#)vis.h	5.9 (Berkeley) 4/3/91
+
+xmalloc.c
+Author: Tatu Ylonen <ylo@cs.hut.fi>
+Copyright (c) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+                   All rights reserved
+Versions of malloc and friends that check their results, and never return
+failure (they call fatalx if they encounter an error).
+
+As far as I am concerned, the code I have written for this software
+can be used freely for any purpose.  Any derived versions of this
+software must be clearly marked as such, and if the derived work is
+incompatible with the protocol description in the RFC file, it must be
+called by a name other than "ssh" or "Secure Shell".
+
+xmalloc.h
+Author: Tatu Ylonen <ylo@cs.hut.fi>
+Copyright (c) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+                   All rights reserved
+Created: Mon Mar 20 22:09:17 1995 ylo
+
+Versions of malloc and friends that check their results, and never return
+failure (they call fatal if they encounter an error).
+
+As far as I am concerned, the code I have written for this software
+can be used freely for any purpose.  Any derived versions of this
+software must be clearly marked as such, and if the derived work is
+incompatible with the protocol description in the RFC file, it must be
+called by a name other than "ssh" or "Secure Shell".

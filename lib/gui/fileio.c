@@ -49,6 +49,11 @@ static int read_fd(int fd, size_t limit, char** data, size_t* length, int tail, 
                 break;
             }
             size_t grown = capacity ? capacity * 2 : stream ? limit : 4096;
+            /* Leave room for an EOF probe. A growing file still follows the usual limit. */
+            if (!capacity && !stream && !tail && status.st_size > 0 && (uintmax_t)status.st_size < limit)
+            {
+                grown = (size_t)status.st_size + 1;
+            }
             if (grown > limit)
             {
                 grown = limit;

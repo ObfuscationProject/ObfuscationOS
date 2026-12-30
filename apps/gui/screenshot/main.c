@@ -1,6 +1,8 @@
 /* wlshot receives at most one frame from a sessiond-launched channel. */
 #define _GNU_SOURCE
+#include "../local_clock.h"
 #include "filejob.h"
+#include "notify.h"
 #include "shot.h"
 #ifdef OK_GUI_NATIVE
 #include "native/window.h"
@@ -21,7 +23,7 @@ struct app
     gui_file_job job;
     gui_io_queue queue;
     enum shot_page previous, drawn;
-    int channel, mode, confirmed, shown, open_files;
+    int channel, mode, confirmed, shown, open_files, watching_exit;
     int drawn_focus, drawn_mode, drawn_delay;
     unsigned events, drawn_events;
     uint32_t serial;
@@ -91,7 +93,11 @@ static int capture(struct app* app)
         return -1;
     }
     struct shot_image* image = &app->view.image;
-    image->when = time(NULL);
+    struct gui_clock clock = {0};
+    if (!gui_local_time(&clock, time(NULL), &image->when))
+    {
+        return -1;
+    }
     size_t bytes = extent.width * extent.height * sizeof(uint32_t);
     image->pixels = malloc(bytes);
     if (!image->pixels || receive(fd, image->pixels, bytes, deadline))
@@ -148,6 +154,7 @@ static void finished(void* user, int error)
     {
         v->closing = 0;
         shot_page(v, FAILED);
+        gui_notify(gui_text("Could not save screenshot.", "截图保存失败。"), 1);
         gui_operation_error("OK_SHOT", "save", v->image.error);
     }
     else
@@ -160,6 +167,7 @@ static void finished(void* user, int error)
             v->image.area.height,
             v->copied
         );
+        gui_notify(gui_text("Screenshot saved.", "截图已保存。"), 0);
         shot_page(v, SAVED);
         if (v->closing)
         {
@@ -273,6 +281,19 @@ static void act(struct app* app)
     gui_window_redraw(app->window);
 }
 
+static void screenshot(void* user, int action)
+{
+    struct app* app = user;
+    struct shot_view* v = &app->view;
+    if (!app->confirmed && v->page == CHOOSE)
+    {
+        v->mode->selected = shot_shortcut(action) - SHOT_SCREEN;
+        v->delay->selected = 0;
+        v->action = v->primary;
+        act(app);
+    }
+}
+
 static void key(void* user, const gui_key* k)
 {
     struct app* app = user;
@@ -303,14 +324,17 @@ static void key(void* user, const gui_key* k)
         }
         return;
     }
-    int shortcut = shot_shortcut(k);
-    if (!app->confirmed && v->page == CHOOSE && shortcut)
+#ifndef OK_GUI_NATIVE
+    gui_shortcuts keys;
+    gui_shortcuts_parse(&keys, "");
+    int action = gui_shortcut(&keys, k);
+    if (shot_shortcut(action))
     {
-        v->mode->selected = shortcut - SHOT_SCREEN;
-        v->delay->selected = 0;
-        v->action = v->primary;
+        screenshot(app, action);
+        return;
     }
-    else if (!app->confirmed)
+#endif
+    if (!app->confirmed)
     {
         shot_key(v, k);
     }
@@ -388,7 +412,7 @@ static void timer(void* user)
     {
         gui_window_quit(app->window, 0);
     }
-    else if (app->view.page != CHOOSE && gui_file_exit_requested(-1))
+    else if (app->watching_exit && gui_file_exit_requested(-1))
     {
         close_request(app);
     }
@@ -435,6 +459,7 @@ static int run(struct app* app, enum shot_page page)
     int height = GUI_CONTENT_Y + (page == SELECT_AREA ? 400 : page == CHOOSE ? 244 : 148);
     gui_window_handlers handlers = {
         .widgets = &app->view.ui,
+        .screenshot = page == CHOOSE ? screenshot : NULL,
         .draw = draw,
         .presented = presented,
         .key = key,
@@ -454,7 +479,8 @@ static int run(struct app* app, enum shot_page page)
         return 1;
     }
     app->chrome.window = app->window;
-    if (page == CHOOSE)
+    app->watching_exit = page != CHOOSE;
+    if (!app->watching_exit)
     {
         char title[256];
         gui_hex(title, app->chrome.name, strlen(app->chrome.name));

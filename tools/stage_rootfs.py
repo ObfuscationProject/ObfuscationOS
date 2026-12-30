@@ -130,6 +130,10 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
     for relative, text in (("etc/passwd", PASSWD), ("etc/group", GROUP)):
         (out / relative).write_text(text, encoding="ascii")
         (out / relative).chmod(0o644)
+    for database in ("services", "protocols"):
+        target = out / "etc" / database
+        shutil.copyfile(project / "config" / database, target)
+        target.chmod(0o644)
     licenses = out / "usr/share/licenses" / name
     licenses.mkdir()
     licenses.chmod(0o755)
@@ -173,6 +177,12 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
                 entry = "stage/share/applications/" + Path(source).name
                 if desktop["files"].get(entry) != digest:
                     raise SystemExit(f"missing or changed desktop launcher: {entry}")
+        if "apps/gui/entries/help.desktop" in desktop["sources"]:
+            from build_desktop import guide_pages
+            for name, page in guide_pages().items():
+                relative = f"stage/share/desktop-apps/{name}"
+                if desktop["files"].get(relative) != hashlib.sha256(page.encode("utf-8")).hexdigest():
+                    raise SystemExit(f"missing or changed desktop guide: {relative}")
     # objcopy must read the very bytes we verified, even during a concurrent rebuild.
     with tempfile.TemporaryDirectory() as directory:
         for component in ("compositor", "desktop"):
@@ -181,6 +191,8 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
                 continue
             build = getattr(args, component + "_build").resolve()
             for name in ([COMPOSITORS[args.desktop_backend]] if component == "compositor" else manifest["programs"]):
+                if name == "wlinstall" and not getattr(args, "setup", False):
+                    continue
                 source, target = Path(directory) / name, out / "bin" / name
                 copy_admitted(build, manifest, f"stage/bin/{name}", source, 0o600)
                 with source.open("rb") as program:
@@ -214,9 +226,18 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
             copy_admitted(build, builds[name], relative, target, 0o644)
 
 
+def stage_time_zone(out: Path) -> None:
+    """Musl's default path. The target appears on setup or the first change."""
+    (out / "etc/okgui").mkdir(exist_ok=True)
+    (out / "etc/okgui").chmod(0o755)
+    (out / "etc/localtime").symlink_to("okgui/localtime")
+
+
 def stage_desktop_session(out: Path, project: Path, stand_in: Path | None) -> None:
     """The graphical service graph's device policy, and with a stand-in the
     programs scripts/test_desktop_services.py runs in the session's place."""
+    if not stand_in:
+        stage_time_zone(out)
     policy = out / "etc/devd.conf"
     policy.write_bytes((project / "config/devd-desktop.conf").read_bytes())
     policy.chmod(0o644)
@@ -309,6 +330,7 @@ def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) ->
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--apps-dir", required=True)
+    parser.add_argument("--setup", action="store_true")
     parser.add_argument("--out", required=True)
     parser.add_argument("--managed-init-build", type=Path)
     parser.add_argument("--managed-init-manifest-sha256")
@@ -443,8 +465,8 @@ def main() -> int:
     if args.profile == "release":
         apps = tuple(app for app in apps if app not in ACCEPTANCE_APPS)
     mode = "release" if args.profile == "release" else None
-    if bool(args.vim_build) != bool(args.vim_manifest_sha256) or bool(args.vim_build) != bool(args.userland_build):
-        raise SystemExit("supply the musl userland, Vim build and manifest pins together")
+    if bool(args.vim_build) != bool(args.vim_manifest_sha256) or args.vim_build and not args.userland_build:
+        raise SystemExit("supply the Vim build and its manifest pin together, and with the musl userland")
     userland = None
     if args.userland_build:
         import build_vim
@@ -453,10 +475,12 @@ def main() -> int:
             raise SystemExit("userland requires an explicit architecture")
         try:
             userland = admit_port(args.userland_build, args.userland_manifest_sha256, args.arch, mode)
-            vim = build_vim.admit(args.vim_build, args.vim_manifest_sha256, args.arch, userland["mode"])
-            if vim["musl_manifest_sha256"] != userland.get("musl_manifest_sha256"):
+            # A minimal image leaves Vim out. vi is BusyBox's in every image.
+            vim = args.vim_build and build_vim.admit(args.vim_build, args.vim_manifest_sha256, args.arch,
+                                                     userland["mode"])
+            if vim and vim["musl_manifest_sha256"] != userland.get("musl_manifest_sha256"):
                 raise ValueError("Vim and BusyBox require the same musl build")
-            if set(userland["applets"]).intersection(("vim", *build_vim.LINKS)):
+            if vim and set(userland["applets"]).intersection(("vim", *build_vim.LINKS)):
                 raise ValueError("userland applets would displace Vim")
         except ValueError as error:
             raise SystemExit(str(error)) from error
@@ -570,6 +594,10 @@ def main() -> int:
         except ValueError as error:
             raise SystemExit(str(error)) from error
 
+    if args.setup:
+        if not args.desktop_session or args.session_stand_ins or "wlinstall" not in desktop["desktop"]["programs"]:
+            raise SystemExit("setup requires a desktop build with wlinstall")
+        apps = (*apps, "setupd")
     apps_dir = Path(args.apps_dir)
 
     def source(app: str) -> Path:
@@ -625,7 +653,8 @@ def main() -> int:
         dst.chmod(0o755)
     if userland:
         stage_userland(out, args.userland_build.resolve(), userland, tests=args.profile == "full", project=project)
-        stage_vim(out, args.vim_build.resolve(), vim)
+        if vim:
+            stage_vim(out, args.vim_build.resolve(), vim)
 
     if net_services:
         build = args.net_services_build.resolve()
@@ -641,6 +670,9 @@ def main() -> int:
         stage_desktop(out, args, desktop)
     if args.desktop_session:
         stage_desktop_session(out, project, stand_in)
+    elif userland or shared_musl or packages or net_services:
+        # The minimal okcrt boot archive cannot encode symbolic links.
+        stage_time_zone(out)
     if shared_musl:
         from build_shared_musl_tests import stage as stage_shared_musl
         stage_shared_musl(args.shared_musl_build, shared_musl, out)

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -55,9 +56,14 @@ class EntryTests(unittest.TestCase):
     def test_every_program_has_an_entry(self):
         # The greeter, the desktop and the command-line tools are not launched from the menu.
         launched = {fields["EXEC"].split()[0] for _, fields in self.entries()}
-        hidden = {"wlgreeter", "wldesktop", "desktop-settings", "admin", "passwd", "wlime"}
+        hidden = {"wlgreeter", "wldesktop", "desktop-settings", "admin", "passwd", "diskctl", "disk-worker", "wlime"}
         built = {f"/bin/{name}" for name in build_desktop.PROGRAMS if name not in hidden}
-        self.assertLessEqual(built, launched)
+        installer = (ROOT / "apps/gui/installer/installer.desktop").read_text().splitlines()
+        self.assertIn("EXEC=/bin/wlinstall", installer)
+        self.assertNotIn("/bin/wlinstall", launched)
+        self.assertEqual(built, launched | {"/bin/wlinstall"})
+        self.assertIn("/bin/wldisks", launched)
+        self.assertEqual(len(build_desktop.launcher_files()), 13)
 
 
 class SourceTests(unittest.TestCase):
@@ -77,9 +83,13 @@ class SourceTests(unittest.TestCase):
         fonts = build_desktop.codepoint_sets()
         have = {point for points in fonts.values() for point in points}
         sources = sorted((ROOT / "apps/gui").glob("*/*.c")) + sorted((ROOT / "lib/gui").glob("*.c"))
+        sources += [ROOT / "apps/time/zone.h", ROOT / "lib/gui/shortcuts.h", *sorted((ROOT / "apps/gui").glob("*/*.h"))]
         for path in sources + sorted((ROOT / "apps/passwd").glob("*.c")):
             code = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
             missing = {char for char in code if ord(char) > 0x7E and ord(char) not in have}
+            if path == ROOT / "apps/gui/terminal/vt.c":
+                # The cell renderer draws these DEC graphics itself.
+                missing -= set("␉␌␍␊␤␋⎺⎻⎼⎽")
             self.assertEqual(missing, set(), path)
 
     def test_the_seal_is_in_the_bold_face(self):
@@ -100,6 +110,16 @@ GREETER = ("OK_GREETER frame={} secret={} digest={} mode={} message=none confirm
 
 
 class MarkerTests(unittest.TestCase):
+    def test_stable_screen_difference_is_final(self):
+        import test_desktop_shell as gate
+        guest = Mock(out=ROOT)
+        frame = Mock(line="stable")
+        with patch.object(shell, "frames", return_value=[frame]), patch.object(shell, "run_reference"), \
+                patch.object(shell, "compare_screen", side_effect=AssertionError("mismatch")) as compare:
+            with self.assertRaisesRegex(AssertionError, "mismatch"):
+                gate.Guest.screen(guest, "sample", {"panel": (0, 0)}, [])
+            compare.assert_called_once()
+
     def test_frames(self):
         text = "\n".join(["OK_DESKTOP ready", PANEL, GREETER.format(1, "empty", "0x0000000b", "login"), PANEL[:40]])
         frames = shell.frames(text, None, (1024, 768))

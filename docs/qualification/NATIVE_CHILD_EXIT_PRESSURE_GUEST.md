@@ -1,5 +1,9 @@
 # Private native child-exit pressure guest
 
+The guest procedure below belongs to the original signal tests.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_child_exit_pressure.c` is an OS-owned static musl workload.
 It is designed for the existing private, serialized Debug SDK31 signal fixture
 on all ten kernel profiles. Its journal parser validates user observations; it

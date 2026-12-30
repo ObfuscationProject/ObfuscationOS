@@ -16,12 +16,14 @@
  *
  * Records:
  *   OK_DEVD ready pid=P generation=G nodes=N cpus=C modules=M
- *   OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G [online=0|1]
+ *   OK_DEVD event=added|removed|changed kind=node|cpu|module|disk name=X generation=G [online=0|1]
  *   OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E
  *   OK_DEVD module name=X load=pass|fail errno=E
  */
 #include <ok/dirent.h>
 #include <ok/syscall.h>
+#include "../disks/device.h"
+#include "../lib/startup.h"
 #include "../seat/seat_text.h"
 #include "inventory.h"
 
@@ -43,7 +45,7 @@
 #define SNAPSHOT_NEXT "/run/devd/devices.next"
 #define CONFIG "/etc/devd.conf"
 
-static struct dd_config config = {.interval_ms = 500};
+static struct dd_config config;
 static uint64_t generation;
 
 static int ready_descriptor(char** environment)
@@ -83,7 +85,33 @@ static void decode_device(unsigned device, uint32_t* major, uint32_t* minor)
     *minor = (device & 0xffu) | ((device >> 12) & 0xfff00u);
 }
 
-static int scan_directory(struct dd_snapshot* snapshot, const char* path, int depth)
+/* ABI 108 devfs has eight permanent character nodes with fixed ownership
+ * and permissions. Only reuse their published metadata. In particular
+ * always stat seat, audio, module and PTY entries, even for the same inode. */
+static const struct dd_entry* fixed_node(const struct dd_snapshot* previous, const struct dirent* entry)
+{
+    static const char* const fixed[] = {"null", "zero", "full", "tty", "console", "ptmx", "random", "urandom"};
+    for (unsigned i = 0; i < sizeof(fixed) / sizeof(*fixed); ++i)
+    {
+        if (strcmp(entry->d_name, fixed[i]))
+        {
+            continue;
+        }
+        for (unsigned j = 0; j < previous->count; ++j)
+        {
+            const struct dd_entry* node = &previous->entries[j];
+            if (node->kind == DD_NODE && node->type == 'c' && node->inode == entry->d_ino
+                && !strcmp(node->name + sizeof("/dev/") - 1, fixed[i]))
+            {
+                return node;
+            }
+        }
+        break;
+    }
+    return 0;
+}
+
+static int scan_directory(struct dd_snapshot* snapshot, const char* path, int depth, const struct dd_snapshot* previous)
 {
     int fd;
     do
@@ -138,6 +166,17 @@ static int scan_directory(struct dd_snapshot* snapshot, const char* path, int de
             at += entry->d_reclen;
             if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             {
+                continue;
+            }
+            const struct dd_entry* fixed = previous ? fixed_node(previous, entry) : 0;
+            if (fixed)
+            {
+                if (dd_add(snapshot, fixed) < 0)
+                {
+                    close(fd);
+                    errno = ENOSPC;
+                    return -1;
+                }
                 continue;
             }
             struct dd_entry e = {.kind = DD_NODE};
@@ -209,7 +248,7 @@ static int scan_directory(struct dd_snapshot* snapshot, const char* path, int de
     for (unsigned i = first; depth > 0 && i < end; ++i)
     {
         const struct dd_entry* child = &snapshot->entries[i];
-        if (child->type == 'd' && scan_directory(snapshot, child->name, depth - 1) < 0)
+        if (child->type == 'd' && scan_directory(snapshot, child->name, depth - 1, 0) < 0)
         {
             return -1;
         }
@@ -330,12 +369,44 @@ static int scan_modules(struct dd_snapshot* snapshot)
     }
 }
 
-static int scan(struct dd_snapshot* snapshot)
+static int scan(struct dd_snapshot* snapshot, const struct dd_snapshot* previous)
 {
     dd_reset(snapshot);
-    if (scan_directory(snapshot, "/dev", 1) < 0 || scan_cpus(snapshot) < 0 || scan_modules(snapshot) < 0)
+    if (scan_directory(snapshot, "/dev", 1, previous) < 0 || scan_cpus(snapshot) < 0 || scan_modules(snapshot) < 0)
     {
         return -1;
+    }
+    char disks[2049];
+    ssize_t bytes = read_small("/run/disks", disks, sizeof(disks));
+    if (bytes < 0 && errno != ENOENT)
+    {
+        return -1;
+    }
+    if (bytes >= 0 && dd_disks(snapshot, disks, (size_t)bytes))
+    {
+        errno = EIO;
+        return -1;
+    }
+    /* A recovery FAT mount can also contain a file called .scan. */
+    struct stat marker;
+    if (bytes > 0 && !lstat("/run/removable", &marker) && S_ISREG(marker.st_mode) && !marker.st_uid)
+    {
+        struct media_snapshot media;
+        int fd = open("/media/.scan", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd >= 0)
+        {
+            ssize_t n = read(fd, &media, sizeof(media));
+            close(fd);
+            if (n != sizeof(media))
+            {
+                return -1;
+            }
+            dd_media(snapshot, &media);
+        }
+        else if (errno != ENOENT)
+        {
+            return -1;
+        }
     }
     dd_sort(snapshot);
     return 0;
@@ -393,7 +464,7 @@ static int publish(const struct dd_snapshot* snapshot)
 
 static const char* kind_name(enum dd_kind kind)
 {
-    return kind == DD_NODE ? "node" : kind == DD_CPU ? "cpu" : "module";
+    return kind == DD_NODE ? "node" : kind == DD_CPU ? "cpu" : kind == DD_DISK ? "disk" : "module";
 }
 
 static void mode_text(struct text_line* t, uint32_t mode, uint32_t uid, uint32_t gid)
@@ -450,7 +521,7 @@ static enum policy_result apply_policy(struct dd_snapshot* snapshot, const struc
             result = ownership ? POLICY_UNVERIFIED : POLICY_REFUSED;
             error = errno;
         }
-        struct stat after;
+        struct stat after = {0};
         if (!result)
         {
             int status;
@@ -616,6 +687,7 @@ static unsigned count_kind(const struct dd_snapshot* s, enum dd_kind kind)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("devd", "start");
     (void)argv;
     static struct dd_snapshot current, next;
     int ready_fd = ready_descriptor(environment), ready = 0;
@@ -624,18 +696,20 @@ int main(int argc, char** argv, char** environment)
         fputs("devd: invalid service launch\n", stderr);
         return 1;
     }
+    config.interval_ms = 500;
     if (load_config() < 0)
     {
         perror("devd: " CONFIG);
         return 1;
     }
     int warned = 0;
+    STARTUP("devd", "config");
     load_modules();
     dd_reset(&current);
     for (;;)
     {
         struct timespec pause = {(time_t)(config.interval_ms / 1000), (long)(config.interval_ms % 1000) * 1000000L};
-        if (scan(&next) < 0)
+        if (scan(&next, &current) < 0)
         {
             perror("devd: scan");
             nanosleep(&pause, 0);
@@ -646,6 +720,29 @@ int main(int argc, char** argv, char** environment)
         {
             nanosleep(&pause, 0);
             continue;
+        }
+        /* Dependents require verified device policy. The atomic inventory
+         * can still be pending, even after a successful scan. */
+        int first = !ready;
+        if (first)
+        {
+            STARTUP("devd", "policy");
+            ready = 1;
+            if (ready_fd >= 0)
+            {
+                ssize_t count;
+                do
+                {
+                    count = write(ready_fd, "R", 1);
+                } while (count < 0 && errno == EINTR);
+                close(ready_fd);
+                if (count != 1)
+                {
+                    perror("devd: ready");
+                    return 1;
+                }
+            }
+            STARTUP("devd", "ready");
         }
         /* Keep the published generation until its replacement is visible. */
         if (!generation || dd_diff(&current, &next, 0, 0))
@@ -670,23 +767,8 @@ int main(int argc, char** argv, char** environment)
                 warned = 0;
             }
         }
-        if (!ready)
+        if (first)
         {
-            ready = 1;
-            if (ready_fd >= 0)
-            {
-                ssize_t count;
-                do
-                {
-                    count = write(ready_fd, "R", 1);
-                } while (count < 0 && errno == EINTR);
-                close(ready_fd);
-                if (count != 1)
-                {
-                    perror("devd: ready");
-                    return 1;
-                }
-            }
             struct text_line t;
             text_reset(&t);
             text_add(&t, "OK_DEVD ready");
@@ -695,6 +777,7 @@ int main(int argc, char** argv, char** environment)
             text_kv(&t, "nodes", count_kind(&next, DD_NODE));
             text_kv(&t, "cpus", count_kind(&next, DD_CPU));
             text_kv(&t, "modules", count_kind(&next, DD_MODULE));
+            text_kv(&t, "disks", count_kind(&next, DD_DISK));
             text_add(&t, "\n");
             text_emit(STDOUT_FILENO, &t);
         }

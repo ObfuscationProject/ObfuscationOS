@@ -2,6 +2,7 @@
 #include <ok/socket.h>
 #include <ok/syscall.h>
 #include "../apps/time/time_service.h"
+#include "idle_clock.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -20,7 +21,7 @@
 static int calls, fail_at, injected, descriptors[32], held;
 static int root_bad, run_bad, launch_uid, launch_gid, process_pid;
 static int socket_exists, socket_kind, socket_mode, socket_uid, socket_gid, socket_links, socket_inode, socket_swap;
-static int connect_error, bind_error, listen_error, mask_value, unlinks, accepted, accept_available;
+static int connect_error, connect_full, bind_error, listen_error, mask_value, unlinks, accepted, accept_available;
 static int peer_uid, peer_gid, peer_pid, peer_short, peer_error;
 static int recv_again, recv_interrupt, peek_interrupt, recv_flags, recv_control, recv_oversize, recv_eof;
 static int send_again, send_interrupt, send_error, send_oversize, send_zero;
@@ -60,8 +61,51 @@ static int acquire(int fd)
     return fd;
 }
 
+static char sync_state[16];
+static int sync_write_error;
+
+static inline ssize_t sync_read(int fd, void* bytes, size_t size)
+{
+    assert(fd == 29 && descriptors[fd]);
+    size_t n = strlen(sync_state);
+    if (n > size)
+    {
+        n = size;
+    }
+    memcpy(bytes, sync_state, n);
+    return (ssize_t)n;
+}
+
+static int sync_publish(const char* path, const char* value)
+{
+    assert(!strcmp(path, "/run/timed.sync") && strlen(value) < sizeof(sync_state));
+    if (sync_write_error)
+    {
+        return -1;
+    }
+    strcpy(sync_state, value);
+    return 0;
+}
+
+static inline int sync_unlink(const char* path)
+{
+    assert(!strcmp(path, "/run/timed.sync"));
+    sync_state[0] = 0;
+    return 0;
+}
+
 static int t_open(const char* name, int flags, ...)
 {
+    if (!strcmp(name, "/etc/okgui"))
+    {
+        errno = ENOENT;
+        return -1;
+    }
+    if (!strcmp(name, "/run/timed.sync"))
+    {
+        assert(flags == (O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+        return acquire(29);
+    }
     assert(!strcmp(name, "/") && flags == (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     return event() < 0 ? -1 : acquire(10);
 }
@@ -194,6 +238,13 @@ int ok_connect(int fd, const struct ok_sockaddr_un* address, ok_socklen_t size)
     if (connect_error)
     {
         errno = connect_error;
+        return -1;
+    }
+    if (connect_full)
+    {
+        --connect_full; /* another client is queued */
+        advance(10);
+        errno = EAGAIN;
         return -1;
     }
     return 0;
@@ -375,6 +426,14 @@ long ok_syscall1(long number, long argument)
     return old;
 }
 
+static int no_child_fd;
+
+long ok_syscall6(long number, long a, long b, long c, long d, long e, long f)
+{
+    assert(number == OK_SYS_CHILD_EVENTS && !a && !b && !c && !d && !e && !f);
+    return no_child_fd ? -EMFILE : acquire(26);
+}
+
 long ok_syscall_ret(long result)
 {
     if (result < 0)
@@ -477,6 +536,7 @@ static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
                 return 1;
             case -1:
                 assert(count == 1 && fds->fd == 24 && fds->events == POLLIN && timeout == -1);
+                advance(idle_quiet(timeout));
                 errno = EIO;
                 return -1;
             case 1:
@@ -505,6 +565,18 @@ static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
                 assert(!count && timeout == 50);
                 errno = ENOMEM;
                 return -1;
+            case 8:
+                assert(count == 2 && fds[0].fd == 24 && fds[1].fd == 26 && fds[1].events == POLLIN);
+                idle_quiet(timeout);
+                fds[1].revents = POLLIN;
+                return 1;
+            case 9:
+                assert(count == 2 && fds[0].fd == 25 && fds[1].fd == 26 && timeout == 400);
+                fds[1].revents = POLLHUP;
+                return 1;
+            case 10:
+                assert(count == 1 && fds[0].fd == 24 && timeout == 200);
+                break;
             default:
                 assert(0);
         }
@@ -517,6 +589,7 @@ static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
 
 static ssize_t t_write(int fd, const void* bytes, size_t size)
 {
+    assert(strcmp(sync_state, "pending"));
     assert(fd == 30 && size == 1 && *(const char*)bytes == 'R');
     if (event() < 0)
     {
@@ -553,9 +626,18 @@ static ssize_t t_write(int fd, const void* bytes, size_t size)
 #include "../apps/time/protocol.c"
 #include "../apps/time/transport.c"
 #define getppid() 1
+#include "../apps/lib/publish.h"
+#define read sync_read
+#define unlink sync_unlink
+#define publish_value sync_publish
+#define fork() 123
 #define main time_daemon_main
 #include "../apps/timed/main.c"
 #undef main
+#undef fork
+#undef publish_value
+#undef unlink
+#undef read
 #undef getppid
 #undef open
 #undef openat
@@ -578,8 +660,8 @@ static void reset(void)
     memset(descriptors, 0, sizeof(descriptors));
     calls = fail_at = injected = root_bad = run_bad = launch_uid = launch_gid = 0;
     process_pid = 73;
-    socket_exists = socket_uid = socket_gid = socket_swap = connect_error = bind_error = listen_error = unlinks =
-        accepted = accept_available = 0;
+    socket_exists = socket_uid = socket_gid = socket_swap = connect_error = connect_full = bind_error = listen_error =
+        unlinks = accepted = accept_available = 0;
     socket_kind = 0140000;
     socket_mode = 0666;
     socket_links = 1;
@@ -645,7 +727,15 @@ static struct ts_reply response(void)
 static void parser_tests(void)
 {
     struct ts_request request;
-    const char* valid[] = {"OKT1 STATUS\n", "OKT1 SET 0 0\n", "OKT1 SET 8277292035 999999999\n"};
+    const char* valid[] = {
+        "OKT1 ZONE -720\n",
+        "OKT1 ZONE 840\n",
+        "OKT1 ZONE @3\n",
+        "OKT1 SYNC\n",
+        "OKT1 STATUS\n",
+        "OKT1 SET 0 0\n",
+        "OKT1 SET 8277292035 999999999\n"
+    };
     for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
     {
         size_t size = strlen(valid[i]);
@@ -659,6 +749,12 @@ static void parser_tests(void)
         assert(frame.size == size && !memcmp(frame.bytes, valid[i], size));
     }
     const char* bad[] = {
+        "OKT1 ZONE -721\n",
+        "OKT1 ZONE 841\n",
+        "OKT1 ZONE @99\n",
+        "OKT1 ZONE @03\n",
+        "OKT1 ZONE 20x\n",
+        "OKT1 SYNC 1\n",
         "OKT1 STATUS\r\n",
         "OKT1 STATUS\nx",
         "OKT1 STATUS\nOKT1 STATUS\n",
@@ -798,6 +894,19 @@ static void server_tests(void)
     assert(!server_wait(0, 24, 25, 0, &deadline, ts_clock) && sleep_ms == 3 && deadline == 1100);
     assert(!server_wait(SERVER_FULL, 24, -1, 0, 0, ts_clock) && sleep_ms == 50);
     assert(server_polls == 8);
+    milliseconds = 700;
+    struct ts_request sync = {.operation = TS_SYNC};
+    assert(!configure(&sync) && sync_events == 26 && sync_pid == 123);
+    assert(!server_wait_with_child(0, 24, -1, 0, 0, ts_clock, &sync_events));
+    assert(!server_wait_with_child(0, 24, 25, 0, &deadline, ts_clock, &sync_events));
+    assert(sync_events < 0 && !held);
+    sync_pid = 0;
+    no_child_fd = 1;
+    assert(!configure(&sync) && sync_events < 0);
+    assert(!server_wait_with_child(0, 24, -1, 0, 0, ts_clock, &sync_events));
+    assert(server_polls == 11);
+    no_child_fd = sync_pid = 0;
+    sync_state[0] = 0;
     server_polls = 0;
     for (size_t chunk = 1; chunk <= 40; ++chunk)
     {
@@ -969,7 +1078,7 @@ static void endpoint_tests(void)
             assert(ts_server_open(&server) < 0 && !held && !unlinks);
         }
     }
-    for (unsigned kind = 0; kind < 12; ++kind)
+    for (unsigned kind = 0; kind < 13; ++kind)
     {
         reset();
         socket_exists = 1;
@@ -1015,11 +1124,15 @@ static void endpoint_tests(void)
         }
         if (kind == 11)
         {
-            clock_step = 1000;
+            clock_step = 25000;
+        }
+        if (kind == 12)
+        {
+            clock_step = 2000; /* a slow disk */
         }
         int result = ts_server_open(&server);
-        assert((result == 0) == (kind == 2));
-        assert(unlinks == (kind == 2));
+        assert((result == 0) == (kind == 2 || kind == 12));
+        assert(unlinks == (kind == 2 || kind == 12));
         finish(&server);
     }
     reset();
@@ -1037,6 +1150,24 @@ static void endpoint_tests(void)
     reset();
     listen_error = EIO;
     assert(ts_server_open(&server) < 0 && !held && mask_value == 0022);
+}
+
+static void sync_restart_tests(void)
+{
+    char* env[] = {"OK_SERVICE_READY_FD=30", 0};
+    const char* before[] = {"ok", "failed", "pending", "pending"};
+    const char* after[] = {"ok", "failed", "interrupted", ""};
+    for (int i = 0; i < 4; ++i)
+    {
+        reset();
+        acquire(30);
+        strcpy(sync_state, before[i]);
+        sync_write_error = i == 3;
+        server_polls = -1;
+        assert(time_daemon_main(1, 0, env) == 1 && !server_polls && !held);
+        assert(!strcmp(sync_state, after[i]));
+    }
+    sync_write_error = 0;
 }
 
 static void ready_tests(void)
@@ -1072,7 +1203,7 @@ static void ready_tests(void)
     acquire(30);
     ts_server_reset(&server);
     notify_interrupt = 2;
-    assert(!ts_service_open(&server, 30) && notify_bytes == 1 && notify_closed == 1);
+    assert(!ts_service_open(&server, 30, NULL) && notify_bytes == 1 && notify_closed == 1);
     finish(&server);
     for (int kind = 0; kind < 3; ++kind)
     {
@@ -1091,7 +1222,7 @@ static void ready_tests(void)
         {
             clock_failure = EIO;
         }
-        assert(ts_service_open(&server, 30) < 0 && !notify_bytes && notify_closed == 1);
+        assert(ts_service_open(&server, 30, NULL) < 0 && !notify_bytes && notify_closed == 1);
         finish(&server);
     }
 }
@@ -1195,6 +1326,17 @@ static void client_tests(void)
     feed("OKT1 SET pid=73 manual_updates=1\nEND\n");
     recv_eof = 1;
     assert(exchange(request, &reply) < 0 && !held);
+    /* Two other clients are ahead: wait for the place in the queue, within the same deadline. */
+    reset();
+    socket_exists = 1;
+    connect_full = 3;
+    feed(status);
+    recv_eof = 1;
+    assert(!exchange(request, &reply) && reply.operation == TS_STATUS && !connect_full && !held);
+    reset();
+    socket_exists = 1;
+    connect_full = 1000;
+    assert(exchange(request, &reply) < 0 && errno == EAGAIN && !output_size && milliseconds == 1100 && !held);
     const uint64_t delays[] = {999, 1000, 1001};
     for (size_t i = 0; i < sizeof(delays) / sizeof(*delays); ++i)
     {
@@ -1256,12 +1398,58 @@ static void client_tests(void)
     }
 }
 
+static int configured;
+
+static int apply_change(const struct ts_request* request)
+{
+    assert(request);
+    ++configured;
+    milliseconds += 3000; /* the disk is busy */
+    return 0;
+}
+
+static void configuration_tests(void)
+{
+    struct ts_server stale;
+    start(&stale, "OKT1 SYNC\n");
+    peer_uid = 0;
+    recv_eof = 1;
+    stale.configure = apply_change;
+    assert(!step(&stale, 101) && !configured && stale.client.fd < 0);
+    finish(&stale);
+    for (int pass = 0; pass < 4; ++pass)
+    {
+        int user = !(pass % 2);
+        configured = 0;
+        struct ts_server server;
+        start(&server, pass < 2 ? "OKT1 ZONE -720\n" : "OKT1 ZONE @3\n");
+        peer_uid = user;
+        server.configure = apply_change;
+        assert(!step(&server, 101) && !step(&server, user ? 102 : 3102));
+        const char* expected = user ? "OKT1 ERROR\n" : "OKT1 OK\n";
+        assert(configured == !user && output_size == strlen(expected) && !memcmp(output, expected, output_size));
+        finish(&server);
+    }
+}
+
 int main(void)
 {
+    unsigned char zone[TS_ZONE_SIZE];
+    assert(
+        ts_zone_encode((struct ts_zone){-1, -210}, zone) && !memcmp(zone, "TZif", 4)
+        && !strcmp((char*)zone + 50, "-0330")
+    );
+    assert(!memcmp(zone + 44, "\xff\xff\xce\xc8", 4));
+    assert(
+        ts_zone_encode((struct ts_zone){-1, 840}, zone) && !strcmp((char*)zone + 50, "+1400")
+        && !ts_zone_encode((struct ts_zone){-1, 841}, zone)
+    );
+    configuration_tests();
     parser_tests();
     dispatch_tests();
     server_tests();
     endpoint_tests();
+    sync_restart_tests();
     ready_tests();
     client_tests();
     puts("time service actual-code fault controls passed");

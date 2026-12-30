@@ -1,5 +1,9 @@
 # Private scalar pipe write probe
 
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_pipe_write.c` uses raw and musl scalar write on all ten
 architecture profiles. ARM additionally covers Thumb and PPC both initial CR0.SO
 states; both SA_RESTART settings run in every group. Each of 25 scenarios runs in
@@ -22,8 +26,8 @@ byte after join. A PAYLOAD_BEGIN marker binds the capacity release to the final
 completion; byte proof may be printed after writer return due to scheduling. SIGPIPE is ignored for portable
 EPIPE checks; this does not imply automatic native SIGPIPE support.
 
-`tools/qualify_native_pipe_write.py` consumes explicit architecture/mode/compiler
-pinned SDK29 artifacts only. It does not build or embed a Kernel checkout. The
+The original `tools/qualify_native_pipe_write.py` used SDK29 artifacts
+matched by architecture, mode and compiler. It does not build or embed a Kernel checkout. The
 shared scalar/vector ledger validates both small and LARGE write records,
 including the exact 0 -> 4096 -> 4097 committed cursor. The strict write ledger matches copied pointer/count/fd/open description/pipe/request
 and exact wait tickets, origin and signal publication, pin release and live

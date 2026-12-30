@@ -1,0 +1,23 @@
+{
+  "name": "tcc",
+  "version": "0.9.27",
+  "archive": "tcc-0.9.27.tar.bz2",
+  "url": "https://download.savannah.gnu.org/releases/tinycc/tcc-0.9.27.tar.bz2",
+  "sha256": "de23af78fca90ce32dff2dd45b3432b2334740bb9bb7b05bf60fdbfc396ceb9c",
+  "license": "LGPL-2.1-or-later",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py",
+    "patches": [
+      "patches/0001-static-linux.patch",
+      "patches/0002-static-relocations.patch",
+      "patches/0003-arm-runtime.patch"
+    ]
+  },
+  "notes": "Native static compiler and musl sysroot for i386, x86_64, arm32 and aarch64. This release has no RISC-V backend. Pin from ports4 SHA256SUMS. Verify against upstream before qualification."
+}

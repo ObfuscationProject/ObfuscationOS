@@ -18,7 +18,7 @@ from qemu_distro import command_for
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from build_musl_probe import admit_musl_build
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES, validate_sdk
 from musl_source import inspect_elf
 from plan_ledger import load_json
 
@@ -46,12 +46,12 @@ def admit_target_inputs(args: argparse.Namespace) -> dict:
     observed = result.get("observations", {})
     if (result.get("passed") is not True or result.get("errors") != [] or
             (observed.get("arch"), observed.get("mode"), observed.get("private_SDK_ABI"),
-             observed.get("Linux_UAPI")) != (args.arch, args.mode, 65, "0.7.0") or
+             observed.get("Linux_UAPI")) != (args.arch, args.mode, MODULE_ABI, "0.7.0") or
             observed.get("official_SDK_export") is not True or
             observed.get("SDK_only_consumer") is not True or
             observed.get("complete_distro_image_linked") is not True or
             Path(observed.get("private_SDK_path", "")).resolve() != args.kernel_sdk.resolve()):
-        raise ValueError("passing same-profile ABI65 SDK-only target receipt required")
+        raise ValueError(f"passing same-profile ABI{MODULE_ABI} SDK-only target receipt required")
 
     def artifact(name: str, path: Path) -> None:
         selected = result.get("artifacts", {}).get(name, {})
@@ -136,7 +136,7 @@ def main() -> None:
     if not __debug__ or not sys.dont_write_bytecode or os.environ.get("PYTHONDONTWRITEBYTECODE") != "1":
         raise ValueError("run with PYTHONDONTWRITEBYTECODE=1 python3 -B")
     sdk = validate_sdk(args.kernel_sdk.resolve(), args.arch, args.mode)
-    if args.expected_abi != 65 or json.loads((args.kernel_sdk / "manifest.json").read_text()).get("abi_version") != args.expected_abi:
+    if args.expected_abi != MODULE_ABI or json.loads((args.kernel_sdk / "manifest.json").read_text()).get("abi_version") != args.expected_abi:
         raise ValueError("the exact selected SDK ABI does not match acceptance")
     admission = admit_target_inputs(args)
     musl = admit_musl_build(args.musl_build.resolve(), args.arch)

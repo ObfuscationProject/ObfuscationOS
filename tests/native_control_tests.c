@@ -21,6 +21,7 @@ struct endpoint
 {
     const char* input;
     size_t size, read, chunk;
+    int connected;
     char output[4096];
     size_t written, send_chunk;
     unsigned accept_ms, receive_ms, eof_ms;
@@ -230,6 +231,11 @@ ssize_t ok_recvmsg(int fd, struct ok_msghdr* message, int flags)
         return -1;
     }
     size_t count = end->size - end->read;
+    if (!count && end->connected)
+    {
+        errno = EAGAIN;
+        return -1;
+    }
     if (count > vector->length)
     {
         count = vector->length;
@@ -477,6 +483,18 @@ static void protocol_policy(void)
         !nc_snapshot(&reply, "provider", &row) && row.pid == 10 && row.generation == 1 && !strcmp(row.phase, "ready")
     );
     assert(!memcmp(&graph, &before, sizeof(graph)));
+    dispatch(&graph, 1000, NC_PREFIX "STOP provider\n", &reply);
+    assert(nc_response(reply.bytes, reply.size) == 1 && !memcmp(&graph, &before, sizeof(graph)));
+    dispatch(&graph, 0, NC_PREFIX "STOP provider\n", &reply);
+    assert(!nc_response(reply.bytes, reply.size) && sg_next(&graph, 1000).token.pid == 11);
+    assert(sg_reaped(&graph, 11, 0, 1001) == 1 && sg_reaped(&graph, 10, 0, 1002) == 0);
+    assert(graph.services[0].phase == SG_STOPPED && graph.services[1].phase == SG_WAIT);
+    assert(sg_next(&graph, 9000).kind == SG_NONE);
+    dispatch(&graph, 1000, NC_PREFIX "START provider\n", &reply);
+    assert(nc_response(reply.bytes, reply.size) == 1 && graph.services[0].phase == SG_STOPPED);
+    dispatch(&graph, 0, NC_PREFIX "START provider\n", &reply);
+    assert(!nc_response(reply.bytes, reply.size) && sg_next(&graph, 10000).token.generation == 2);
+    graph = before;
     dispatch(&graph, 1000, NC_PREFIX "RESTART provider\n", &reply);
     assert(nc_response(reply.bytes, reply.size) == 1);
     assert(!memcmp(&graph, &before, sizeof(graph)));
@@ -623,6 +641,24 @@ static void full_status(void)
     struct nc_buffer reply;
     dispatch(&graph, 0, NC_PREFIX "STATUS\n", &reply);
     assert(reply.size > 2048 && reply.size <= NC_REPLY_BYTES && !nc_response(reply.bytes, reply.size));
+}
+
+static void service_admission(void)
+{
+    for (int connected = 0; connected <= 1; ++connected)
+    {
+        struct native_control control;
+        struct service_graph graph = graph_ready();
+        reset();
+        nc_reset(&control);
+        assert(!nc_open(&control));
+        queue(4, NC_PREFIX "STOP provider\n");
+        ends[4].connected = connected;
+        assert(!nc_step(&control, &graph, 1000));
+        assert(graph.services[0].phase == (connected ? SG_RETIRING : SG_READY));
+        assert(graph.services[1].phase == graph.services[0].phase);
+        assert(!nc_close(&control));
+    }
 }
 
 static void control_deadlines(void)
@@ -948,6 +984,7 @@ int NATIVE_CONTROL_TEST_ENTRY(void)
     protocol_policy();
     server_open();
     full_status();
+    service_admission();
     control_deadlines();
     server_transport();
     client_transport();

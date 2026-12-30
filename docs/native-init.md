@@ -38,7 +38,11 @@ needs a journalled ext4 root: enrollment and password changes are published
 with the kernel's persistent sync, which only an ordered-data journalled mount
 provides.
 
-Console login is on by default for the product image (see the pts pair limit
+The native console-login product uses an exact inventory with resolved
+and no netd. A console-only `rootfs-desktop` can add netd to the same
+base manifest. See [service manifests](PERSISTENT_SERVICES.md).
+
+Console login is on by default for the native login product (see the pts pair limit
 under "getty, login and the pts" below for the availability risk this
 carries). The graphical release always runs getty on the console and its
 drivers-only boot archive has no console service. For the separate native
@@ -46,7 +50,7 @@ images, `native_console_login` chooses where login runs.
 
 | Value | Login runs on | Everything else |
 |---|---|---|
-| unset (default, shown as `auto`) | the journalled product image (`rootfs-ext4-journalled`, `rootfs.login.ext4-journalled.img`), packed from its own tree `build/<arch>/<mode>/rootfs-login` | the native full and rescue trees and their simplefs, plain ext4 and rescue archive images keep the maintenance `service console simple /bin/oksh -`; with startup acceptance (`native_init_acceptance`, `native_vm_acceptance`, `native_udp_probe`, which `qemu-distro --require-native` selects) or a managed/service-graph PID1, the journalled image keeps it too |
+| unset (default, shown as `auto`) | the native login image (`rootfs-ext4-journalled`, `rootfs.login.ext4-journalled.img`), packed from its own tree `build/<arch>/<mode>/rootfs-login` | the native full and rescue trees and their simplefs, plain ext4 and rescue archive images keep the maintenance `service console simple /bin/oksh -`; with startup acceptance (`native_init_acceptance`, `native_vm_acceptance`, `native_udp_probe`, which `qemu-distro --require-native` selects) or a managed/service-graph PID1, the journalled image keeps it too |
 | `y` | every tree and image | startup acceptance and alternative PID1s are refused, and `qemu-distro` accepts only `--fs=ext4-journalled --interactive` |
 | `n` | nothing | the journalled image is the maintenance `rootfs.ext4-journalled.img` |
 
@@ -69,7 +73,9 @@ getty holds the console lease; login and the shell run on a pseudo-terminal:
    executes `/bin/login` with only `TERM` and `OK_CONSOLE_EPOCH` in its
    environment.
 3. getty relays console input to the master and master output to the console,
-   with `poll` (100 ms ticks) and `waitpid(WNOHANG)`. While the master is
+   with `poll` on the console, master and child events, and
+   `waitpid(WNOHANG)`. A missing or broken child descriptor falls back to
+   100 ms ticks. While the master is
    full it stops reading the console. The child check also catches a shell
    exit when a descendant keeps the slave open. The pts line discipline
    echoes, edits lines and turns ^C, ^\ and ^Z into signals for the
@@ -86,8 +92,8 @@ getty holds the console lease; login and the shell run on a pseudo-terminal:
    0620) before the credentials drop, then checks the session again as that
    user. login executes `/bin/oksh` with SIGHUP at its default. It sets
    `HOME`, `USER` and `LOGNAME` from the authenticated account, adds
-   `PATH=/bin:/usr/pkg/bin`, `TERM=vt100`, `LANG=C.UTF-8`, `EDITOR=vim`, `VISUAL=vim` and the lease
-   epoch. Only the epoch stays behind when oksh runs a program. In images
+   `PATH=/bin:/usr/pkg/bin`, `TERM=vt100`, `LANG=C.UTF-8`, `EDITOR=vim`, `VISUAL=vim`
+   (`vi` in an image without Vim) and the lease epoch. Only the epoch stays behind when oksh runs a program. In images
    with the musl userland, run `sh -i` at the console for interactive ash.
 6. The session ends when login or the shell exits, when the slave's last
    descriptor closes (the master reads EIO or polls POLLHUP), or when the lease
@@ -184,13 +190,14 @@ and `native-console-login-guard-successor-v2/`.
 
 ## Maintenance console and service supervision
 
-The ordinary rootfs installs the native `app-init` product as `/init` on all ten
-profiles. PID1 supervises a bounded service graph selected by `/etc/services.conf`.
-The packaged default is `service console simple /bin/oksh -`. Missing leaf
-configuration selects that same default; unsafe or malformed configuration
-retains PID1 in a diagnostic hold without launching the service. The native
+The maintenance rootfs installs native `app-init` as `/init` on all ten
+profiles. Its `config/services.conf` selects `service console simple /bin/oksh -`.
+Login and desktop images use `init-login.elf` with a getty service.
+A missing leaf selects the corresponding compiled console fallback. Unsafe
+or malformed configuration retains PID1 in a diagnostic hold.
+The native
 metadata adapter checks the fields supported by native stat. Device identity
-and timestamp mutation checks require a future native stat contract.
+and timestamp mutation checks are outside that adapter.
 
 Each service has its own child identity, generation, exec channel and restart
 state. Failed pipe/fork allocation and exited services use the shared
@@ -206,8 +213,9 @@ The shared graph admits `simple`, `notify` and `oneshot` services. A notify
 service writes one `R` byte to `OK_SERVICE_READY_FD`. The fork child moves a
 writer above descriptor 31 into the range 3 through 31 and closes the original.
 PID1 checks the clock after reading. A byte observed at or beyond 30 seconds
-counts as a startup timeout. Only the registered compositor waiting for
-ENABLE can renew that deadline. It sends `W` every five seconds, including
+counts as a startup timeout. The native window compositor sends `R` on
+`OKSEAT1 OPENED` before acquiring the lease. Only the Wayland compositor
+(`/bin/compositor`) waiting for ENABLE can renew that deadline. It sends `W` every five seconds, including
 during a rescue hold, and on grant retirement. Its first completed
 presentation allows it to send `R`. PID1 ignores late readiness during
 retirement. After reading `R`, including a combined `WR`, PID1 rechecks
@@ -233,7 +241,7 @@ deadline. A blocked dependent contributes no restart timer. A full control
 table leaves the listener out of the wait until a slot opens.
 
 Before launching services, PID1 opens one native child event descriptor
-(`OK_SYS_CHILD_EVENTS`, syscall 1036, version 1 in UAPI 0.23.0). The kernel omits it
+(`OK_SYS_CHILD_EVENTS`, syscall 1036, version 1 in UAPI 0.24.0). The kernel omits it
 from fork children. PID1 polls it for `POLLIN` alongside the pipes and
 control sockets in one call. An exit between collection and poll remains
 visible until collected. Stops and continues do not report an exit.
@@ -307,7 +315,7 @@ mechanisms and admission. This native increment does not complete M7 or M0-M12.
 
 Bounded native control is enabled by default; `--native_init_control=n` disables
 the endpoint. The ordinary application set
-includes `service-ctl status [SERVICE]` and `service-ctl restart SERVICE`.
+includes `service-ctl status [SERVICE]`, plus start, stop and restart with a service name.
 Without an enabled PID1 endpoint the CLI reports a connection error.
 
 The endpoint is `/run/init.sock`, in the root-owned RAM `/run` mounted by the
@@ -320,7 +328,7 @@ status queries; mutation requires the effective UID captured by server-side
 an authentication input.
 
 Each connection carries one ASCII line: `OK_INIT_CONTROL 1 STATUS`, optionally
-followed by a service name, or `OK_INIT_CONTROL 1 RESTART NAME`, terminated by
+followed by a service name, or START, STOP or RESTART followed by a name under the same prefix, terminated by
 LF. Names contain 1–31 letters, digits, underscores or hyphens. Requests are
 smaller than 96 bytes. Full status can list sixteen services, and all
 responses are at most 4,096 bytes. Replies start with
@@ -330,6 +338,15 @@ syntax before printing it. An error response gives the CLI a nonzero exit code.
 The server dispatches at the first buffered LF frame and closes after replying.
 Extra bytes in that same received buffer are rejected. Later bytes cannot cancel
 an already dispatched request, and no second request is processed.
+
+STOP accepts a waiting, starting or ready service. It retires dependents
+and keeps the named service stopped after reap. START accepts only a
+stopped service and returns it to dependency checks with a fresh failure
+budget. Both require UID zero, reject shutdown and return the old identity
+in ACCEPTED. Keep the connection open for the reply. PID 1 discards
+a buffered START or STOP if it observes EOF, a suffix or an expired
+deadline before dispatch. Use STATUS to check the transition. Task
+Manager also follows [admind's desktop policy](ADMIN.md#desktop-controls).
 
 An accepted restart reports the old PID and generation. It withdraws readiness
 transitively, retires dependents before their provider, and reuses the graph's
@@ -581,18 +598,17 @@ the successor prefixes fixture records with LF and waits for identity-service
 completion before control testing. The first Debug guest passed separately.
 These results do not establish authentication, TTY ownership or clean shutdown.
 
-## Pending login and synchronized shutdown
+## Login and synchronized shutdown
 
 The selected login policy is a local account database with password verification
 and interactive first-boot creation of an administrator account. While waiting
 at each first-account prompt, login checks the store under the account lock
 after one second without a complete line. If graphical enrolment has finished,
 login clears the form and exits so the console service restarts at login.
-No default
-password or build-time account import is selected. The `app-login` target implements the selected flow. The explicit console
-profile packages it as the ordinary service; the maintenance default remains
-separate until the general journalled-root default is qualified. Numeric service identities and quiescence alone do not
-establish login sessions.
+There is no default password or build-time account import.
+`app-login` implements the console flow under `getty`. The desktop starts
+both getty and the [graphical login](SEAT_SESSION.md). The maintenance
+console remains separate.
 
 The kernel now protects actual serial-console input with a scheduler-owned
 bounded lease. Input defaults closed. Only the original PID1 manager can claim
@@ -610,19 +626,13 @@ and sends a complete epoch frame. If the child dies before the claim or
 during that write, PID1 retires the generation without publishing readiness
 and reaps it before restarting. Unrelated services receive no lease.
 
-First-boot persistence should use one protected versioned account database with
-explicit unconfigured, pending and active states. A missing or malformed database
-must not reopen enrollment. Account/home admission needs a trusted writable
-journalled-root contract, root-authorized creation with exact initial nonroot
-ownership where needed, protected database packaging and crash/restart proof.
-The current mounted provider does not implement general chown; current disk
-policy gives /home root-owned0700. RAM-root fsync success is not account durability.
-The initial administrator policy fixes UID/GID 0 and `/root`; ordinary-user home
-ownership is a later policy. Packaging seeds only an explicit unconfigured
-`/etc/accounts.db` as root:root0600 and `/root` as root:root0700; both ext4
-normalizers preserve that policy, refuse protected-path symlinks and refuse
-preconfigured account imports. Host staging, actual image metadata/content and
-read-only fsck checks pass. This does not establish native enrollment durability.
+Packaging seeds an unconfigured `/etc/accounts.db` as root:root 0600,
+`/root` as root:root 0700 and `/home` as root:root 0755. The administrator
+has UID and GID 0. [Ordinary users](native-users.md) have a separate
+`/etc/users.db` and private homes under `/home`. The login
+[home code](../apps/login/home.c) checks directory ownership and mode.
+Malformed account data must not reopen enrollment.
+
 Bounded password and account-format code now exists:
 PBKDF2-HMAC-SHA-256 with 600,000 rounds, 16-byte salts, 32-byte verifiers and no
 default password. Published vectors, an independent Python hashlib oracle and
@@ -667,7 +677,7 @@ its password. New passwords consist of printable ASCII characters: the greeter's
 US keyboard can type no others, and a password it cannot type would lock its
 owner out of the desktop. A password that was set earlier is not checked. Authentication requires the verifier's explicit success value;
 failed attempts use a monotonic delay. After authentication it closes the
-store, enters a held, validated `/root` dirfd, constructs a fixed session
+store, enters the validated home (`/root` for the administrator), constructs a fixed session
 environment and executes `oksh` in its own process. The rest of this paragraph
 records the direct console login of ABI 69, which getty replaced: login then
 required PID1 as its parent and the inherited console descriptors, flushed the
@@ -684,7 +694,7 @@ PBKDF2, original build inputs and protected disk metadata. The staged interrupti
 and session identity observations use explicit test fixtures; the ordinary
 console product is separately qualified without those wrappers.
 
-The `ok_sync_persistent` wrapper uses UAPI0.9 with
+The `ok_sync_persistent` wrapper uses the SDK's
 `native_persistent_sync_profile=retained-linked-mounted-ordered-journal-device-flush-v1`.
 Its six syscall words are explicit. Strict consumer and rehashed-contract
 rejection tests passed in the prior ABI68 qualification, including twenty
@@ -693,8 +703,9 @@ consumers. Rebuild the extension and all modules against the matching exported
 SDK for each profile and mode. Earlier ABI results do not qualify changed
 object layouts. These callback changes add no power syscall.
 
-After service quiescence, synchronized shutdown still needs a kernel workload
-admission barrier, complete resource retirement, ordered runtime/root mount
-detach or sealing, filesystem sync/device FLUSH and a supported platform action.
+The [power policy](#native-power-policy) uses a prepared token and commits
+after quiescence. Device shutdown and [root storage](STORAGE.md) sealing
+run below user space. A successful control reply alone cannot prove that
+the machine completed shutdown.
 Host QEMU retirement remains separate. Physical M11 and manual M12 acceptance
 remain deferred by the user; their software requirements stay in scope.

@@ -1,6 +1,8 @@
 /* A toplevel on /dev/windows, its frames and its poll loop. */
 #include "window.h"
 
+#include "access.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -380,7 +382,7 @@ static int create(gui_window* window, const char* title, const char* app_id, int
         .window = window->client.window,
         .fields = OK_WINDOW_SET_TITLE | OK_WINDOW_SET_APPLICATION
     };
-    if (window->handlers.widgets || window->handlers.text_cursor)
+    if (!window->handlers.resizable)
     {
         /* These clients lay out their controls once at startup. */
         set.fields |= OK_WINDOW_SET_LIMITS;
@@ -436,6 +438,7 @@ gui_window* gui_window_open(
     }
     gui_native_fit(&width, &height, window->pair_pixels ? window->pair_pixels : window->max_pixels);
     window->handlers = *handlers;
+    window->access = gui_access_read();
     if (handlers->widgets)
     {
         handlers->widgets->menu_managed = 1;

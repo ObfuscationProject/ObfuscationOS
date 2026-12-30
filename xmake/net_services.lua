@@ -70,12 +70,15 @@ target("net-services-fixture-archive")
         assert(build and pin, "the net-services fixture requires --net_services_build and --net_services_manifest_sha256")
         local toolchain = get_config("systoolchain_dir")
         assert(toolchain, "the net-services fixture requires --systoolchain_dir")
-        services_run_python(batchcmds, "package_net_services_fixture.py", {
+        local args = {
             "--arch", services_arch, "--mode", services_mode,
             "--net-services-build", path.absolute(build), "--net-services-manifest-sha256", pin,
             "--objcopy", path.join(toolchain, "bin", services_spec.triple .. "-objcopy"),
             "--rescue-root", path.join(services_build, "rootfs-rescue"),
-            "--out", services_package, get_config("net_services_supervised") and "--supervised" or nil})
+            "--out", services_package}
+        if get_config("net_services_supervised") then table.insert(args, "--supervised") end
+        if (get_config("wired_nics") or "none") ~= "none" then table.insert(args, "--wired-echo") end
+        services_run_python(batchcmds, "package_net_services_fixture.py", args)
     end)
 target_end()
 

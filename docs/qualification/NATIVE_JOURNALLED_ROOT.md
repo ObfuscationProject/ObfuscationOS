@@ -1,9 +1,12 @@
 # Bounded journalled disk root fixture
 
-This is an opt-in SDK-only M4 storage experiment. The default ObfuscationOS
-root image and `modules/boot/storage.cpp` are unchanged. The fixture links
-against one explicitly selected architecture/mode Kernel SDK34 artifact; the OS
-build does not compile Kernel source. It starts with a deliberately empty rescue
+The retained fixture builder still checks for ABI 34. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
+This opt-in SDK34 experiment predates the [durable desktop root](../STORAGE.md).
+At the time it left the default root and `modules/boot/storage.cpp` unchanged.
+The original fixture linked against a matching SDK34 export. The OS
+build did not compile kernel source. It starts with a deliberately empty rescue
 archive, completes recovery on an exclusive block session, retires that session,
 mounts `Ext4MountedMetadata<1>` at `/`, sets `FileSystemMode::ext4_journaled`,
 and loads `/init` by pathname from the disk. A copy of the static musl ELF is

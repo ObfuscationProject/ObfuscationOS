@@ -369,15 +369,16 @@ static int request(unsigned long command, void* data)
             desktop = !strcmp(r->application, "org.obfuscationos.desktop");
             editor = !strcmp(r->application, "org.obfuscationos.editor");
             terminal = !strcmp(r->application, "org.obfuscationos.terminal");
-            if (!desktop)
+            if (terminal)
+            {
+                assert(!(r->fields & OK_WINDOW_SET_LIMITS));
+                assert((r->fields & OK_WINDOW_SET_CURSOR) && r->cursor == OK_WINDOW_CURSOR_TEXT);
+            }
+            else if (!desktop)
             {
                 assert(
                     (r->fields & OK_WINDOW_SET_LIMITS) && r->minimum_width == s->width && r->minimum_height == s->height
                 );
-            }
-            if (terminal)
-            {
-                assert((r->fields & OK_WINDOW_SET_CURSOR) && r->cursor == OK_WINDOW_CURSOR_TEXT);
             }
         }
         if (r->fields & OK_WINDOW_SET_TITLE)

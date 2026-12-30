@@ -7,7 +7,7 @@
 
 #include <dirent.h>
 #include <netproto/netproto.h>
-#include <okpkg/okpkg.h>
+#include <oap/oap.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +25,7 @@ static int current(const char* root, const char* owner, char version[24])
         return 0;
     }
     version[n] = 0;
-    return !okpkg_check_version(version);
+    return !oap_check_version(version);
 }
 
 static int active_export(const char* root, const dk_entry* entry)
@@ -59,9 +59,9 @@ int dk_entry_active(const char* root, const dk_entry* entry)
 }
 
 /* Only the links declared by the manifest may lead to the program. */
-static int regular_file(const char* base, const struct okpkg_entry* file, char path[512], struct stat* st)
+static int regular_file(const char* base, const struct oap_entry* file, char path[512], struct stat* st)
 {
-    if (file->kind != OKPKG_FILE || snprintf(path, 512, "%s/files/%s", base, file->path) >= 512)
+    if (file->kind != OAP_FILE || snprintf(path, 512, "%s/files/%s", base, file->path) >= 512)
     {
         return 0;
     }
@@ -77,7 +77,7 @@ static int regular_file(const char* base, const struct okpkg_entry* file, char p
     return !lstat(path, st) && S_ISREG(st->st_mode);
 }
 
-static char* checked_file(const char* base, const struct okpkg_entry* file, size_t limit)
+static char* checked_file(const char* base, const struct oap_entry* file, size_t limit)
 {
     char path[512], *data = NULL;
     size_t size;
@@ -130,19 +130,19 @@ static int read_entry(
     const char* root,
     const char* base,
     const struct stat* info,
-    const struct okpkg_manifest* m,
-    const struct okpkg_entry* file,
+    const struct oap_manifest* m,
+    const struct oap_entry* file,
     dk_entry* entries,
     int count
 )
 {
-    char* text = checked_file(base, file, OKPKG_LAUNCHER_MAX);
+    char* text = checked_file(base, file, OAP_LAUNCHER_MAX);
     if (!text)
     {
         return -1;
     }
-    struct okpkg_launcher app;
-    int bad = okpkg_parse_launcher(m, file, (const uint8_t*)text, &app);
+    struct oap_launcher app;
+    int bad = oap_parse_launcher(m, file, (const uint8_t*)text, &app);
     free(text);
     if (bad)
     {
@@ -186,9 +186,9 @@ static int read_entry(
         strcpy(e->icon, app.icon);
         return 1;
     }
-    char* data = checked_file(base, app.picture, OKPKG_ICON_MAX);
+    char* data = checked_file(base, app.picture, OAP_ICON_MAX);
     image icon;
-    bad = !data || image_icon(&icon, data, (size_t)app.picture->size, OKPKG_ICON_SIDE);
+    bad = !data || image_icon(&icon, data, (size_t)app.picture->size, OAP_ICON_SIDE);
     free(data);
     if (bad)
     {
@@ -220,7 +220,7 @@ int dk_store_load(
     {
         return count;
     }
-    struct okpkg_manifest* m = NULL;
+    struct oap_manifest* m = NULL;
     struct dirent* item;
     while (count < capacity && (item = readdir(dir)))
     {
@@ -228,7 +228,7 @@ int dk_store_load(
         size_t size;
         struct stat st;
         const char* owner = item->d_name;
-        if (okpkg_check_name(owner) || snprintf(path, sizeof(path), "%s/%s", store, owner) >= (int)sizeof(path)
+        if (oap_check_name(owner) || snprintf(path, sizeof(path), "%s/%s", store, owner) >= (int)sizeof(path)
             || lstat(path, &st) || !S_ISDIR(st.st_mode) || !current(root, owner, version)
             || snprintf(base, sizeof(base), "%s/%s", path, version) >= (int)sizeof(base) || lstat(base, &st)
             || !S_ISDIR(st.st_mode)
@@ -275,20 +275,20 @@ int dk_store_load(
         {
             m = malloc(sizeof(*m));
         }
-        if (!m || gui_read_file(path, OKPKG_MANIFEST_MAX, &text, &size))
+        if (!m || gui_read_file(path, OAP_MANIFEST_MAX, &text, &size))
         {
             continue;
         }
-        int bad = okpkg_parse_manifest(text, size, m, NULL, 0);
+        int bad = oap_parse_manifest(text, size, m, NULL, 0);
         free(text);
-        if (bad || m->layout != OKPKG_LAYOUT_STORE || strcmp(m->name, owner) || strcmp(m->version, version))
+        if (bad || m->layout != OAP_LAYOUT_STORE || strcmp(m->name, owner) || strcmp(m->version, version))
         {
             continue;
         }
         complete = 1;
         for (size_t i = 0; i < m->count && count < capacity; ++i)
         {
-            const char* file = okpkg_launcher_file(m->entries[i].path);
+            const char* file = oap_launcher_file(m->entries[i].path);
             if (file && !already_loaded(entries + start, kept, file))
             {
                 int result = read_entry(root, base, &st, m, &m->entries[i], entries, count);

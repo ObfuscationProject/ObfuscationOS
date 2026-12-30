@@ -2,6 +2,7 @@
 // Hosted boundary doubles for the actual OS storage callback tests. Kernel VFS,
 // journal and Virtio implementations have separate native/provider coverage.
 #include <ok/core/shutdown_storage.hpp>
+#include <ok/driver/block_queue.hpp>
 
 #include <array>
 #include <span>
@@ -17,10 +18,26 @@ struct BlockGeometry
     bool writable{};
 };
 
+struct BlockIoStats
+{
+    u64 errors{};
+};
+
 class BlockDevice
 {
 public:
     virtual ~BlockDevice() = default;
+
+    virtual BlockQueue* block_queue()
+    {
+        return nullptr;
+    }
+
+    virtual BlockIoStats io_stats() const
+    {
+        return {};
+    }
+
     virtual Status flush() = 0;
     virtual BlockGeometry geometry() const = 0;
     virtual Status read_blocks(u64, std::span<std::byte>) = 0;
@@ -135,7 +152,7 @@ struct DirectoryListing
         } name;
 
         Metadata metadata{};
-    } entries[1]{};
+    } entries[32]{};
 
     usize count{};
 };
@@ -267,6 +284,16 @@ public:
 
     Status create(const ResolveContext&, std::string_view, NodeType, unsigned, unsigned, unsigned)
     {
+        return {};
+    }
+
+    std::string_view files_path{};
+    std::vector<std::byte> files_data{};
+
+    Status write_file(std::string_view path, std::span<const std::byte> data)
+    {
+        files_path = path;
+        files_data.assign(data.begin(), data.end());
         return {};
     }
 

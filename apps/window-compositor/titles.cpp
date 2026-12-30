@@ -20,7 +20,7 @@ constexpr std::size_t font_limit = 16 * 1024 * 1024;
 constexpr const char* font_names[] = {"NotoSans-Regular-subset.ttf", "NotoSansMonoCJKsc-subset.otf"};
 constexpr int emboldening = OK_THEME_FONT_TITLE * 64 / 24 > 32 ? OK_THEME_FONT_TITLE * 64 / 24 : 32;
 
-// The faces are read whole at the start and stay.
+// The first title opens the faces for the life of the compositor.
 struct
 {
     FT_Library library;

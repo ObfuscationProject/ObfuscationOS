@@ -26,7 +26,7 @@ struct gui_text_input
     struct ti_reply proposal;
     size_t used;
     uint32_t pending, dispatch, pressed[768];
-    int rejected, composing;
+    int rejected, composing, ended;
 };
 
 struct gui_text_input* gui_text_input_new(
@@ -178,8 +178,15 @@ static void retire(struct gui_text_input* input)
     {
         gui_ui_text_reset(input->ui);
     }
-    input->composing = 0;
+    input->composing = input->ended = 0;
     input->owner = NULL;
+}
+
+/* The kernel ends a field when the terminal's modes or foreground program
+ * change, and the engine then hangs up. That is no failure of the engine. */
+static int64_t next_try(int ended)
+{
+    return ti_now() + (ended ? 50 : 1000);
 }
 
 static uint32_t edge(int value)
@@ -283,8 +290,9 @@ static void start(struct gui_text_input* input, const void* owner)
             return;
         }
     }
+    int ended = input->tag.field && !current(input);
     retire(input);
-    input->retry = now + 1000;
+    input->retry = next_try(ended);
 }
 
 static int receive(struct gui_text_input* input)
@@ -393,11 +401,13 @@ void gui_text_input_sync(struct gui_text_input* input)
         /* The kernel may have queued the decision before the peer died. */
         disconnect(input);
         /* A retired field can still have recovered keys ahead of its reset. */
-        if (!input->pending && current(input))
+        int ended = !current(input);
+        if (!input->pending && !ended)
         {
             retire(input);
         }
-        input->retry = ti_now() + 1000;
+        input->ended = ended;
+        input->retry = next_try(ended);
         return;
     }
     gui_text_state state = {0};
@@ -423,7 +433,7 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
             {
                 if (input->socket < 0)
                 {
-                    input->retry = ti_now() + 1000;
+                    input->retry = next_try(input->ended);
                 }
                 retire(input);
             }
@@ -515,7 +525,8 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
             disconnect(input);
             input->proposal = (struct ti_reply){0};
             apply(input);
-            input->retry = ti_now() + 1000;
+            input->ended = !current(input);
+            input->retry = next_try(input->ended);
         }
     }
     else if (code == 15)

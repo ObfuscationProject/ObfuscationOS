@@ -38,15 +38,17 @@
 #include "../init/native_control_client.h"
 #include "../lib/child_events.h"
 #include "../lib/server_wait.h"
+#include "../lib/startup.h"
 #include "../login/password.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
 #include "../session/compositor_protocol.h"
-#include "sessiond.h"
-#ifndef SESSIOND_NATIVE
+#include "../setupd/media.h"
 #include "fault.h"
-#endif
+#include "sessiond.h"
+
+struct fault_queue fault_log = {.fd = -1};
 
 #include <errno.h>
 #include <fcntl.h>
@@ -628,6 +630,7 @@ static void connect_compositor(void)
         compositor_dead();
     }
     int again = control.pid == pid;
+    STARTUP("sessiond", "compositor-connected");
     control.fd = fd;
     control.pid = pid;
     control.used = control.count = 0;
@@ -867,6 +870,8 @@ static void launch_step(void)
     finish_start(exited == 0 && !st_clock(&now) && now < login.deadline ? 0 : "failed");
 }
 
+static char login_display[CP_DISPLAY];
+
 /* START was answered with the session's socket. */
 static void start_session(const char* display)
 {
@@ -910,11 +915,13 @@ static void start_session(const char* display)
             .session = login.id,
             .channel = START_CHANNEL
         };
+        memcpy(login_display, display, strlen(display) + 1);
         record_session(login.id, login.uid, login.gid, 0, "graphical");
         login.phase = LAUNCH_STARTING;
         login.pid = pr_start(PR_DESKTOP, &launch, &login.exec_fd);
         if (login.pid > 0)
         {
+            STARTUP("sessiond", "shell-launched");
             login.deadline = now + READY_MS;
             return;
         }
@@ -1046,6 +1053,7 @@ static void start_greeter(const char* display)
 #ifdef SESSIOND_NATIVE
     dt_greeter_started(pid, channel, now);
 #endif
+    STARTUP("sessiond", "greeter-launched");
     greeter.pid = pid;
     greeter.lock = s != 0;
     greeter.id = id;
@@ -1103,7 +1111,27 @@ static void mapped(uint32_t id)
         }
 #endif
         login.deadline = 0;
+        STARTUP("sessiond", "desktop-shown");
         event_id("ready", id);
+        // Start once the desktop can take keyboard focus, even without a pointer.
+        struct stat marker;
+        if (s->uid == 1000 && !strcmp(s->name, "live") && !lstat(SETUP_SESSION, &marker) && !marker.st_uid
+            && S_ISREG(marker.st_mode))
+        {
+            struct pr_launch launch = {
+                .program = "/bin/wlinstall",
+                .name = s->name,
+                .home = "/home/live",
+                .display = login_display,
+                .uid = s->uid,
+                .gid = s->gid,
+                .session = id
+            };
+            if (pr_add(PR_DESKTOP, &launch, NULL) < 0)
+            {
+                perror("sessiond: installer");
+            }
+        }
     }
 }
 
@@ -1431,6 +1459,7 @@ static void cancel_worker(struct account_worker* job, const char* code)
     {
         return;
     }
+    STARTUP("sessiond", job == &query ? "query-cancel" : "auth-cancel");
     answer_waiting(job == &query ? WAIT_QUERY : WAIT_WORKER, SS_ERROR, 0, code);
     if (job->committing)
     {
@@ -1469,6 +1498,7 @@ static int expire_worker(struct account_worker* job)
 static void worker_done(const struct account_worker* job, const struct ac_result* r)
 {
     static const char* const names[] = {"failed", "denied", "ok", "configured", "unconfigured", "name"};
+    STARTUP("sessiond", job == &query ? "query-done" : "auth-done");
     const enum ss_kind kind = job->kind;
     if (kind == SS_STATE || kind == SS_USERS)
     {
@@ -1649,6 +1679,7 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
     }
     job->client = c;
     job->committing = job->detached = 0;
+    STARTUP("sessiond", job == &query ? "query-start" : "auth-start");
     job->pid = pid;
     job->deadline = now + (reading ? SS_QUERY_MS : SESSIOND_WORKER_MS);
     job->kind = m->kind;
@@ -2616,6 +2647,11 @@ static uint64_t power_due(void)
     {
         return power.drain_by;
     }
+    uint64_t flush_by = power.drain_by - POWER_DRAIN_MS + FAULT_DRAIN_MS;
+    if (fault_log.count && power.next < flush_by)
+    {
+        return flush_by;
+    }
     return power.next;
 }
 
@@ -2785,6 +2821,10 @@ static int wait_timeout(void)
         timeout = poll_until(timeout, now, power_due());
         timeout = poll_until(timeout, now, power.drain_by + POWER_REPLY_MS - NC_DEADLINE_MS);
     }
+    if (fault_log.count)
+    {
+        timeout = poll_until(timeout, now, fault_log.resume ? fault_log.resume : fault_log.due);
+    }
     return timeout;
 }
 
@@ -2838,6 +2878,7 @@ static int ready_descriptor(char** environment)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("sessiond", "start");
     (void)argv;
     int ready = ready_descriptor(environment);
     if (argc != 1 || geteuid() || getegid() || ready == -2)
@@ -2868,6 +2909,7 @@ int main(int argc, char** argv, char** environment)
         return 1;
     }
     restore(); /* only one process has the socket */
+    STARTUP("sessiond", "restored");
 #ifdef SESSIOND_NATIVE
     session_audio_init();
     if (dt_open() < 0)
@@ -2878,6 +2920,7 @@ int main(int argc, char** argv, char** environment)
     control.fd = 0;
     control.pid = getpid();
 #endif
+    STARTUP("sessiond", "config");
     int children = child_events_open();
     if (children < 0)
     {
@@ -2898,6 +2941,7 @@ int main(int argc, char** argv, char** environment)
             return 1;
         }
     }
+    STARTUP("sessiond", "ready");
     pr_runtime_resume();
     struct text_line t;
     text_reset(&t);
@@ -2908,9 +2952,9 @@ int main(int argc, char** argv, char** environment)
     for (;;)
     {
 #ifdef SESSIOND_NATIVE
-        struct pollfd wait[8 + PR_SESSIONS + CLIENTS + DT_POLLS];
+        struct pollfd wait[9 + PR_SESSIONS + CLIENTS + DT_POLLS];
 #else
-        struct pollfd wait[8 + PR_SESSIONS + CLIENTS];
+        struct pollfd wait[9 + PR_SESSIONS + CLIENTS];
 #endif
         struct client* owner[CLIENTS];
         unsigned count = 0;
@@ -2960,6 +3004,8 @@ int main(int argc, char** argv, char** environment)
                 wait[used++] = (struct pollfd){.fd = fd, .events = POLLIN};
             }
         }
+        const unsigned log_at = used;
+        used += fault_poll(wait + used);
         const unsigned first = used;
         for (unsigned i = 0; i < CLIENTS; ++i)
         {
@@ -2988,6 +3034,11 @@ int main(int argc, char** argv, char** environment)
         {
             perror("sessiond: poll");
             return 1;
+        }
+        if (fault_log.count)
+        {
+            refresh_time();
+            fault_step(now, events > 0 && log_at < first ? wait[log_at].revents : 0);
         }
         power_step();
         expire_control();

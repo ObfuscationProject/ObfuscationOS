@@ -196,7 +196,7 @@ class ServiceManifestConfigTests(unittest.TestCase):
         needs = {record['name']: {name for name in index if record['dependencies'] >> index[name] & 1} for record in records}
         # The console never waits for the desktop; the display follows the device policy.
         self.assertEqual(needs, {'console': set(), 'logd': set(), 'timed': set(), 'resolved': set(), 'netd': set(),
-                                 'devd': set(), 'seatd': {'devd'}, 'sessiond': {'seatd'}, 'compositor': {'sessiond'},
+                                 'devd': set(), 'seatd': set(), 'sessiond': {'devd', 'seatd'}, 'compositor': {'sessiond'},
                                  'audiod': {'sessiond'}, 'admind': set()})
         self.assertEqual({record['name']: (record['uid'], record['gid']) for record in records if record['uid']},
                          {'compositor': (71, 71), 'audiod': (73, 73)})

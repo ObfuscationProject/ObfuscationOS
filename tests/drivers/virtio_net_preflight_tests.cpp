@@ -34,6 +34,28 @@ void post_event(EventSource)
     assert(false);
 }
 
+bool platform_irqs_started()
+{
+    return false; // The carrier test polls without a line.
+}
+
+void drive_events(EventSource)
+{
+    assert(false);
+}
+
+Status bind_device_irq(DeviceBinding&, IrqLine, IrqTrigger)
+{
+    assert(false);
+    return Status::fault();
+}
+
+Result<PlatformLine> pci_intx_line(u8, u8, u8)
+{
+    assert(false);
+    return Status::fault();
+}
+
 Status unbind_device_irq(DeviceBinding&)
 {
     assert(false);
@@ -47,6 +69,12 @@ namespace ok::arch
 void pci_config_update(PciFunction, u16, u32, u32)
 {
     assert(false);
+}
+
+u32 pci_config_read(PciFunction, u16)
+{
+    assert(false);
+    return 0;
 }
 
 void pci_config_write(PciFunction, u16, u32)
@@ -80,6 +108,34 @@ int main()
     auto& device = virtio_net_device();
     owner = &device;
     device.active_ = true;
+#if !defined(__aarch64__) && !defined(__arm__) && !defined(__riscv)
+    // Offset 6 is the link status; ISR bit 1 announces a change of it.
+    u32 configuration[2]{};
+    u32 cause{};
+    transport.device_ = reinterpret_cast<uptr>(configuration);
+    transport.device_length_ = sizeof(configuration);
+    transport.isr_ = reinterpret_cast<uptr>(&cause);
+    const auto link = [&](bool up) { configuration[1] = little(up ? 1u << 16 : 0u); };
+    assert(device.poll_transmit() && device.carrier());
+    device.reports_carrier_ = true;
+    assert(device.poll_transmit() && !device.carrier());
+    link(true);
+    assert(device.poll_transmit() && device.carrier());
+    // With an interrupt, only a configuration change reads it again.
+    network_events.bound_.store(1);
+    link(false);
+    assert(device.poll_transmit() && device.carrier());
+    configuration_changed.store(0);
+    cause = little(1u);
+    assert(acknowledge() == 1 && device.poll_transmit() && device.carrier());
+    cause = little(2u);
+    assert(acknowledge() == 2 && device.poll_transmit() && !device.carrier());
+    link(true);
+    assert(device.poll_transmit() && !device.carrier());
+    assert(acknowledge() == 2 && device.poll_transmit() && device.carrier());
+    network_events.bound_.store(0);
+    device.reports_carrier_ = false;
+#endif
     assert(tx.ownership.publish(0, 72) && tx.ownership.publish(1, 72));
     usize pending{};
     for (unsigned i = 0; i < 65536; ++i)

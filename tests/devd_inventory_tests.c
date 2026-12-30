@@ -1,6 +1,7 @@
 /* Hosted actual-code checks of devd's inventory model and configuration
  * parser. No device is scanned; this is not guest evidence. */
 #include "../apps/devd/inventory.h"
+#include "../apps/disks/device.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -107,6 +108,30 @@ static void inventory(void)
     dd_reset(&a);
     assert(!dd_add(&a, &e) && dd_encode(&a, 1, text, sizeof(text)));
     assert(strstr(text, "node path=/dev/null type=char inode=3 dev=unreported mode=0666 uid=0 gid=0\n"));
+    dd_reset(&a);
+    const char disks[] = "sata40p2 512 9000 0 0\nnvme32n7 4096 17179869184 1 2\n";
+    assert(!dd_disks(&a, disks, sizeof(disks) - 1));
+    dd_sort(&a);
+    assert(a.count == 2 && dd_encode(&a, 8, text, sizeof(text)));
+    assert(strstr(text, "disk name=nvme32n7 logical_bytes=4096 sectors512=17179869184 selected=1 partition=2\n"));
+    assert(strstr(text, "disk name=sata40p2 logical_bytes=512 sectors512=9000 selected=0 partition=0\n"));
+    /* An empty card reader is a disk without sectors, never the root. */
+    const char empty[] = "vda 512 9000 1 0\nusb0 512 0 0 0\n";
+    dd_reset(&b);
+    assert(!dd_disks(&b, empty, sizeof(empty) - 1) && b.count == 2);
+    const char* invalid[] = {
+        "a 512 0 1 0\n",
+        "a 512 1 1 0\nb 512 01 0 0\n",
+        "a 512 1 1 0\na 512 1 0 0\n",
+        "a 512 1 1 0\nb 512 1 1 0\n",
+        "a 512 18446744073709551616 1 0\n",
+        "a 512 1 0 2\n",
+        "a 4096 1 1 0"
+    };
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    {
+        assert(dd_disks(&a, invalid[i], strlen(invalid[i])) && a.count == 2);
+    }
     /* Capacity and names. */
     dd_reset(&a);
     for (unsigned i = 0; i < DD_ENTRIES; ++i)
@@ -175,8 +200,29 @@ static void configuration(void)
     }
 }
 
+static void hot_disks(void)
+{
+    struct dd_snapshot base = {0};
+    const char text[] = "vda 512 1024 1 0\nusb0 512 0 0 0\nusb1 512 0 0 0\n";
+    assert(!dd_disks(&base, text, sizeof(text) - 1));
+    struct media_snapshot media = {
+        .slots = {[1] = {.name = "usb0"}, [2] = {.name = "usb1", .arrival = 1, .sectors = 64}}
+    };
+    struct dd_snapshot first = base;
+    dd_media(&first, &media);
+    assert(first.count == 2 && first.entries[1].sectors == 64 && !strcmp(first.entries[1].name, "usb1"));
+    media.slots[2].arrival++;
+    struct dd_snapshot next = base;
+    dd_media(&next, &media);
+    assert(dd_diff(&first, &next, NULL, NULL) == 1);
+    media.slots[2].sectors = 0;
+    dd_media(&base, &media);
+    assert(base.count == 1 && !strcmp(base.entries[0].name, "vda"));
+}
+
 int main(void)
 {
+    hot_disks();
     inventory();
     policy();
     cpulists();

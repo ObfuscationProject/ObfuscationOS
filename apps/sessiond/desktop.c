@@ -4,6 +4,7 @@
 #include "../gui/session/native.h"
 #include "../gui/session/shot.h"
 #include "../lib/poll_deadline.h"
+#include "../lib/startup.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
@@ -299,6 +300,9 @@ static void grant(struct program* p, uint32_t desktop, uint64_t now)
         stop(p, "permission");
         return;
     }
+#if OK_STARTUP_TRACE
+    startup_mark("sessiond", "granted", p->name);
+#endif
     p->phase = STARTING;
     p->deadline = now + START_MS;
 }
@@ -478,6 +482,9 @@ static void follow(struct program* p, uint32_t desktop, uint64_t now)
     }
     else
     {
+#if OK_STARTUP_TRACE
+        startup_mark("sessiond", "serving", p->name);
+#endif
         p->phase = SERVING;
         if (p != &shell)
         {
@@ -545,6 +552,24 @@ static int run(const struct pr_launch* like, uint64_t now)
     if (!like || at[0] != '/' || size == sizeof(ask.message.exec))
     {
         return -1;
+    }
+    if (ask.message.action == NATIVE_DOCUMENT)
+    {
+        if (ask.message.id[sizeof(ask.message.id) - 1] || ask.message.shot)
+        {
+            return -1;
+        }
+        const char* reader = !strcmp(ask.message.id, "editor")   ? "/bin/wledit"
+                             : !strcmp(ask.message.id, "viewer") ? "/bin/wlviewer"
+                             : !strcmp(ask.message.id, "files")  ? "/bin/wlfiles"
+                                                                 : NULL;
+        if (!reader)
+        {
+            return -1;
+        }
+        words[count++] = (char*)reader;
+        words[count++] = at;
+        at = NULL;
     }
     while (at)
     {
@@ -665,6 +690,26 @@ static void listen_to_shell(const struct pr_launch* like, uint64_t now)
     }
     switch (ask.message.action)
     {
+        case NATIVE_IDENTIFY:
+        {
+            struct native_fault identity = {.tag = '?'};
+            for (unsigned i = 0; like && i < APPLICATIONS; i++)
+            {
+                if (session.apps[i].pid > 0 && (uint32_t)session.apps[i].pid == ask.message.shot)
+                {
+                    strcpy(identity.id, session.apps[i].id);
+                    break;
+                }
+            }
+            ask.used = 0;
+            memset(&ask.message, 0, sizeof(ask.message));
+            if (st_send(shell.fd, &identity, sizeof(identity)) != sizeof(identity))
+            {
+                stop(&shell, "channel");
+            }
+            break;
+        }
+        case NATIVE_DOCUMENT:
         case NATIVE_RUN:
             if (run(like, now) < 0)
             {

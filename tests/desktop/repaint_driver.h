@@ -26,8 +26,6 @@
 int repaint_open(int flags);
 ssize_t repaint_read(void* data, size_t size);
 void repaint_world(void);
-/* Whether it is the terminal's own descriptor: that one is played, the others are real. */
-int repaint_terminal(int fd);
 void repaint_tick(void);
 #else
 struct gui_window
@@ -72,6 +70,7 @@ void repaint_event(struct gui_window* window);
 void repaint_present(struct gui_window* window);
 
 /* The descriptors a program watches. */
+int repaint_terminal(int fd);
 int repaint_watch(int fd, short events);
 void repaint_unwatch(int fd);
 void repaint_poll(void (*ready)(void* user, int fd, short revents), void* user);

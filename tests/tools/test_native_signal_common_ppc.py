@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from kernel_sdk import MODULE_ABI
 import native_signal_delivery_x86_64_evidence as evidence
 import qualify_native_signal_delivery_x86_64 as qualifier
 from test_native_signal_delivery_x86_64 import fixture, validate, IMAGE
@@ -145,7 +146,7 @@ class PpcCommonEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError): validate(parts, 'pthread', 'ppc')
 
     def test_sdk_debug_only_and_n64_options_unchanged(self):
-        manifest = {'abi_version': 31, 'compiler': {'family': 'gcc'}}
+        manifest = {'abi_version': MODULE_ABI, 'compiler': {'family': 'gcc'}}
         with patch.object(evidence, 'admit_common_sdk', return_value=manifest) as admit:
             self.assertEqual(evidence.admit_sdk(None, None, 'ppc', 'debug', None, None), manifest)
             with self.assertRaises(ValueError): evidence.admit_sdk(None, None, 'ppc', 'release', None, None)

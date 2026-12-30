@@ -1,7 +1,9 @@
 /* wlviewer [--size WxH] [--font-dir DIR] [PICTURE] */
 #define _GNU_SOURCE
+#include "access.h"
 #include "filejob.h"
 #include "filewatch.h"
+#include "recent.h"
 #include "viewer.h"
 
 #include <stdio.h>
@@ -15,6 +17,7 @@ typedef struct request
     image picture;
     gui_file_watch watch;
     int direction, advance, result;
+    atomic_int* cancelled;
 } request;
 
 typedef struct app
@@ -23,11 +26,12 @@ typedef struct app
     viewer view;
     gui_file_job job;
     gui_io_queue queue;
-    request work;
+    request work, candidate;
+    atomic_int cancelled;
     unsigned events, drawn, cols, rows;
     int focus, turns, zoom;
     gui_file_watch watch;
-    int timed, reload;
+    int timed, reload, reduced;
 } app;
 
 static void decode(void* context)
@@ -38,7 +42,7 @@ static void decode(void* context)
         r->result = image_next(&r->picture);
         return;
     }
-    if (r->direction && !viewer_neighbor(r->path, r->direction))
+    if (r->direction && !viewer_neighbor(r->path, r->direction, r->cancelled))
     {
         r->result = 0;
         return;
@@ -48,8 +52,10 @@ static void decode(void* context)
     free(r->bytes);
     r->bytes = NULL;
     size_t n = 0;
-    r->result =
-        gui_read_file(r->path, IMAGE_FILE_LIMIT, &r->bytes, &n) || image_decode(&r->picture, r->bytes, n) ? -1 : 1;
+    r->result = gui_read_file(r->path, IMAGE_FILE_LIMIT, &r->bytes, &n) || (r->direction && atomic_load(r->cancelled))
+                        || image_decode(&r->picture, r->bytes, n)
+                    ? -1
+                    : 1;
     if (!r->picture.animation)
     {
         free(r->bytes);
@@ -60,18 +66,29 @@ static void decode(void* context)
 static void start(app* a, int advance, int direction)
 {
     request* r = &a->work;
+    if (direction)
+    {
+        /* Leave the current animation and its input alive until the scan wins. */
+        atomic_store(&a->cancelled, 0);
+        r = &a->candidate;
+        *r = (request){.cancelled = &a->cancelled, .watch.fd = -1};
+        strcpy(r->path, a->view.path);
+    }
     r->advance = advance;
     r->direction = direction;
     a->timed = 0;
     gui_window_set_timer(a->chrome.window, gui_exit_pipe[0] < 0 ? 100 : 0);
     if (!advance)
     {
+#ifdef OK_GUI_NATIVE
+        a->reduced = gui_access_read() & GUI_LESS_MOTION;
+#endif
         a->view.message = gui_text("Loading…", "正在加载…");
     }
     /* Never fall back to decoding on the window thread. */
     if (a->queue.submit(a->queue.context, (gui_io_work){.run = decode, .data = r}))
     {
-        a->view.message = gui_text("Cannot start decoder", "无法开始解码");
+        a->view.message = gui_text("Cannot load picture. Try Next.", "无法加载图片。请试试下一张。");
     }
     gui_window_redraw(a->chrome.window);
 }
@@ -79,6 +96,10 @@ static void start(app* a, int advance, int direction)
 static void update(app* a)
 {
     viewer* v = &a->view;
+    if (v->quit || v->navigate)
+    {
+        atomic_store(&a->cancelled, 1);
+    }
     if (v->quit)
     {
         gui_window_quit(a->chrome.window, 0);
@@ -103,7 +124,7 @@ static void update(app* a)
 
 static void animate(app* a, unsigned delay)
 {
-    if (delay)
+    if (delay && !a->reduced)
     {
         a->timed = 1;
         gui_window_set_timer(a->chrome.window, delay);
@@ -114,6 +135,30 @@ static void completed(app* a)
 {
     viewer* v = &a->view;
     request* r = &a->work;
+    if (a->job.work.data == &a->candidate)
+    {
+        request* candidate = &a->candidate;
+        if (atomic_load(&a->cancelled))
+        {
+            if (candidate->watch.fd >= 0)
+            {
+                close(candidate->watch.fd);
+            }
+            image_free(&candidate->picture);
+            free(candidate->bytes);
+            return;
+        }
+        if (candidate->result)
+        {
+            image_free(&r->picture);
+            free(r->bytes);
+            *r = *candidate;
+        }
+        else
+        {
+            r->advance = r->result = 0;
+        }
+    }
     if (!r->advance)
     {
         if (r->result)
@@ -135,7 +180,7 @@ static void completed(app* a)
     {
         if (!r->advance)
         {
-            v->message = gui_text("No other pictures", "没有其他图片");
+            v->message = gui_text("No other pictures. Open one in Files.", "没有其他图片。请从文件管理器打开图片。");
             /* The picture stays, so its animation does too. */
             animate(a, r->picture.delay_ms);
         }
@@ -164,6 +209,10 @@ static void completed(app* a)
         strcpy(v->path, r->path);
         if (!r->advance)
         {
+#ifdef OK_GUI_NATIVE
+            struct gui_recent list;
+            gui_recent_list("viewer", &list, r->path);
+#endif
             v->turns = 0;
             viewer_command(v, FIT);
         }
@@ -175,6 +224,7 @@ static void completed(app* a)
 static void close_request(void* user)
 {
     app* a = user;
+    atomic_store(&a->cancelled, 1);
     gui_window_quit(a->chrome.window, 0);
 }
 
@@ -221,9 +271,23 @@ static void timer(void* user)
     }
 }
 
+/* A navigation notice must not cover the picture once the user returns to it.
+ * Keep the loading message and any error that is all we have to show. */
+static void uncover(app* a)
+{
+    if (a->view.picture.pixels && (!a->job.work.run || (a->job.work.data == &a->work && a->work.advance)))
+    {
+        a->view.message = NULL;
+    }
+}
+
 static void key(void* user, const gui_key* k)
 {
     app* a = user;
+    if (k->pressed == 1)
+    {
+        uncover(a);
+    }
     gui_report("OK_VIEWER ev=%u key=%u mods=%u pressed=%d\n", ++a->events, k->code, k->mods, k->pressed);
     viewer_key(&a->view, k);
     update(a);
@@ -236,6 +300,10 @@ static void button(void* user, int x, int y, uint32_t b, int pressed)
     if (b == 0x110 && pressed && gui_chrome_hit(a->view.width, x, y) == GUI_CHROME_MINIMIZE)
     {
         gui_window_minimize(a->chrome.window);
+    }
+    if (b == 0x110 && pressed)
+    {
+        uncover(a);
     }
     viewer_button(&a->view, x, y, b, pressed);
     update(a);
@@ -264,6 +332,7 @@ static void cancel(void* user)
 static void wheel(void* user, int x, int y, int steps)
 {
     app* a = user;
+    uncover(a);
     gui_report("OK_VIEWER ev=%u wheel=%d x=%d y=%d\n", ++a->events, steps, x, y);
     viewer_wheel(&a->view, x, y, steps);
     update(a);
@@ -273,6 +342,21 @@ static void focus(void* user, int focused)
 {
     app* a = user;
     a->chrome.focused = focused;
+#ifdef OK_GUI_NATIVE
+    if (focused)
+    {
+        a->reduced = gui_access_read() & GUI_LESS_MOTION;
+        if (a->reduced && a->timed)
+        {
+            gui_window_set_timer(a->chrome.window, gui_exit_pipe[0] < 0 ? 100 : 0);
+            a->timed = 0;
+        }
+        else if (!a->timed && !a->job.work.run)
+        {
+            animate(a, a->view.picture.delay_ms);
+        }
+    }
+#endif
     gui_window_redraw(a->chrome.window);
 }
 
@@ -393,6 +477,7 @@ int main(int argc, char** argv)
     /* A disposable read can outlive the window. Its storage is static. */
     if (a.job.work.run)
     {
+        atomic_store(&a.cancelled, 1);
         gui_file_stop(&a.job);
     }
     else

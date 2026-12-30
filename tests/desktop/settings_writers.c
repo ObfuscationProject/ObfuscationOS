@@ -135,7 +135,7 @@ int main(int argc, char** argv)
         names.selected = 0;
         names_action(&names, 0, &app);
         assert(!names.selected && !app.plain && app.retitled && !strcmp(chrome.name, "Upsettings"));
-        assert(strstr(message, "sync failed"));
+        assert(strstr(message, "may be lost"));
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "window"))

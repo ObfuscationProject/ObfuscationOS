@@ -78,6 +78,14 @@ def run_shard(names, index, output):
             print(f"{name} {seconds}s", flush=True)
     report = dict(arch=arch, mode=mode, shard=index, results=results, failed=failed)
     (output / f"{arch}-{mode}-{index}.json").write_text(json.dumps(report, indent=2) + "\n")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print(f"### {arch}/{mode} · shard {index}\n", file=summary)
+            for name in failed:
+                print(f"- `{name}` **failed**", file=summary)
+            for row in results:
+                print(f"- `{row['module']}` passed ({row['tests']} run, {row['skipped']} skipped, {row['seconds']}s)",
+                      file=summary)
     if failed:
         raise SystemExit("Failed modules: " + ", ".join(failed))
 

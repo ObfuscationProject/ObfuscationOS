@@ -157,6 +157,21 @@ static int exchange(
     return 0;
 }
 
+int audio_watch(struct audio_state* state)
+{
+    struct connection c = {0};
+    if (connect_mixer(&c, NULL))
+    {
+        return -1;
+    }
+    if (exchange(&c, AUDIO_WATCH, 0, NULL, 0, state))
+    {
+        close(c.fd);
+        return -1;
+    }
+    return c.fd;
+}
+
 int audio_control(enum audio_action action, const char* program, int value, struct audio_state* state)
 {
     struct connection c = {0};

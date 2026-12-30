@@ -17,6 +17,8 @@
 #include <time.h>
 
 #define DK_MAX_TASKS 256
+#define DK_PINS 9
+#define DK_OTHER_DESKTOP 8u
 #define DK_MAX_ENTRIES 512
 #define DK_ENTRIES_DIR "/usr/share/applications"
 #define DK_LINE 24576 /* a described frame: every task's strings in hex */
@@ -40,6 +42,7 @@ typedef struct dk_entry
 int dk_entry_parse(const char* stem, const char* text, dk_entry* out);
 /* Every *.desktop of a directory, by ORDER, then ID; bad files are counted in
  * *skipped and named by `report`. The number of entries. */
+int dk_entries_read(const char* directory, dk_entry** entries, int* skipped, void (*report)(const char*));
 int dk_entries_load(
     const char* directory,
     dk_entry* entries,
@@ -76,9 +79,11 @@ typedef struct dk_net
 {
     int state;
     char interface[16], address[24], gateway[20], method[12];
+    char address6[48], gateway6[40], link[12], applied[8];
 } dk_net;
 
 /* The text of /run/netd/state; NULL: no such file. */
+int dk_net_read(const char* path, dk_net* net);
 void dk_net_parse(const char* text, dk_net* out);
 
 /* ---- fonts ----------------------------------------------------------------------- */
@@ -121,17 +126,23 @@ enum dk_hit
     DK_HIT_NET,
     DK_HIT_CLOCK,
     DK_HIT_POWER,
-    DK_HIT_SOUND
+    DK_HIT_SOUND,
+    DK_HIT_SPACE,
+    DK_HIT_PIN,
+    DK_HIT_INBOX
 };
 
 typedef struct dk_panel
 {
     int width;
+    int desktop, desktops, pin_count;
+    char pins[DK_PINS][32];
     dk_task tasks[DK_MAX_TASKS];
     int task_count, first; /* the first task shown when they do not all fit */
     struct tm now;
     int net;
     int sound, volume, muted;
+    int unread, quiet;
     char im[16]; /* the input method's label, "": none */
     int open;    /* The panel hit whose popup is shown */
 } dk_panel;
@@ -139,6 +150,8 @@ typedef struct dk_panel
 struct dk_layout
 {
     int width, menu_width;
+    int pin_x, pin_count, pin_width, total;
+    unsigned char index[DK_MAX_TASKS];
     int tasks_x, task_width, shown, first, more_x; /* more_x: -1 when all fit */
     int im_x, sound_x, net_x, clock_x, clock_width, power_x;
 };
@@ -163,12 +176,46 @@ void dk_panel_draw(
 void dk_panel_describe(const dk_panel* panel, char* out, size_t capacity);
 int dk_panel_restore(dk_panel* panel, const char* line);
 
+enum dk_sheet_kind
+{
+    DK_CHOICES,
+    DK_DATE,
+    DK_PREVIEW,
+    DK_SWITCH,
+    DK_CAPTURE
+};
+
+#define DK_ROWS 10
+
+typedef struct dk_choice
+{
+    char label[128];
+    int action;
+    uint32_t value;
+} dk_choice;
+
+typedef struct dk_sheet
+{
+    int kind, selected, count, pressed, today, page, pages;
+    uint32_t target;
+    struct tm date;
+    char heading[128], program[32], owner[25];
+    gui_prefix prefix;
+    dk_choice rows[DK_MAX_TASKS + 24];
+} dk_sheet;
+
+void dk_sheet_draw(const dk_sheet* sheet, const dk_fonts* fonts, gui_canvas* canvas);
+void dk_sheet_describe(const dk_sheet* sheet, char* out, size_t size);
+int dk_sheet_restore(dk_sheet* sheet, const char* state);
+int dk_sheet_hit(const dk_sheet* sheet, int x, int y);
+
 /* ---- popups (popups.c) -------------------------------------------------------------- */
 
 typedef struct dk_menu
 { /* the launcher's grid */
     const dk_entry* entries;
     int count, selected;
+    gui_prefix prefix;
 } dk_menu;
 
 void dk_menu_size(const dk_menu* menu, int* width, int* height);
@@ -190,9 +237,11 @@ enum dk_power
 
 void dk_volume_draw(int volume, int muted, const dk_fonts* fonts, gui_canvas* canvas);
 int dk_volume_hit(int x, int y);
+void dk_volume_focus(gui_canvas* canvas, int mute);
 
 typedef struct dk_powermenu
 {
+    gui_prefix prefix;
     int selected;
 } dk_powermenu;
 
@@ -228,7 +277,44 @@ typedef struct dk_notice
 {
     char title[96], body[160];
     int fault, pressed;
+    uint64_t review;
+    char disk[28];
 } dk_notice;
+
+enum
+{
+    DK_NOTICES = 16,
+    DK_VISIBLE = 5
+};
+
+typedef struct dk_item
+{
+    dk_notice notice;
+    char reopen[32];
+} dk_item;
+
+typedef struct dk_inbox
+{
+    dk_item items[DK_NOTICES];
+    gui_prefix prefix;
+    int count, selected, quiet;
+    uint64_t since;
+    unsigned posted;
+
+    struct
+    {
+        char id[32];
+        uint64_t since;
+        unsigned count;
+    } senders[DK_NOTICES];
+} dk_inbox;
+
+int dk_post_allowed(dk_inbox* box, const char* id, uint64_t now);
+int dk_post_parse(const char* line, size_t length, char body[160], int* reopen);
+void dk_remember(dk_inbox* box, const dk_notice* notice, const char* reopen);
+void dk_remove(dk_inbox* box);
+void dk_inbox_draw(const dk_inbox* box, const dk_fonts* fonts, gui_canvas* canvas);
+int dk_low_space(int low, uint64_t available, uint64_t total);
 
 enum dk_action
 {

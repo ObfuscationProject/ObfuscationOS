@@ -2,7 +2,7 @@
 """Hosted model test of the WT3.2 Wayland stack (scope=model).
 
   run_host_tests.py --archives DIR --output NEW_DIR [--cc CC] [--sanitize]
-                    [--fonts DIR] [--musl-x86_64 BUILD_DIR] [--seeds N]
+                    [--scanner DIR] [--fonts DIR] [--musl-x86_64 BUILD_DIR] [--seeds N]
 
 Builds wayland-scanner, libwayland, pixman, libxkbcommon, the compositor
 (linked with the in-memory seat backend, tests/compositor/backend_fake.c),
@@ -979,6 +979,7 @@ def check_sanitizers(out: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archives", type=Path, required=True)
+    parser.add_argument("--scanner", type=Path, help="reuse a pinned wayland-scanner build")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--sanitize", action="store_true")
@@ -995,8 +996,10 @@ def main() -> int:
     status = 0
     try:
         tool = [sys.executable, "-B", str(ROOT / "tools/build_compositor.py")]
-        run([*tool, "scanner", "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "scanner")], log)
-        run([*tool, "host", "--scanner", str(out / "scanner"), "--archives", str(args.archives), "--cc", args.cc,
+        scanner = args.scanner or out / "scanner"
+        if not args.scanner:
+            run([*tool, "scanner", "--archives", str(args.archives), "--cc", args.cc, "--out", str(scanner)], log)
+        run([*tool, "host", "--scanner", str(scanner), "--archives", str(args.archives), "--cc", args.cc,
              "--out", str(out / "build"), *(["--sanitize"] if args.sanitize else [])], log)
         bin_dir = out / "build/stage/bin"
         global XKB_ROOT

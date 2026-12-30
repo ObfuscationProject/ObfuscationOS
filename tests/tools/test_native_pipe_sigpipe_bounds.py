@@ -31,7 +31,7 @@ class SigpipeDescriptorBoundsTests(unittest.TestCase):
             for field in ('fd', 'readfd'):
                 for value in (32, 2147483647):
                     with self.subTest(arch=arch, field=field, value=value):
-                        with self.assertRaisesRegex(ValueError, 'descriptor exceeds native SDK31 table'):
+                        with self.assertRaisesRegex(ValueError, 'descriptor exceeds native SDK table'):
                             validate(descriptor_control(arch, field, value), arch)
 
     def test_last_valid_slot_accepted(self):

@@ -20,6 +20,17 @@ public:
     // The `instance`-th function with this class code (base, sub, interface).
     ok::Status find_class(u8 base, u8 sub, u8 interface, usize instance)
     {
+        return find_class(base, sub, interface, instance, [](const Function&) { return true; });
+    }
+
+    [[nodiscard]] ok::arch::PciFunction selector() const
+    {
+        return {slot_, function_};
+    }
+
+    template <class Match>
+    ok::Status find_class(u8 base, u8 sub, u8 interface, usize instance, Match match)
+    {
         if constexpr (!available)
         {
             static_cast<void>(base);
@@ -52,7 +63,7 @@ public:
                 {
                     continue; // Claimed by a driver of this distribution.
                 }
-                if (seen++ == instance)
+                if (match(*this) && seen++ == instance)
                 {
                     return ok::Status::success();
                 }
@@ -107,6 +118,11 @@ public:
     [[nodiscard]] u32 bar_size(u8 index) const
     {
         return index < 6 ? sizes_[index] : 0;
+    }
+
+    [[nodiscard]] u8 devfn() const
+    {
+        return static_cast<u8>(slot_ * 8 + function_);
     }
 
     [[nodiscard]] u16 vendor() const

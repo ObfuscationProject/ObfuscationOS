@@ -1,4 +1,4 @@
-"""Bounded SDK31 owned-entry evidence; source/SDK/ELF identity is checked externally.
+"""Bounded SDK owned-entry evidence; source/SDK/ELF identity is checked externally.
 
 These records describe service-boundary accounting and actual privileged capture.
 They are neither a per-thread event trace nor protection against forged user output.

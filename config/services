@@ -1,0 +1,78 @@
+# ObfuscationOS service names and common aliases
+# https://www.iana.org/assignments/service-names-port-numbers/
+echo            7/tcp
+echo            7/udp
+discard         9/tcp
+discard         9/udp
+daytime         13/tcp
+daytime         13/udp
+chargen         19/tcp
+chargen         19/udp
+ftp-data        20/tcp
+ftp             21/tcp
+ssh             22/tcp
+telnet          23/tcp
+smtp            25/tcp mail
+time            37/tcp
+time            37/udp
+whois           43/tcp nicname
+domain          53/tcp dns
+domain          53/udp dns
+bootps          67/udp dhcp
+bootpc          68/udp dhcpc
+tftp            69/udp
+gopher          70/tcp
+finger          79/tcp
+http            80/tcp www www-http
+kerberos        88/tcp kerberos5
+kerberos        88/udp kerberos5
+pop3            110/tcp pop-3
+sunrpc          111/tcp portmapper
+sunrpc          111/udp portmapper
+ident           113/tcp auth
+nntp            119/tcp
+ntp             123/udp
+netbios-ns      137/udp
+netbios-dgm     138/udp
+netbios-ssn     139/tcp
+imap            143/tcp imap2
+snmp            161/udp
+snmptrap        162/udp snmp-trap
+bgp             179/tcp
+irc             194/tcp
+ldap            389/tcp
+ldap            389/udp
+https           443/tcp
+https           443/udp
+microsoft-ds    445/tcp smb
+submissions     465/tcp smtps
+isakmp          500/udp
+exec            512/tcp
+login           513/tcp
+shell           514/tcp
+syslog          514/udp
+printer         515/tcp
+dhcpv6-client   546/udp dhcpv6-c
+dhcpv6-server   547/udp dhcpv6-s
+submission      587/tcp
+ipp             631/tcp
+ldaps           636/tcp
+domain-s        853/tcp
+domain-s        853/udp
+rsync           873/tcp
+ftps-data       989/tcp
+ftps            990/tcp
+imaps           993/tcp
+pop3s           995/tcp
+socks           1080/tcp
+openvpn         1194/udp
+nfs             2049/tcp
+nfs             2049/udp
+mysql           3306/tcp
+ms-wbt-server   3389/tcp rdp
+mdns            5353/udp
+postgresql      5432/tcp postgres
+rfb             5900/tcp vnc
+x11             6000/tcp
+http-alt        8080/tcp
+git             9418/tcp

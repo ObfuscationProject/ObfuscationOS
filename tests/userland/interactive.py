@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import random
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -33,10 +34,13 @@ class Session:
         share = VIM.parent.parent / "usr/share"
         env.update(VIM=str(share / "vim"), VIMRUNTIME=str(share / "vim"), TERMINFO=str(share / "terminfo"))
         command = [BUSYBOX, *argv]
-        if argv[0] in ("vi", "vim", "view", "vimdiff"):
+        if argv[0] in ("vim", "view", "vimdiff"):
             command = [case.bin / argv[0], *argv[1:]]
 
         def acquire():
+            # A background job of a shell starts with both ignored.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            signal.signal(signal.SIGQUIT, signal.SIG_DFL)
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
@@ -101,7 +105,7 @@ class Interactive(unittest.TestCase):
         self.home = Path(scratch.name)
         self.bin = self.home / "bin"
         self.bin.mkdir()
-        for name in ("vi", "vim", "view", "vimdiff"):
+        for name in ("vim", "view", "vimdiff"):
             (self.bin / name).symlink_to(VIM)
         for name in ("cat", "sleep"):
             (self.bin / name).symlink_to(BUSYBOX)
@@ -232,7 +236,7 @@ class Interactive(unittest.TestCase):
     def vi_edit(self, line, keys, expected):
         path = self.home / "note"
         path.write_bytes((line + "\n").encode(errors="surrogateescape"))
-        vi = Session(self, self.home, "vi", "-i", "NONE", "note", cols=80)
+        vi = Session(self, self.home, "vim", "-i", "NONE", "note", cols=80)
         vi.expect(b"note")
         vi.exit(keys + ":wq\r")
         self.assertEqual(path.read_bytes(), (expected + "\n").encode(errors="surrogateescape"), (line, keys))
@@ -380,8 +384,21 @@ class Interactive(unittest.TestCase):
         self.vi_edit("aèéèb", "2fè,x", "aéèb")
         self.vi_edit("a𠀀𠀁z", "df𠀁", "z")
 
+    def test_busybox_vi(self):
+        self.assertIn("vi", subprocess.check_output([BUSYBOX, "--list"], text=True).splitlines())
+        note = self.home / "note"
+        note.write_text("old\n中文\n")
+        vi = Session(self, self.home, "vi", "note", cols=80)
+        vi.expect(b"old")
+        # Escape with more input right behind it is an Alt key to this vi.
+        vi.send("cwnew\033")
+        vi.expect(b"- note [Modified]")
+        vi.send("oline\033")
+        vi.expect(b"- note [Modified]")
+        vi.exit(":wq\r")
+        self.assertEqual(note.read_text(), "new\nline\n中文\n")
+
     def test_vim_features(self):
-        self.assertNotIn("vi", subprocess.check_output([BUSYBOX, "--list"], text=True).splitlines())
         version = subprocess.check_output([VIM, "--version"], text=True)
         for feature in ("+multi_byte", "+syntax", "+terminfo", "+termguicolors", "+diff", "-clipboard", "-clipboard_provider",
                         "-X11", "-wayland", "-netbeans_intg", "-job", "-channel", "-terminal", "-lua",
@@ -428,7 +445,7 @@ class Interactive(unittest.TestCase):
         vi.exit(":qa!\r")
 
     def test_vi_failed_write_keeps_changes(self):
-        vi = Session(self, self.home, "vi", "note", cols=80)
+        vi = Session(self, self.home, "vim", "note", cols=80)
         vi.expect(b"note")
         vi.send("i中文\033:w missing/note\r")
         vi.expect(b"E212")
@@ -494,11 +511,11 @@ qa!
     def test_vi(self):
         path = self.home / "note"
         path.write_text("first\nsecond\n")
-        vi = Session(self, self.home, "vi", "-c", "2", "note", cols=80)
+        vi = Session(self, self.home, "vim", "-c", "2", "note", cols=80)
         vi.expect(b"second")
         vi.exit("A!\033:wq\r")
         self.assertEqual(path.read_text(), "first\nsecond!\n")
-        for program in (("vi", "-R"), ("view",)):
+        for program in (("vim", "-R"), ("view",)):
             vi = Session(self, self.home, *program, "note", cols=80)
             vi.expect(b"second!")
             vi.send(":echo 'ro=' . &readonly\r")

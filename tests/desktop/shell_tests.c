@@ -16,6 +16,27 @@
 #include <stdlib.h>
 #include <string.h>
 
+static size_t largest;
+void* __real_malloc(size_t);
+
+void* __wrap_malloc(size_t size)
+{
+    if (size > largest)
+    {
+        largest = size;
+    }
+    return __real_malloc(size);
+}
+
+static int icons;
+int __real_gui_icon_find(const char* name);
+
+int __wrap_gui_icon_find(const char* name)
+{
+    ++icons;
+    return __real_gui_icon_find(name);
+}
+
 static int checks, failures;
 
 #define CHECK(condition)                                                                                               \
@@ -296,11 +317,23 @@ static void test_entries(const char* directory)
     CHECK(calculators == 1);
     CHECK(viewers == 1);
     CHECK(packages == 1);
+}
+
+static void test_network(void)
+{
     dk_net net;
     dk_net_parse("interface eth0\nmethod dhcp\naddress 10.0.2.15/24\ngateway 10.0.2.2\n", &net);
     CHECK(net.state == DK_NET_UP && !strcmp(net.address, "10.0.2.15/24") && !strcmp(net.gateway, "10.0.2.2"));
     dk_net_parse("interface eth0\n", &net);
     CHECK(net.state == DK_NET_WAIT);
+    dk_net_parse("method none\naddress 0.0.0.0/0\napplied no\n", &net);
+    CHECK(net.state == DK_NET_WAIT && !*net.address);
+    dk_net_parse("address6 2001:db8::1/64\ngateway6 fe80::1\n", &net);
+    CHECK(net.state == DK_NET_UP && !strcmp(net.address6, "2001:db8::1/64") && !strcmp(net.gateway6, "fe80::1"));
+    dk_net_parse("link down\naddress6 2001:db8::1/64\n", &net);
+    CHECK(net.state == DK_NET_OFF);
+    dk_net_parse("link unplugged\naddress 10.0.2.15/24\n", &net);
+    CHECK(net.state == DK_NET_OFF);
     dk_net_parse(NULL, &net);
     CHECK(net.state == DK_NET_OFF);
 }
@@ -782,8 +815,9 @@ static void test_greeter(const gui_font_data* fonts)
         && app.wallpaper == GUI_WALLPAPER_PAPER
     );
     type(&app, "right");
+    tap(&app, K_TAB);
     tap(&app, K_ESC);
-    CHECK(wiped(&app));
+    CHECK(wiped(&app) && gui_focused(&app.ui) == app.secret_field);
     type(&app, "right");
     tap(&app, K_ENTER);
     CHECK(asks(&app, SC_UNLOCK, &call) && call.id == 4 && !call.user && call.secret->length == 5);
@@ -840,6 +874,11 @@ static void test_greeter(const gui_font_data* fonts)
     gr_pointer_button(&app, x, y, 0x110, 1);
     gr_pointer_button(&app, x, y, 0x110, 0);
     CHECK(app.confirm == SC_SHUTDOWN && wiped(&app) && !gr_take(&app, &call));
+    CHECK(!app.ui.focus);
+    tap(&app, K_RIGHT);
+    CHECK(app.ui.focus == 1);
+    tap(&app, K_LEFT);
+    CHECK(!app.ui.focus);
     tap(&app, K_ENTER);
     CHECK(!app.confirm && !gr_take(&app, &call));
     gr_pointer_button(&app, x, y, 0x110, 1);
@@ -857,18 +896,24 @@ static void test_greeter(const gui_font_data* fonts)
     gui_canvas_init(&first, pixels, 640, 480, 640);
     gui_canvas_init(&second, pixels + 640 * 480, 640, 480, 640);
     char state[400], again[400];
-    CHECK(!gr_resize(&app, 1920, 1080) && !app.backdrop);
+    CHECK(!gr_resize(&app, 1920, 1080));
     CHECK(gr_resize(&app, 640, 480) == 0 && app.compact);
     CHECK(gr_resize(&app, 0, 0) < 0 && app.width == 640 && app.height == 480);
     gr_begin(&app, 1, 7, "ann", NULL);
+    largest = 0;
     gr_draw(&app, &first);
     gr_describe(&app, state, sizeof(state));
     CHECK(!strstr(state, "ann"));
-    free(app.backdrop);
-    app.backdrop = NULL;
-    gr_draw(&app, &second);
-    CHECK(!app.backdrop && gui_canvas_digest(&first) != gui_canvas_digest(&second));
-    app.backdrop_wallpaper = -1;
+    CHECK(largest < 640 * 480 * 4);
+    for (int y = 0; y < 480; y += 80)
+    {
+        second.bounds = (gui_rect){0, y, 640, 80};
+        gui_canvas_unclip(&second);
+        gr_draw(&app, &second);
+    }
+    second.bounds = (gui_rect){0, 0, 640, 480};
+    gui_canvas_unclip(&second);
+    CHECK(gui_canvas_digest(&first) == gui_canvas_digest(&second));
     app.message = GR_DENIED;
     gr_draw(&app, &second);
     CHECK(gui_frame_digest(NULL, 1) == 0);
@@ -973,9 +1018,25 @@ static void test_panel(const gui_font_data* data, const char* directory)
     gui_canvas_init(&a, pixels[0], 1024, OK_THEME_PANEL_HEIGHT, 1024);
     gui_canvas_init(&b, pixels[1], 1024, OK_THEME_PANEL_HEIGHT, 1024);
     copy.width = 1024;
+    icons = 0;
+    gui_canvas_clip(&a, 0, 0, 5, OK_THEME_PANEL_HEIGHT);
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
+    int clipped_icons = icons;
+    gui_canvas_unclip(&a);
+    icons = 0;
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
+    CHECK(icons > clipped_icons);
+    dk_panel_draw(&copy, &fonts, entries, count, &b);
+    CHECK(gui_canvas_digest(&a) == gui_canvas_digest(&b));
+    /* Hiding a task on another desktop must also skip its title and icon. */
+    copy = panel;
+    panel.tasks[0].state |= DK_OTHER_DESKTOP;
+    CHECK(dk_panel_task_gone(&copy, panel.tasks[0].id));
     dk_panel_draw(&panel, &fonts, entries, count, &a);
     dk_panel_draw(&copy, &fonts, entries, count, &b);
     CHECK(gui_canvas_digest(&a) == gui_canvas_digest(&b));
+    panel.tasks[0].state &= ~DK_OTHER_DESKTOP;
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
     struct tm minute = panel.now;
     ++minute.tm_min;
     a.bounds = dk_panel_clock(&panel, &fonts, &minute);
@@ -987,6 +1048,12 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_panel_task_gone(&panel, 3) == 1 && dk_panel_task_gone(&panel, 3) == 0 && panel.task_count == 31);
 
     /* Fixed counts, so that a new program does not move the cells. */
+    dk_entry names[] = {{.id = "editor"}, {.id = "tool"}, {.id = "terminal"}};
+    dk_menu initials = {.entries = names, .count = 3};
+    gui_key t = press(20, 0), e = press(18, GUI_MOD_SHIFT);
+    CHECK(!dk_menu_key(&initials, &t) && initials.selected == 1);
+    CHECK(!dk_menu_key(&initials, &e) && initials.selected == 2);
+    CHECK(!dk_menu_key(&initials, &(gui_key){.pressed = 2, .sym = GUI_KEY_ENTER}));
     dk_menu menu = {.entries = entries, .count = 6};
     gui_key right = press(K_RIGHT, 0), down = press(K_DOWN, 0), enter = press(K_ENTER, 0), escape = press(K_ESC, 0);
     CHECK(dk_menu_key(&menu, &right) == 0 && menu.selected == 1);
@@ -1017,6 +1084,10 @@ static void test_panel(const gui_font_data* data, const char* directory)
     dk_powermenu power = {0};
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);
+    CHECK(!dk_power_key(&power, &end) && power.selected == DK_SHUTDOWN);
+    CHECK(!dk_power_key(&power, &page_up) && power.selected == DK_LOCK);
+    gui_key restart = press(19, 0);
+    CHECK(!dk_power_key(&power, &restart) && power.selected == DK_RESTART);
     /* The confirmation never says yes to a bare Enter. */
     CHECK(dk_leave_policy(0, -1, 1, 5000) == DK_OFFER_FORCE);
     CHECK(dk_leave_policy(1, 0, 4999, 5000) == DK_WAIT);
@@ -1112,6 +1183,7 @@ int main(int argc, char** argv)
     test_repeat();
     test_settings(argv[4]);
     test_entries(argv[3]);
+    test_network();
     test_lock_appearance(fonts);
     test_greeter_focus(fonts);
     test_greeter(fonts);

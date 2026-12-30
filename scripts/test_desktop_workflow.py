@@ -89,7 +89,8 @@ URL = "http://files.example.test/payload.bin"
 DEFAULT_SIZE = "1024x768"
 SYNC_CLOCK = ("loongarch64", "ppc")
 LOG_GENERATIONS = 8
-MARKED = re.compile(rb"\n(?=OK_(?!NATIVE))")
+# Never before a line of the kernel: it may stand inside a program's line.
+MARKED = re.compile(rb"\n(?=OK_(?:TERM|WINDOW_COMPOSITOR) )")
 
 
 class Guest(gate.Guest):
@@ -172,6 +173,10 @@ class Guest(gate.Guest):
             {"type": "abs", "data": {"axis": axis, "value": axis_value(pixel, extent)}}
             for axis, pixel, extent in zip("xy", (x, y), self.mode)])
         self.pointer_at = (x, y)
+
+    def park(self) -> None:
+        """Off every window, and off the panel: its task buttons open a preview."""
+        self.move(2, self.mode[1] - 3)
 
     def since(self, marker: str) -> str:
         """From the last report of `marker`: the newest instance of a program."""
@@ -397,7 +402,7 @@ def window_picture(g: Guest, name: str, program: str) -> tuple[str, Path]:
 def screenshot(g: Guest) -> dict:
     """Compare the chooser, then save the whole native desktop and reveal the file."""
     started(g, "screenshot", "OK_SHOT")
-    g.move(g.mode[0] // 2, 5)
+    g.park()
     report, dump = window_picture(g, "screenshot", "OK_SHOT")
     script, _ = ds.app_script(report, "OK_SHOT")
     replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "chooser")
@@ -428,7 +433,7 @@ def screenshot(g: Guest) -> dict:
 def packages(g: Guest) -> dict:
     started(g, "pkg", "OK_PACKAGES")
     g.expect_since("OK_PACKAGES ready", r"^OK_PACKAGES frame=.* browse=1 ", "the package list")
-    g.move(g.mode[0] // 2, 5)
+    g.park()
     report, dump = window_picture(g, "packages", "OK_PACKAGES")
     script, _ = ds.app_script(report, "OK_PACKAGES")
     replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "packages")
@@ -447,7 +452,7 @@ def calculator(g: Guest) -> dict:
         g.tap(key, "shift" if shift else None, ("OK_CALC ev=", 4 if shift else 2))
     g.expect_since("OK_CALC ready", r"^OK_CALC frame=\d+ events=\d+ result=0\.3 error=0 base=0 history=1 ",
                    "the sum of 0.1 and 0.2")
-    g.move(g.mode[0] // 2, 5)
+    g.park()
     report, dump = window_picture(g, "calculator", "OK_CALC")
     script, summary = ds.app_script(report, "OK_CALC")
     replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "calculator")
@@ -463,7 +468,7 @@ def calculator(g: Guest) -> dict:
 
 def editor_window(g: Guest, name: str) -> dict:
     """The newest editor's frames again on the host, and its window's pixels."""
-    g.move(g.mode[0] // 2, 5)  # onto the panel
+    g.park()
     report, dump = window_picture(g, name, "OK_EDIT")
     script, summary = ds.editor_script(report)
     replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, name)
@@ -516,7 +521,7 @@ def picture_viewer(g: Guest) -> dict:
     g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* turns=1 zoom=65536 ", "actual size")
     g.tap("f")
     g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* turns=1 zoom=([1-9]\d{5,}) ", "fit to window")
-    g.move(g.mode[0] // 2, 5)
+    g.park()
     report, dump = window_picture(g, "viewer", "OK_VIEWER")
     script, summary = ds.viewer_script(report, (ROOT / "apps/gui/samples/ridge.ppm").read_bytes())
     replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "viewer")
@@ -555,7 +560,7 @@ def choose(g: Guest, pid: int) -> None:
     tasks_tap(g, "a", "ctrl")
     for qcode, _ in ds.key_strokes(str(pid)):
         tasks_tap(g, qcode)
-    tasks_tap(g, "tab")
+    tasks_tap(g, "down")
     for _ in range(4):
         tasks_tap(g, "home")
         for _ in range(tasks_state(g)["shown"]):
@@ -781,7 +786,7 @@ def recovery(g: Guest) -> None:
     output(g, "echo still-$((6*7))", r"^still-42$", "the terminal still works")
     output(g, "sessionctl list", r"^SESSION id=\d+ .* seat=1 *$", "the session is listed as the seat's owner")
     # The shell took its terminal back from sessionctl. That ended the window's
-    # text field, and it is asked for again within a second.
+    # text field, and it is asked for again 50 ms later.
     g.quiet()
     g.tap("spc", "ctrl")
     g.expect_since("OK_IME ready ", r"^OK_IME mode=chinese$", "the new input method answers")

@@ -1,4 +1,5 @@
 """Strict private raw ppoll/pselect temporary-mask native execution evidence."""
+from kernel_sdk import MODULE_ABI
 import re
 from native_child_events import normalize_transcript, PATTERNS as CHILD_WAIT_PATTERNS, WAIT as CHILD_WAIT
 from native_child_lifecycle_evidence import native_events as child_events, boot_baseline
@@ -261,7 +262,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
         if delta['reservations']<minimum or delta['releases']<minimum or delta['syscalls']<=0 or delta['activations']<=0 or delta['faults']:
             raise ValueError('temporary-mask command lacks fresh owned entries or has a captured fault')
         commands.append(delta);previous_frame=frame;previous_stack=stack
-    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=31,minimum_leases_per_run=leases,
+    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=MODULE_ABI,minimum_leases_per_run=leases,
                 image_publications_per_run=1,scope='actual-user-private-poll-temporary-masks',
                 observations=observations,owned_poll_continuation=True,blocked_wait_interruption=True,
                 process_directed_kill=False,caught_poll_restart=False,temporary_masks=True,

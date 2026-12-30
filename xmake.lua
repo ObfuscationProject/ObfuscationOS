@@ -92,6 +92,13 @@ option("net_probe")
     set_description("Configure the NIC as a routed interface and run the kernel link probe against QEMU user networking")
 option_end()
 
+option("wired_nics")
+    set_default("none")
+    set_values("none", "all", "e1000", "e1000e", "igb", "rtl8168")
+    set_showmenu(true)
+    set_description("PCI Ethernet modules to include alongside virtio-net")
+option_end()
+
 option("virtio_polling")
     set_default(false)
     set_showmenu(true)

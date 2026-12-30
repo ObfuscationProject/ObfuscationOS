@@ -1,10 +1,10 @@
 # Private SDK31 child-exit pressure qualification
 
-The bounded [pressure workload](NATIVE_CHILD_EXIT_PRESSURE_GUEST.md) and its
-SDK-only collector now pass fresh QEMU execution twice on all ten profiles:
-x86_64, i386, aarch64, arm32, rv64, rv32, loongarch64, mips, mips64 and ppc.
-The accepted Kernel887 remains unchanged. The ordinary distribution profiles
-remain x86_64, aarch64, rv64 and loongarch64; these probes do not change that set.
+The [pressure workload](NATIVE_CHILD_EXIT_PRESSURE_GUEST.md) passed
+twice in QEMU on all ten profiles in the recorded SDK31 run. That
+revision shipped userland for x86_64, aarch64, rv64 and loongarch64.
+The [current distribution](../../README.md#build) has all ten profiles.
+See the [retained runner limits](README.md#using-an-old-test-recipe).
 
 Twenty fresh commands cover sixty natural-exhaustion waves. Each observed wave
 created thirteen children before ENOMEM; the collector still accepts dynamic

@@ -1,8 +1,12 @@
 # Owned scalar pipe read qualification
 
-The dedicated `qualify_native_pipe_read.py` runner consumes an explicit hashed
-Debug SDK29, builds only distribution sources and a musl probe, and executes two
-complete commands with native pipelines before and after them. It retains source,
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
+The original `qualify_native_pipe_read.py` run used a pinned Debug SDK29.
+It built distribution sources and a musl probe and ran two commands with
+native pipelines before and after them. It retains source,
 tool, SDK, image, rootfs, serial and offline filesystem evidence. No Kernel source
 is compiled by the OS consumer. Results, not this document, establish execution.
 

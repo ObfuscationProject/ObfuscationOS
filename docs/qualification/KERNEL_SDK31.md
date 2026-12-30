@@ -1,9 +1,9 @@
 # Kernel SDK31 consumer boundary
 
-SDK31 plus the explicit [ordinary signal capability](NATIVE_SIGNAL_PROFILE.md)
-is required by this consumer successor. The qualified private lifecycle baseline
-below remains historical evidence until the new ordinary build passes its own
-integration gates. SDK31 is required by the distribution tools. Typed child-exit payloads
+This records the SDK31 boundary and its
+[ordinary signal capability](NATIVE_SIGNAL_PROFILE.md). See the
+[current SDK requirements](README.md#using-an-old-test-recipe) before
+using any of the tools below. Typed child-exit payloads
 change PendingSignalInfo, pending queue entries and architecture signal-frame
 Info records relative to SDK30. All consumers retain exact architecture, mode,
 compiler and manifest/artifact hash checks. Older and future ABI versions are
@@ -13,9 +13,9 @@ the exact matching exported libraries and headers remain required.
 The Kernel owns trusted child status, the common 128-byte target siginfo encoder,
 exit notification policy, parent-thread lineage and checked deferred autoreaping.
 ObfuscationOS compiles its user programs, fixtures and extensions against the
-exported SDK. Nine frame policies instantiate ten Kernel profiles. Ordinary
-distribution userland remains x86_64, aarch64, rv64 and loongarch64; qualification
-fixtures for the other six profiles preserve the full Kernel/ABI test matrix.
+exported SDK. Nine frame policies instantiate ten Kernel profiles. The distribution at the time
+shipped userland for x86_64, aarch64, rv64 and loongarch64. All ten
+profiles now have userland builds.
 
 The private Debug exit-only path now generates automatic SIGCHLD. It distinguishes
 default disposition, explicit ignore and SA_NOCLDWAIT, retains the first coalesced

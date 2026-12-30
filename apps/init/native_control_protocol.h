@@ -22,6 +22,8 @@ enum nc_operation
     NC_INVALID,
     NC_STATUS,
     NC_RESTART,
+    NC_START,
+    NC_STOP,
     NC_STATE,
     NC_QUIESCE,
     NC_HALT,
@@ -105,6 +107,16 @@ static inline struct nc_request nc_parse(const char* bytes, size_t size)
     {
         result.operation = NC_STATUS;
         offset = 7;
+    }
+    else if (remaining > 6 && !memcmp(command, "START ", 6))
+    {
+        result.operation = NC_START;
+        offset = 6;
+    }
+    else if (remaining > 5 && !memcmp(command, "STOP ", 5))
+    {
+        result.operation = NC_STOP;
+        offset = 5;
     }
     else if (remaining > 8 && !memcmp(command, "RESTART ", 8))
     {

@@ -13,12 +13,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int server, uid, killed, busy, limited;
+static int offline, server, uid, killed, busy, limited;
 static size_t room;
 
 int __wrap_connect(int fd, const struct sockaddr* address, socklen_t length)
 {
     assert(length == sizeof(struct sockaddr_un) && !strcmp(((const struct sockaddr_un*)address)->sun_path, AD_PATH));
+    if (offline)
+    {
+        errno = ECONNREFUSED;
+        return -1;
+    }
     int pair[2];
     assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
     assert(dup2(pair[0], fd) == fd);
@@ -125,6 +130,8 @@ static void changes(struct packages* p)
     {
         click(p, p->all);
         assert(p->page == REVIEW && p->total == 2 && p->download == 400 && p->space == 1000);
+        assert(gui_focused(&p->ui) == p->cancel);
+        key(p, 15);
         key(p, 28);
         assert(p->page == PASSWORD);
         key(p, 30);
@@ -317,11 +324,95 @@ static void protocol(struct packages* p, gui_canvas* canvas, int zh)
     }
 }
 
+static void failures(gui_chrome* chrome, int zh)
+{
+    struct packages p;
+    assert(!packages_init(&p, chrome));
+    record(&p, end);
+    packages_finish(&p, 0);
+    assert(!p.count && !p.error && !p.change->visible);
+    key(&p, 63);
+    record(
+        &p,
+        "OK_PKG_ITEM kind=install name=abcdefghijklmnopqrstuvwxyz version=1 token=t size=1 download=0 entries=1 "
+        "summary=- license=-"
+    );
+    record(&p, end);
+    packages_finish(&p, 0);
+    assert(!p.count && p.error && strstr(p.error, zh ? "无法读取" : "Could not read"));
+    struct pkg_job job = {.fd = -1, .master = -1, .slave = -1};
+    offline = 1;
+    p.password.length = 1;
+    p.password.bytes[0] = 'a';
+    assert(pkg_auth(&job, &p.password) < 0);
+    wiped(&p);
+    offline = 0;
+    pkg_dispose(&job);
+    for (int broken = 0; broken < 3; broken++)
+    {
+        int pair[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+        job.fd = pair[0];
+        assert(!pkg_poll(&job, &p, packages_record, &p));
+        if (broken == 0)
+        {
+            job.ticks = 1199;
+        }
+        else if (broken == 1)
+        {
+            send_text(pair[1], "OKADM");
+            assert(!pkg_poll(&job, &p, packages_record, &p));
+            close(pair[1]);
+        }
+        else
+        {
+            send_text(pair[1], "not an answer\n");
+        }
+        assert(pkg_poll(&job, &p, packages_record, &p) < 0);
+        if (broken != 1)
+        {
+            close(pair[1]);
+        }
+        pkg_dispose(&job);
+    }
+    key(&p, 63);
+    record(&p, "OK_PKG_SOURCE download=1 space=2junk");
+    record(&p, available);
+    record(&p, end);
+    packages_finish(&p, 0);
+    assert(!p.count && p.error && !p.online->visible);
+    key(&p, 63);
+    record(&p, available);
+    record(&p, end);
+    packages_finish(&p, 0);
+    click(&p, p.change);
+    assert(p.total == 1 && !p.error && !p.invalid);
+    packages_page(&p, CHANGING);
+    const char* bad[] = {
+        "OK_PKG op=unknown",
+        "OK_PKG op=install",
+        "OK_PKG op=remove name=hello",
+        "OK_PKG op=install name=other",
+        "OK_PKG_PROGRESS phase=commit name=abcdefghijklmnopqrstuvwxyz"
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+    {
+        record(&p, bad[i]);
+        assert(p.invalid && !p.done && !p.final_commit);
+        p.invalid = 0;
+    }
+    record(&p, "OK_PKG op=install name=hello version=1 state=unchanged");
+    packages_finish(&p, 0);
+    assert(!p.failed);
+    packages_free(&p);
+}
+
 static void test(const char* dir, int zh)
 {
     gui_names_configure(GUI_NAMES_PLAIN, zh ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
     gui_chrome chrome;
     assert(gui_chrome_open_app(&chrome, dir, "Package Manager", GUI_FACE_UI, 14));
+    failures(&chrome, zh);
     struct packages p;
     assert(!packages_init(&p, &chrome));
     gui_canvas c;
@@ -385,16 +476,28 @@ static void test(const char* dir, int zh)
     key(&p, 1);
     wiped(&p);
     assert(p.page == BROWSE && !p.submit);
+    assert(gui_focused(&p.ui) == p.change);
+    packages_key(&p, &(gui_key){.sym = GUI_KEY_CHAR, .pressed = 1, .mods = GUI_MOD_CTRL, .utf8 = "f"});
     key(&p, 15);
     key(&p, 106);
     assert(p.tabs->selected == 1 && p.list->item_count == 1 && p.remove->visible);
     click(&p, p.remove);
     assert(p.page == REVIEW && !p.space && !p.download);
-    key(&p, 1);
+    key(&p, 28);
+    assert(p.page == BROWSE && gui_focused(&p.ui) == p.remove);
+    packages_key(&p, &(gui_key){.sym = GUI_KEY_CHAR, .pressed = 1, .mods = GUI_MOD_CTRL, .utf8 = "f"});
     key(&p, 19);
     assert(!strcmp(p.search->text, "r") && p.list->item_count == 1);
     key(&p, 44);
     assert(!p.list->item_count && !p.remove->visible);
+    key(&p, 28);
+    assert(gui_focused(&p.ui) == p.search);
+    packages_draw(&p, &c);
+    key(&p, 1);
+    key(&p, 108);
+    assert(gui_focused(&p.ui) == p.list && !p.search->length && !p.list->selected);
+    packages_key(&p, &(gui_key){.sym = GUI_KEY_F5, .pressed = 2});
+    assert(p.page == BROWSE);
     changes(&p);
     assert(!p.online->visible);
     record(&p, "OK_PKG_ERROR reason=signature");
@@ -423,8 +526,13 @@ static void test(const char* dir, int zh)
     record(&p, end);
     packages_finish(&p, 0);
     assert(p.error == p.result && p.catalog_error && p.catalog_error != p.error);
+    /* Closing succeeds only after the new request receives its own completion. */
     p.error = NULL;
+    p.update_index = 1;
+    p.done = 0;
     packages_page(&p, CHANGING);
+    record(&p, "OK_PKG op=update serial=12");
+    assert(p.done == 1 && !p.invalid);
     packages_finish(&p, 0);
     assert(p.quit);
     packages_free(&p);

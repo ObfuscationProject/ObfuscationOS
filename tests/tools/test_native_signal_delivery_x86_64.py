@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from kernel_sdk import MODULE_ABI
 import native_signal_delivery_x86_64_evidence as evidence
 
 IMAGE = b'OK_NATIVE_IMAGE personality=linux source=firmware pages=37 physical_first=0x0000000002988000 physical_last=0x00000000029ac000 owner=retained\n'
@@ -484,11 +485,11 @@ class SignalDeliveryEvidence(unittest.TestCase):
         with self.assertRaises(ValueError): validate(parts)
 
     def test_exact_sdk_shape(self):
-        with patch.object(evidence, 'admit_common_sdk', return_value={'abi_version':31, 'compiler':{'family':'gcc'}}):
-            self.assertEqual(evidence.admit_sdk(None, None, 'x86_64', 'debug', None, None)['abi_version'],31)
-            self.assertEqual(evidence.admit_sdk(None,None,'aarch64','debug',None,None)['abi_version'],31)
+        with patch.object(evidence, 'admit_common_sdk', return_value={'abi_version':MODULE_ABI, 'compiler':{'family':'gcc'}}):
+            self.assertEqual(evidence.admit_sdk(None, None, 'x86_64', 'debug', None, None)['abi_version'],MODULE_ABI)
+            self.assertEqual(evidence.admit_sdk(None,None,'aarch64','debug',None,None)['abi_version'],MODULE_ABI)
             with self.assertRaises(ValueError): evidence.admit_sdk(None,None,'x86_64','release',None,None)
-        for manifest in ({'abi_version':28,'compiler':{'family':'gcc'}}, {'abi_version':29,'compiler':{'family':'gcc'}}, {'abi_version':30,'compiler':{'family':'gcc'}}, {'abi_version':32,'compiler':{'family':'gcc'}}, {'abi_version':31,'compiler':{'family':'clang'}}):
+        for manifest in ({'abi_version':28,'compiler':{'family':'gcc'}}, {'abi_version':29,'compiler':{'family':'gcc'}}, {'abi_version':30,'compiler':{'family':'gcc'}}, {'abi_version':32,'compiler':{'family':'gcc'}}, {'abi_version':MODULE_ABI,'compiler':{'family':'clang'}}):
             with patch.object(evidence, 'admit_common_sdk', return_value=manifest), self.assertRaises(ValueError):
                 evidence.admit_sdk(None,None,'x86_64','debug',None,None)
 
@@ -825,7 +826,7 @@ class Mips64ConsumerAdmission(unittest.TestCase):
                 with self.assertRaises(ValueError): probe_layout(arch, kind)
 
     def test_n64_sdk_private_debug_scope_is_preserved(self):
-        manifest = {'abi_version': 31, 'compiler': {'family': 'gcc'}}
+        manifest = {'abi_version': MODULE_ABI, 'compiler': {'family': 'gcc'}}
         with patch.object(evidence, 'admit_common_sdk', return_value=manifest):
             self.assertEqual(evidence.admit_sdk(None, None, 'mips64', 'debug', None, None), manifest)
             with self.assertRaises(ValueError): evidence.admit_sdk(None, None, 'mips64', 'release', None, None)

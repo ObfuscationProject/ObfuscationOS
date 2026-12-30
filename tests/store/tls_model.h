@@ -68,10 +68,7 @@ static int mbedtls_x509_crt_parse_file(int* roots, const char* path)
 }
 
 #define net_resolve_until(host, family, server, deadline, out) ((out)->count = 1, 0)
-#define net_sockaddr(address, port, out) ((out)->ss_family = AF_INET, 0)
-#define socket(...) 42
-#define net_set_nonblocking(fd) 0
-#define connect(...) 0
+#define net_connect(list, port, deadline, chosen) (*(chosen) = 0, 42)
 
 static int mbedtls_ssl_write(int* ssl, const unsigned char* bytes, size_t size)
 {

@@ -26,7 +26,7 @@ static const char* basename_of(const char* path)
 }
 
 /* Keep just the nearest match and the wrap candidate, even in large folders. */
-int viewer_neighbor(char path[VIEWER_PATH], int direction)
+int viewer_neighbor(char path[VIEWER_PATH], int direction, const atomic_int* cancelled)
 {
     char folder[VIEWER_PATH], match[VIEWER_PATH] = "", wrap[VIEWER_PATH] = "";
     const char* name = basename_of(path);
@@ -39,10 +39,17 @@ int viewer_neighbor(char path[VIEWER_PATH], int direction)
         return 0;
     }
     struct dirent* entry;
-    while ((entry = readdir(dir)))
+    while (!atomic_load(cancelled) && (entry = readdir(dir)))
     {
         const char* item = entry->d_name;
         if (strlen(item) + prefix >= VIEWER_PATH || !strcmp(name, item))
+        {
+            continue;
+        }
+        /* Once a closer picture is known, the file type cannot affect the answer. */
+        int after = direction > 0 ? strcmp(item, name) > 0 : strcmp(item, name) < 0;
+        char* best = after ? match : wrap;
+        if ((!after && *match) || (*best && (direction > 0 ? strcmp(item, best) >= 0 : strcmp(item, best) <= 0)))
         {
             continue;
         }
@@ -66,15 +73,10 @@ int viewer_neighbor(char path[VIEWER_PATH], int direction)
         {
             continue;
         }
-        int after = direction > 0 ? strcmp(item, name) > 0 : strcmp(item, name) < 0;
-        char* best = after ? match : wrap;
-        if (!*best || (direction > 0 ? strcmp(item, best) < 0 : strcmp(item, best) > 0))
-        {
-            strcpy(best, item);
-        }
+        strcpy(best, item);
     }
     closedir(dir);
-    if (!*match && !*wrap)
+    if (atomic_load(cancelled) || (!*match && !*wrap))
     {
         return 0;
     }
@@ -265,6 +267,7 @@ int viewer_init(viewer* v, gui_chrome* chrome, int width, int height)
         }
     }
     resize(v, width, height);
+    gui_focus(&v->ui, &v->ui.widgets[FIT]);
     return 0;
 }
 
@@ -299,6 +302,16 @@ void viewer_key(viewer* v, const gui_key* key)
             return;
         default:
             break;
+    }
+    if (key->pressed != 1 || key->sym != GUI_KEY_CHAR)
+    {
+        gui_ui_key(&v->ui, key);
+        return;
+    }
+    if ((key->mods & (GUI_MOD_ALT | GUI_MOD_SUPER))
+        || ((key->mods & GUI_MOD_CTRL) && key->utf8[0] != 'q' && key->utf8[0] != 'Q'))
+    {
+        return;
     }
     switch (key->utf8[0])
     {

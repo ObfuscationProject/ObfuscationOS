@@ -68,6 +68,29 @@ static int submit(const struct ad_message* request)
     return -1;
 }
 
+enum pw_result pw_control(struct pw_call* call, const char* command, const gui_secret* secret)
+{
+    *call = (struct pw_call){.fd = -1};
+    struct ad_message request = {.kind = AD_CONTROL};
+    if (!*command || strlen(command) >= sizeof(request.control))
+    {
+        return PW_FAILED;
+    }
+    if (geteuid())
+    {
+        if (secret->overflow || !secret->length || secret->length > AD_SECRET)
+        {
+            return PW_POLICY;
+        }
+        request.secret_size = secret->length;
+        memcpy(request.secret, secret->bytes, secret->length);
+    }
+    strcpy(request.control, command);
+    call->fd = submit(&request);
+    gui_wipe(&request, sizeof(request));
+    return call->fd < 0 ? PW_FAILED : PW_WAITING;
+}
+
 enum pw_result pw_start(struct pw_call* call, const char* name, const gui_secret fields[3])
 {
     *call = (struct pw_call){.fd = -1};
@@ -130,7 +153,8 @@ enum pw_result pw_read(struct pw_call* call)
     {
         return PW_UNCERTAIN;
     }
-    return !strcmp(m.code, "denied")        ? PW_DENIED
+    return !strcmp(m.code, "required")      ? PW_REQUIRED
+           : !strcmp(m.code, "denied")      ? PW_DENIED
            : !strcmp(m.code, "accounts")    ? PW_ACCOUNTS
            : !strcmp(m.code, "interrupted") ? PW_INTERRUPTED
            : !strcmp(m.code, "unknown")     ? PW_UNKNOWN

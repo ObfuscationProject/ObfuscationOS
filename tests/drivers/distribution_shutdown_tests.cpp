@@ -168,14 +168,19 @@ struct Link final : drivers::EthernetDriver
         return {};
     }
 
+    void plug(bool up)
+    {
+        carrier_ = up;
+    }
+
     Result<usize> poll_transmit(usize) override
     {
-        std::abort();
+        return usize{1};
     }
 
     usize transmit_credit() const override
     {
-        std::abort();
+        return 7;
     }
 
     Result<usize> receive(std::span<std::byte>) override
@@ -286,6 +291,10 @@ int main()
         && pending == 3
     );
     assert(runtime.network_try_transmit(kernel, {}) && nic.submissions == 1);
+    auto link = runtime.network_poll_transmit(kernel, 8);
+    assert(link && link.value().completed == 1 && link.value().credit == 7 && link.value().carrier);
+    nic.plug(false);
+    assert(!runtime.network_poll_transmit(kernel, 8).value().carrier);
     nic.drain = Status::fault();
     assert(runtime.shutdown_transmit_idle(kernel, pending).code() == StatusCode::fault && pending == 3);
     current = &other;

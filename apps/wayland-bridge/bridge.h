@@ -1,6 +1,7 @@
 #ifndef OK_WAYLAND_BRIDGE_H
 #define OK_WAYLAND_BRIDGE_H
 
+#include "../../lib/gui/shortcuts.h"
 #include "picture.h"
 
 struct bridge
@@ -57,6 +58,8 @@ struct bridge_peer
     int cursor_started;
     int button;
     uint32_t buttons[768], keys[768];
+    gui_shortcuts shortcuts;
+    int switch_key;
 };
 
 struct bridge_window
@@ -66,6 +69,7 @@ struct bridge_window
     struct wl_list presenting, hits;
     int accepted_x, accepted_y, refused_size;
     struct ok_window_set attributes;
+    int saved_width, saved_height;
 };
 
 static inline struct bridge_peer* peer_of(struct comp_server* server)

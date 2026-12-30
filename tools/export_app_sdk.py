@@ -15,8 +15,10 @@ import build_desktop
 import kernel_sdk
 import musl_cc
 import musl_source
-import okpkg
+import oap
 import ports
+import sdk_contract
+import sdk_cross
 from build_musl_probe import admit_musl_build
 from release_paths import check_paths
 from stage_rootfs import VERSION
@@ -211,12 +213,17 @@ def produce(args, root: Path) -> dict:
         artifact(desktop, apps["files"], "stage/share/" + name, usr / "share" / name)
     for name in app_sdk.HOST_FILES:
         install(ROOT / name, root / name)
+    (root / "bin/oksdk").chmod(0o755)
+    (root / "sdk/templates/repository/build.sh").chmod(0o755)
+    install(ROOT / "tools/appkit/appkit.h", usr / "include/appkit/appkit.h")
     for name in app_sdk.HEADERS:
         if not name.startswith("ok/"):
             install(ROOT / "lib" / name, usr / "include" / name, apps["sources"]["lib/" + name])
     program_headers(sdk, kernel, usr / "include")
     install(ports.LINKER_SCRIPT, root / "static-exec.ld", apps["linker_script_sha256"])
     install(ROOT / "LICENSE", usr / "share/licenses/ObfuscationOS/LICENSE")
+    install(ROOT / "LICENSE", usr / "share/licenses/gcc/COPYING3")
+    install(ROOT / "ports/tcc/COPYING.RUNTIME", usr / "share/licenses/gcc/COPYING.RUNTIME")
     install(ROOT / "ports/musl/NOTICES", usr / "share/licenses/musl/NOTICES")
     # The desktop links the encoder directly into its screenshot program.
     profile.update({k: settings[k] for k in ("abi_flags", "defines", "ldflags")})
@@ -237,9 +244,11 @@ def produce(args, root: Path) -> dict:
     if cxx:
         private += ["libstdc++.a", "libsupc++.a", *cxx["runtimes"]]
     subprocess.run([strip, "-D", "--strip-debug", *(lib / name for name in private)], env=ports.clean_env(), check=True)
-    components = {"ObfuscationOS": {"version": VERSION, "license": "GPL-3.0"},
-                  "libgcc": {"version": tools["version"], "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
-                             "url": f"https://ftp.gnu.org/gnu/gcc/gcc-{tools['version']}/gcc-{tools['version']}.tar.xz"}}
+    # The same GCC source pin covers libgcc and the optional hosted C++ runtime.
+    gcc = build_desktop.record(json.loads((ROOT / "ports/libstdcxx/port.json").read_bytes()))
+    if gcc["version"] != tools["version"]:
+        raise ValueError("no GCC source pin for this toolchain version")
+    components = {"ObfuscationOS": {"version": VERSION, "license": "GPL-3.0-only"}, "libgcc": gcc}
     for name in ("musl", *build_desktop.TEXT_PORTS, *build_desktop.FONT_PORTS, *(["libstdcxx"] if cxx else [])):
         components[name] = build_desktop.record(json.loads((ROOT / "ports" / name / "port.json").read_bytes()))
         if name in build_desktop.TEXT_PORTS and apps["ports"][name]["sha256"] != components[name]["sha256"]:
@@ -252,13 +261,16 @@ def produce(args, root: Path) -> dict:
         components["gcc-soft-fp"] = {"version": pin["version"], "sha256": pin["archive_sha256"],
                                      "license": "LGPL-2.1-or-later with linked-executable permission and " +
                                                 components["libgcc"]["license"]}
-    return {"name": "ObfuscationOS-app-sdk", "schema": 1, "interface": app_sdk.INTERFACE, "arch": arch, "mode": mode,
-            "backend": "native", "driver": settings, "cxx": cxx, "package_format": okpkg.FORMAT,
+    record = {"name": "ObfuscationOS-app-sdk", "schema": 1, "interface": app_sdk.INTERFACE, "arch": arch, "mode": mode,
+            "target_release": VERSION, "backend": "native", "driver": settings, "cxx": cxx, "package_format": oap.FORMAT,
             "components": components, "kernel_sdk": {"version": kernel["kernel_version"], "abi": kernel["abi_version"],
                 "sha256": kernel_pin, "window_version": kernel_sdk.WINDOW_VERSION},
-            "toolchain": {"triple": tools["triple"], "version": tools["version"],
-                          "sha256": {k: tools["tool_sha256"][k] for k in app_sdk.TOOLS}},
-            "files": app_sdk.inventory(root)}
+            "toolchain": {"triple": tools["triple"], "version": tools["version"], "linux_target": tools["linux_target"],
+                          "sha256": {k: tools["tool_sha256"][k] for k in app_sdk.TOOLS}}}
+    sdk_cross.generate(root, record)
+    sdk_contract.generate(root, record, str(compiler).removesuffix("gcc") + "nm")
+    record["files"] = app_sdk.inventory(root)
+    return record
 
 
 def export(args) -> str:

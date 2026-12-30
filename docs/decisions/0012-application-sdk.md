@@ -16,7 +16,7 @@ One **application interface** number starts at 1. Raise it before a change
 requires an existing consumer of the documented public contract to edit its
 source, change its build or package, or rebuild to keep running on a matching
 system. Additions and compatible fixes change the artifact digest. They
-keep the number. The manifest schema, OKPKG format and kernel module ABI
+keep the number. The manifest schema, OAP format and kernel module ABI
 keep their own meanings. A change to one of those numbers alone gives no
 application compatibility guarantee.
 

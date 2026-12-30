@@ -1,11 +1,10 @@
 # Bounded ordinary-account registry
 
-This candidate supplies ordinary-account metadata persistence for the serialized
-native console-login leader. It preserves the existing first-administrator
-`accounts.db` version 1 bytes, enrollment and password-rotation policy. It does
-not itself authenticate, create home directories, change process credentials or
-start a session. Hosted controls are separate from native execution and disk
-durability evidence.
+The [login code](../apps/login), [session service](SEAT_SESSION.md) and
+[administrator service](ADMIN.md) share the ordinary-account registry.
+The registry stores metadata separately from the administrator's
+`accounts.db`. Authentication, home creation and process credentials
+are separate operations.
 
 The independent `/etc/users.db` version 1 registry contains at most sixteen
 ordinary users in at most 4096 file bytes. Each record has a canonical existing
@@ -167,6 +166,14 @@ the greeter offers **Create account** alongside root login. The current root
 password authorizes that first addition and becomes the new user's initial
 password. A published registry or a pending change prevents a new addition
 through this path. Log in as root to complete an already staged ADD.
+On a [freshly installed desktop](INSTALLING.md) the first-user form also
+resumes the original staged ADD. This requires the first-start marker,
+no prior registry, exactly one staged user with the requested name and
+the same salt and verifier as root, and authentication against the current
+root password. Sessiond checks the store again under the account lock.
+Publishing `/etc/users.db` ends first start and disables preference writes
+through the setup helper.
+
 The login interface exposes `:useradd` for administrator-authenticated creation
 and `:passwd` for the selected account's password rotation. Ordinary sessions
 remain unavailable during administrator activation/recovery or a staged ADD.

@@ -1,4 +1,5 @@
 """SDK-only18-case child-exit integration, preserving exact resource accounting."""
+from kernel_sdk import MODULE_ABI
 import re
 from native_signal_sleep_evidence import admit_sdk
 from object_pressure_evidence import failure_line as general_failure, decode_frames
@@ -113,7 +114,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
             raise ValueError('child-exit execution lacks fresh entries or contains a captured fault')
         commands.append(delta)
         previous_frame, previous_stack = frame, stack
-    return dict(runs=2, kind=kind, architecture=arch, sdk_abi=31, minimum_leases_per_run=leases,
+    return dict(runs=2, kind=kind, architecture=arch, sdk_abi=MODULE_ABI, minimum_leases_per_run=leases,
                 image_publications_per_run=2, scope='actual-user-private-child-exit-policy',
                 observations=observations, automatic_child_notification=True, deferred_autoreap=True,
                 continuous_inherited_wait_owner=True, parent_thread_lineage=False,

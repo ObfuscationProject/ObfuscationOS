@@ -5,6 +5,7 @@ import argparse, hashlib, json, shutil, struct, subprocess, sys, time
 from pathlib import Path
 sys.dont_write_bytecode = True
 from native_support import ARCH_TRIPLES, QEMU, snapshot_sdk, machine, boot, validate_sdk
+from kernel_sdk import MODULE_ABI
 ROOT = Path(__file__).resolve().parents[2]
 def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 def main():
@@ -30,7 +31,7 @@ def main():
     try:
         prefix = args.toolchain.resolve()/'bin'/(ARCH_TRIPLES[args.arch]+'-'); cxx, ar, objcopy = [Path(str(prefix)+x) for x in ('g++','ar','objcopy')]
         sdk = out/'sdk'; manifest, sdk_sha = snapshot_sdk(args.kernel_sdk, sdk, args.arch, cxx, args.mode)
-        if manifest['abi_version'] != 31: raise ValueError('file attributes require exact SDK31')
+        if manifest['abi_version'] != MODULE_ABI: raise ValueError(f'file attributes require exact SDK{MODULE_ABI}')
         if not {'include/ok/fs/attributes.hpp','include/ok/fs/ext4/layout.hpp'}.issubset(manifest['files']): raise ValueError('missing attribute SDK')
         if '-frtti' not in manifest['cxxflags'] or '-fno-rtti' in manifest['cxxflags']: raise ValueError('SDK RTTI disabled')
         report.update(sdk_abi=manifest['abi_version'], sdk_manifest_sha256=sdk_sha, compiler=manifest['compiler'])

@@ -1,5 +1,9 @@
 # Native signal-mask probe
 
+This describes the original SDK28 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_signal_masks.c` exercises raw `rt_sigprocmask` through the
 existing target assembly syscall trampoline. The kernel wire structure uses
 native `unsigned long` words: 16 bytes for MIPS O32/N64 and 8 for all other
@@ -27,7 +31,7 @@ leader identity before producing a unique caller-specific marker. The original
 parent waits for zero exit and emits final success only after both observers.
 There is no `/proc` dependency, installed helper binary, or signal delivery.
 
-`tools/qualify_native_signal_masks.py` requires exact SDK28 and retains all ten
+The original `tools/qualify_native_signal_masks.py` required SDK28 and retained all ten
 architecture choices and Debug/Release modes. It consumes exported SDK artifacts
 and never opens a Kernel checkout or builds Kernel source. It packages a private
 ext4 root, runs the probe twice between native pipelines, retains source/compiler/

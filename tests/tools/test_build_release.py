@@ -222,8 +222,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({name for name, mode in modes.items() if mode != 0o644}, {"start.sh"})
         self.assertEqual({name.split("/")[1] for name in files if "/" in name},
                          {"ObfuscationOS", "wlroots", "packages", *self.records})
-        self.assertIn(b"greet-2.0.okpkg", files["SOURCES.txt"])
-        self.assertIn((ROOT / "LICENSE").read_bytes(), files["LICENSES/packages/greet-1.0.okpkg.txt"])
+        self.assertIn(b"greet-2.0.oap", files["SOURCES.txt"])
+        self.assertIn((ROOT / "LICENSE").read_bytes(), files["LICENSES/packages/greet-1.0.oap.txt"])
         self.assertIn(BUILD_ROOT, json.loads(self.record.read_bytes())["local"]["paths"])
         self.assertNotIn(b"build_roots", files["BUILD.json"])
         self.assertNotIn(BUILD_ROOT.encode(), files["BUILD.json"])
@@ -349,6 +349,8 @@ class ReleaseTests(unittest.TestCase):
         for path in (b"/home/wiki/build", b"C:/bar/build", br"g:\build"):
             with self.assertRaisesRegex(SystemExit, "disk.img"):
                 release.check_paths("disk.img", path)
+        # A pointer to 0x402f3a58 in a table.
+        release.check_paths("git.oap", b"\0\0\0\0\x58\x3a\x2f\x40\0\0\0\0")
 
     def test_guest_literals_do_not_admit_host_paths(self):
         release.check_paths("kernel.bin", b"/home/user\0")
@@ -382,8 +384,8 @@ class ReleaseTests(unittest.TestCase):
             release.verify_package(made, {}, {})
 
     def test_compressed_bytes_are_not_read_as_text(self):
-        # Seen in two packages of alpha 1: a drive letter in deflated data.
-        chance = b'\xa2\tM:/L"\xc53'
+        # Like two packages of alpha 1: a drive letter in deflated data.
+        chance = b'\xa2\tM:/Lab"\xc53'
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "package.zip"
             with zipfile.ZipFile(path, "w") as archive:
@@ -441,13 +443,13 @@ class ReleaseTests(unittest.TestCase):
         files = {"share/licenses/python/" + leaf: notices[name] for name, leaf in package_seed.PYTHON_NOTICES.items()}
         version = descriptors["python"]["version"]
         repo = build_repo(self.base / "python", bytes(range(32)), 1, {version: {"files": files}}, "python")
-        package = repo / f"python-{version}.okpkg"
+        package = repo / f"python-{version}.oap"
         item = producer(package, "python", "zlib")
         record = json.loads(self.record.read_bytes())
         seed = record["seed"]
         catalogue = seed["sources"]["catalogue"]
         catalogue["packages"] = {package.name: item}
-        seed.update(package_seed.inspect(repo, [package_seed.okpkg.public_key(bytes(range(32))).hex()],
+        seed.update(package_seed.inspect(repo, [package_seed.oap.public_key(bytes(range(32))).hex()],
                                          "x86_64", catalogue))
         seed.pop("build_roots")
         seed["catalogue_sha256"] = release.sha(release.encoded(seed["sources"]["catalogue"]))
@@ -511,7 +513,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_catalogue_cannot_drop_a_package_with_shared_sources(self):
         record = json.loads(self.record.read_bytes())
-        del record["seed"]["sources"]["catalogue"]["packages"]["greet-1.0.okpkg"]
+        del record["seed"]["sources"]["catalogue"]["packages"]["greet-1.0.oap"]
         self.record.write_text(json.dumps(record))
         with self.assertRaisesRegex(SystemExit, "source inventory"):
             self.package()
@@ -640,7 +642,13 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(f"requires QEMU {minimum} or newer", text)
                 self.assertIn("Windows PowerShell   .\\start.cmd", text)
                 self.assertIn("Command Prompt       start.cmd", text)
-                self.assertIn("root, display and greeter are reserved", text)
+                reserved = re.findall(r'OK_FIXED_USER\(\w+, "(\w+)"', (ROOT / "apps/login/system_users.def").read_text())
+                self.assertIn(f"{', '.join(reserved[:-1])} and {reserved[-1]} are reserved", text)
+                names = {row.split("\t")[0]: row.split("\t")[-1]
+                         for row in (ROOT / "apps/gui/names/names.tsv").read_text().splitlines() if "\t" in row}
+                for entry in (ROOT / "apps/gui/entries").glob("*.desktop"):
+                    key = re.search(r"^NAME_KEY=(\w+)$", entry.read_text(), re.M)[1]
+                    self.assertIn(names[key], " ".join(text.split()))
                 ram = "2 GiB" if arch == "loongarch64" else "256 MiB" if arch in ("mips", "mips64", "ppc") else "512 MiB"
                 for word in (ram, "sh ./start.sh", ".\\start.cmd", "sntp SERVER", "redacted", "several minutes"):
                     self.assertIn(word, text)

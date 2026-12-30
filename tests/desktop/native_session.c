@@ -180,7 +180,7 @@ static int binding;
 uint64_t ti_begin(int fd, uint32_t window)
 {
     assert(fd == windows && window == seat->app[self].root && seat->focus == self);
-    assert(self == EDITOR || self == FILES || self == CALC || self == PACKAGES);
+    assert(self == EDITOR || self == FILES || self == CALC || self == PACKAGES || self == TERMINAL);
     if (!seat->online)
     {
         return 0;
@@ -504,6 +504,21 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             }
             break;
         }
+        case OK_WINDOW_IOC_BEGIN_PTY_FIELD:
+        {
+            struct ok_window_pty_field* field = va_arg(args, struct ok_window_pty_field*);
+            assert(self == TERMINAL && root->count && field->master_fd == root->watched[0].fd);
+            field->field = ti_begin(fd, field->window);
+            break;
+        }
+        case OK_WINDOW_IOC_WRITE_PTY_TEXT:
+        {
+            struct ok_window_pty_text* text = va_arg(args, struct ok_window_pty_text*);
+            assert(self == TERMINAL && text->master_fd == root->watched[0].fd);
+            assert(text->field && text->field == seat->field && text->length <= sizeof(text->text));
+            assert(write(text->master_fd, text->text, text->length) == (ssize_t)text->length);
+            break;
+        }
         case OK_WINDOW_IOC_GET_CLIPBOARD:
             if (self == EDITOR && seat->paste)
             {
@@ -584,7 +599,7 @@ int __wrap_sc_start(
     size_t length
 )
 {
-    if (request != SC_STATE)
+    if (request != SC_USERS)
     {
         return ENOENT;
     }
@@ -596,8 +611,8 @@ int __wrap_sc_start(
 
 int __wrap_sc_read(struct sc_call* call, struct sc_reply* reply)
 {
-    assert(session_pending && call->request == SC_STATE);
-    *reply = (struct sc_reply){.kind = SC_STATE_LINE, .unconfigured = 1};
+    assert(session_pending && call->request == SC_USERS);
+    *reply = (struct sc_reply){.kind = SC_END};
     session_pending = 0;
     return 1;
 }
@@ -661,7 +676,8 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
         answer = 0;
     }
     fds[0].fd = seat->app[self].events[0];
-    int n = __real_poll(fds, count, -1);
+    /* The last terminal tab reaps its child on a timer after closing the PTY. */
+    int n = __real_poll(fds, count, self == TERMINAL ? timeout : -1);
     fds[0].fd = windows;
     return n;
 }
@@ -919,7 +935,11 @@ int main(int argc, char** argv)
     focus(TERMINAL);
     ni();
     key(57, 0);
-    assert(!seat->field && !strcmp(seat->app[TERMINAL].text, "ni "));
+    assert(seat->field && !strcmp(seat->app[TERMINAL].text, "你"));
+    key(25, OK_WINDOW_MODIFIER_CONTROL | OK_WINDOW_MODIFIER_SHIFT);
+    ni();
+    key(57, 0);
+    assert(!seat->field && !strcmp(seat->app[TERMINAL].text, "你ni "));
     focus(FILES);
     key(49, OK_WINDOW_MODIFIER_CONTROL);
     assert(files->active);
@@ -1006,7 +1026,7 @@ int main(int argc, char** argv)
             /* Complete the warning before a fresh confirmation. */
             deliver(id, event(OK_WINDOW_EVENT_POINTER, 0, 0), 0);
             ti_event discard = event(OK_WINDOW_EVENT_KEY, 16, 1);
-            discard.modifiers = OK_WINDOW_MODIFIER_CONTROL;
+            discard.modifiers = OK_WINDOW_MODIFIER_CONTROL | (id == TERMINAL ? OK_WINDOW_MODIFIER_SHIFT : 0);
             discard.serial = ++serial;
             deliver(id, discard, 1);
             seat->focus = NONE;

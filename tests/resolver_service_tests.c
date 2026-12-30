@@ -26,7 +26,7 @@ static size_t file_size, file_read_at, file_chunk;
 static int64_t file_reported_size;
 static char file_bytes[RS_HOSTS_BYTES + 2];
 static int socket_exists, socket_kind, socket_mode, socket_uid, socket_gid, socket_links, socket_inode, socket_swap;
-static int connect_error, bind_error, listen_error, mask_value, unlinks, accepted, accept_available;
+static int connect_error, connect_full, bind_error, listen_error, mask_value, unlinks, accepted, accept_available;
 static int peer_uid, peer_gid, peer_pid, peer_short, peer_error;
 static int recv_again, recv_interrupt, peek_interrupt, recv_flags, recv_control, recv_oversize, recv_eof;
 static int send_again, send_interrupt, send_error, send_oversize, send_zero;
@@ -279,6 +279,13 @@ int ok_connect(int fd, const struct ok_sockaddr_un* address, ok_socklen_t size)
         errno = connect_error;
         return -1;
     }
+    if (connect_full)
+    {
+        --connect_full; /* another client is queued */
+        advance(10);
+        errno = EAGAIN;
+        return -1;
+    }
     return 0;
 }
 
@@ -512,6 +519,8 @@ static int t_clock(clockid_t id, struct timespec* value)
     return 0;
 }
 
+#include "idle_clock.h"
+
 static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
     if (daemon_poll_stop == 2)
@@ -525,6 +534,7 @@ static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
     if (daemon_poll_stop)
     {
         assert(timeout == -1 && fds->events == POLLIN);
+        advance(idle_quiet(timeout));
         errno = EIO;
         return -1;
     }
@@ -568,12 +578,41 @@ static ssize_t t_write(int fd, const void* bytes, size_t size)
 #define clock_gettime t_clock
 #define poll t_poll
 #define write t_write
+#include "../apps/lib/publish.h"
 #include "../apps/resolver/hosts.c"
 #include "../apps/resolver/protocol.c"
 #include "../apps/resolver/transport.c"
+
+static char dns_link[16], dns_record[32];
+static int link_error;
+
+static inline ssize_t dns_readlink(const char* path, char* data, size_t size)
+{
+    assert(!strcmp(path, "/run/netd/resolv.conf") && strlen(dns_link) <= size);
+    memcpy(data, dns_link, strlen(dns_link));
+    return (ssize_t)strlen(dns_link);
+}
+
+static int dns_publish(const char* path, const char* data)
+{
+    assert(!strcmp(path, "/run/netd/manual.conf") && strlen(data) < sizeof(dns_record));
+    strcpy(dns_record, data);
+    return 0;
+}
+
+#define readlink dns_readlink
+#define publish_value dns_publish
+#define unlink(path) ((void)(path))
+#define symlink(target, staging) ((void)(target), (void)(staging), 0)
+#define rename(staging, path) ((void)(staging), (void)(path), link_error)
 #define main resolver_daemon_main
 #include "../apps/resolved/main.c"
 #undef main
+#undef readlink
+#undef publish_value
+#undef unlink
+#undef symlink
+#undef rename
 #undef open
 #undef openat
 #undef close
@@ -619,8 +658,8 @@ static void reset(void)
     file_chunk = 0;
     file_path_error = file_path_swap = file_path_kind = file_path_mode_flip = 0;
     set_file(seed, sizeof(seed) - 1);
-    socket_exists = socket_uid = socket_gid = socket_swap = connect_error = bind_error = listen_error = unlinks =
-        accepted = accept_available = 0;
+    socket_exists = socket_uid = socket_gid = socket_swap = connect_error = connect_full = bind_error = listen_error =
+        unlinks = accepted = accept_available = 0;
     socket_kind = 0140000;
     socket_mode = 0666;
     socket_links = 1;
@@ -727,7 +766,13 @@ static void parser_tests(void)
     assert(rs_name_normalize(maximum, 64, name) < 0);
     assert(rs_query_normalize("127.1", 5, name) < 0 && rs_query_normalize("001.2.3.4", 9, name) < 0);
 
-    const char* valid[] = {"OKR1 STATUS\n", "OKR1 LOOKUP localhost\n", "OKR1 LOOKUP 255.0.1.2\n"};
+    const char* valid[] = {
+        "OKR1 DNS auto\n",
+        "OKR1 DNS 192.0.2.53\n",
+        "OKR1 STATUS\n",
+        "OKR1 LOOKUP localhost\n",
+        "OKR1 LOOKUP 255.0.1.2\n"
+    };
     struct rs_request request;
     for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
     {
@@ -744,6 +789,9 @@ static void parser_tests(void)
     const char* folded = "OKR1 LOOKUP LOCALHOST.\n";
     assert(rs_request_parse(folded, strlen(folded), &request) == 1 && !strcmp(request.name, "localhost"));
     const char* bad[] = {
+        "OKR1 DNS 300.1.2.3\n",
+        "OKR1 DNS auto 1\n",
+        "OKR1 DNS 0.0.0.0\n",
         "OKR1 STATUS\r\n",
         "OKR1 STATUS\nx",
         "OKR1 STATUS\nOKR1 STATUS\n",
@@ -1227,7 +1275,7 @@ static void endpoint_tests(void)
             assert(rs_server_open(&server, &table) < 0 && !held && !unlinks);
         }
     }
-    for (unsigned kind = 0; kind < 12; ++kind)
+    for (unsigned kind = 0; kind < 13; ++kind)
     {
         reset();
         socket_exists = 1;
@@ -1273,10 +1321,14 @@ static void endpoint_tests(void)
         }
         if (kind == 11)
         {
-            clock_step = 1000;
+            clock_step = 25000;
+        }
+        if (kind == 12)
+        {
+            clock_step = 2000; /* a slow disk */
         }
         int result = rs_server_open(&server, &table);
-        assert((result == 0) == (kind == 2) && unlinks == (kind == 2));
+        assert((result == 0) == (kind == 2 || kind == 12) && unlinks == (kind == 2 || kind == 12));
         finish(&server);
     }
     reset();
@@ -1445,6 +1497,17 @@ static void client_tests(void)
     feed("OKR1 ERROR errno=2\nEND\n");
     recv_eof = 1;
     assert(!exchange(request, &reply) && reply.operation == RS_ERROR && reply.error == ENOENT && !held);
+    /* Two other clients are ahead: wait for the place in the queue, within the same deadline. */
+    reset();
+    socket_exists = 1;
+    connect_full = 3;
+    feed(status);
+    recv_eof = 1;
+    assert(!exchange(request, &reply) && reply.operation == RS_STATUS && !connect_full && !held);
+    reset();
+    socket_exists = 1;
+    connect_full = 1000;
+    assert(exchange(request, &reply) < 0 && errno == EAGAIN && !output_size && milliseconds == 1100 && !held);
     const uint64_t delays[] = {999, 1000, 1001};
     for (size_t i = 0; i < sizeof(delays) / sizeof(*delays); ++i)
     {
@@ -1647,8 +1710,53 @@ static void cli_entry_tests(void)
     assert(resolver_cli_main(2, status) == 1 && !cli_output_size);
 }
 
+static int configured;
+
+static int apply_change(const struct rs_request* request)
+{
+    assert(request);
+    ++configured;
+    return 0;
+}
+
+static void manual_dns_test(void)
+{
+    struct rs_request request = {.operation = RS_DNS, .name = "192.0.2.4"};
+    strcpy(dns_link, "manual.conf");
+    strcpy(dns_record, "nameserver 192.0.2.3\n");
+    link_error = -1;
+    int result = configure(&request);
+    assert(!result && !strcmp(dns_record, "nameserver 192.0.2.4\n"));
+    strcpy(dns_link, "lease.conf");
+    assert(configure(&request) && !strcmp(dns_link, "lease.conf"));
+}
+
+static void configuration_tests(void)
+{
+    struct rs_server stale;
+    start(&stale, "OKR1 DNS auto\n");
+    peer_uid = 0;
+    recv_eof = 1;
+    stale.configure = apply_change;
+    assert(!step(&stale, 101) && !configured && stale.client.fd < 0);
+    finish(&stale);
+    for (int user = 1; user >= 0; --user)
+    {
+        struct rs_server server;
+        start(&server, "OKR1 DNS auto\n");
+        peer_uid = user;
+        server.configure = apply_change;
+        assert(!step(&server, 101) && !step(&server, 102));
+        const char* expected = user ? "OKR1 ERROR\n" : "OKR1 OK\n";
+        assert(configured == !user && output_size == strlen(expected) && !memcmp(output, expected, output_size));
+        finish(&server);
+    }
+}
+
 int main(void)
 {
+    manual_dns_test();
+    configuration_tests();
     parser_tests();
     hosts_parser_tests();
     file_admission_tests();

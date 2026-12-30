@@ -31,6 +31,14 @@ int main(int argc, char** argv)
     {
         operation = "STATUS";
     }
+    else if (argc == 3 && !strcmp(argv[1], "start"))
+    {
+        operation = "START";
+    }
+    else if (argc == 3 && !strcmp(argv[1], "stop"))
+    {
+        operation = "STOP";
+    }
     else if (argc == 3 && !strcmp(argv[1], "restart"))
     {
         operation = "RESTART";
@@ -61,8 +69,8 @@ int main(int argc, char** argv)
     }
     if (!operation || (service && !nc_name(service, strlen(service))))
     {
-        static const char usage[] =
-            "usage: service-ctl status [SERVICE] | restart SERVICE | state | quiesce | halt | reboot | poweroff\n";
+        static const char usage[] = "usage: service-ctl status [SERVICE] | start SERVICE | stop SERVICE | restart "
+                                    "SERVICE | state | quiesce | halt | reboot | poweroff\n";
         (void)emit(STDERR_FILENO, usage, sizeof(usage) - 1);
         return 2;
     }

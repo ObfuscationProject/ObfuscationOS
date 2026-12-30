@@ -13,7 +13,7 @@ from test_package_manager import ARCH, GREET, build_repo, minimal_exec
 import build_packages
 import build_compositor as wl
 from musl_source import inspect_elf
-import okpkg
+import oap
 import package_seed
 import ports
 import stage_rootfs
@@ -32,7 +32,7 @@ def producer(path, *names):
 
 def approved_keys(test, base, primary=bytes(range(32))):
     policy = base / "keys.json"
-    policy.write_text(json.dumps({role: [hashlib.sha256(okpkg.public_key(secret)).hexdigest()]
+    policy.write_text(json.dumps({role: [hashlib.sha256(oap.public_key(secret)).hexdigest()]
                                   for role, secret in (("primary", primary), ("rotation", bytes(32)))}))
     mock = patch.object(package_seed, "KEYS", policy)
     mock.start()
@@ -43,13 +43,13 @@ def approved_keys(test, base, primary=bytes(range(32))):
 def make_seed(base, arch=ARCH):
     secret = bytes(range(32))
     public = base / "key.pub"
-    public.write_text(okpkg.public_text(okpkg.public_key(secret)))
+    public.write_text(oap.public_text(oap.public_key(secret)))
     rotation = base / "next.pub"
-    rotation.write_text(okpkg.public_text(okpkg.public_key(bytes(32))))
+    rotation.write_text(oap.public_text(oap.public_key(bytes(32))))
     repo = build_repo(base / "seed", secret, 7, GREET, arch=arch)
     catalogue = base / "catalogue.json"
     catalogue.write_text(json.dumps({"track": "test", "minimum_abi": "test-1", "packages": {
-        path.name: producer(path) for path in repo.glob("*.okpkg")}}))
+        path.name: producer(path) for path in repo.glob("*.oap")}}))
     return public, rotation, repo, catalogue
 
 
@@ -91,7 +91,7 @@ class PackageSeed(unittest.TestCase):
 
     def test_host_key_files_and_private_pack_record(self):
         def run(*args, expected=0):
-            result = subprocess.run([sys.executable, "-B", okpkg.__file__, *args], capture_output=True)
+            result = subprocess.run([sys.executable, "-B", oap.__file__, *args], capture_output=True)
             self.assertEqual(result.returncode, expected, result.stderr)
             return result
 
@@ -102,17 +102,17 @@ class PackageSeed(unittest.TestCase):
         (tree / "file").write_bytes(b"payload")
         run("keygen", "--out", key)
         public = key / "signing.pub"
-        self.assertRegex(public.read_bytes(), rb"^okpkg-ed25519-public [a-f0-9]{64}\n$")
+        self.assertRegex(public.read_bytes(), rb"^oap-ed25519-public [a-f0-9]{64}\n$")
         run("pack", "--name", "item", "--version", "1", "--arch", ARCH, "--layout", "store",
-            "--root", tree, "--out", repo / "item-1.okpkg", "--record", record, "--build-root", "/opt/producer")
+            "--root", tree, "--out", repo / "item-1.oap", "--record", record, "--build-root", "/opt/producer")
         producer = json.loads(record.read_bytes())
         self.assertIn("/opt/producer", producer["build_roots"])
-        catalogue.write_text(json.dumps({"packages": {"item-1.okpkg": producer}}))
+        catalogue.write_text(json.dumps({"packages": {"item-1.oap": producer}}))
         run("index", "--repo", repo, "--arch", ARCH, "--serial", "1")
         run("sign", "--repo", repo, "--key", key / "signing.key", "--catalogue", catalogue)
         run("verify", "--repo", repo, "--pub", public)
         raw = self.base / "guest.pub"
-        raw.write_text(okpkg.read_public(public).hex() + "\n")
+        raw.write_text(oap.read_public(public).hex() + "\n")
         for path in (key / "signing.key", raw):
             self.assertIn(b"public key", run("verify", "--repo", repo, "--pub", path, expected=1).stderr)
         for path in repo.iterdir():
@@ -121,12 +121,12 @@ class PackageSeed(unittest.TestCase):
     def test_public_files_and_key_roles(self):
         public, rotation, repo, catalogue = make_seed(self.base)
         out = self.base / "out"
-        generated = okpkg.keygen(self.base / "fixture")
+        generated = oap.keygen(self.base / "fixture")
         fixture = self.base / "fixture/signing.pub"
         secret = fixture.with_suffix(".key")
-        self.assertEqual(okpkg.read_public(fixture), generated)
+        self.assertEqual(oap.read_public(fixture), generated)
         with self.assertRaisesRegex(ValueError, "public key"):
-            okpkg.read_public(secret)
+            oap.read_public(secret)
         args = SimpleNamespace(out=out, arch=ARCH, mode="release", seed=repo, catalogue=catalogue,
                                musl_build=self.base, toolchain=self.base, ppc_clang=None,
                                softfp_build=None, softfp_manifest_sha256=None, bridge_build=None,
@@ -142,7 +142,7 @@ class PackageSeed(unittest.TestCase):
                     build_packages.build(args)
                 self.assertFalse(out.exists())
             args.public_key, args.next_public_key = public, rotation
-            okpkg.write_index(repo, ARCH, 8, bytes([5]) * 32)
+            oap.write_index(repo, ARCH, 8, bytes([5]) * 32)
             with self.assertRaisesRegex(ValueError, "not signed"):
                 build_packages.build(args)
             self.assertFalse(out.exists())
@@ -150,7 +150,7 @@ class PackageSeed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "add .*fingerprint to config/package-keys.json"):
             build_packages.trust(out, public, rotation)
         with self.assertRaisesRegex(ValueError, "no primary"):
-            package_seed.stage(repo, out, [okpkg.read_public(public).hex()], ARCH, catalogue)
+            package_seed.stage(repo, out, [oap.read_public(public).hex()], ARCH, catalogue)
         self.assertFalse(out.exists())
         key, disposable = build_packages.trust(out, None, None)
         self.assertEqual(key["source"], "generated")
@@ -161,15 +161,15 @@ class PackageSeed(unittest.TestCase):
     def test_rotation_can_sign_and_guest_keys_remain_hex(self):
         public, rotation, repo, catalogue = make_seed(self.base)
         key, _ = build_packages.trust(self.base, public, rotation)
-        okpkg.write_index(repo, ARCH, 8, bytes(32))
+        oap.write_index(repo, ARCH, 8, bytes(32))
         seed = package_seed.stage(repo, self.base / "staged", key["trusted"], ARCH, catalogue)
-        self.assertEqual(seed["signer"], okpkg.key_id(okpkg.read_public(rotation)))
+        self.assertEqual(seed["signer"], oap.key_id(oap.read_public(rotation)))
         directory = self.base / "stage/etc/pkg/keys"
         directory.mkdir(parents=True)
         build_packages.stage_keys(self.base, key["trusted"])
         for path in (public, rotation):
-            value = okpkg.read_public(path)
-            self.assertEqual((directory / f"{okpkg.key_id(value)}.pub").read_bytes(), value.hex().encode() + b"\n")
+            value = oap.read_public(path)
+            self.assertEqual((directory / f"{oap.key_id(value)}.pub").read_bytes(), value.hex().encode() + b"\n")
 
     def test_key_policy_rechecked_on_admission(self):
         manifest = product_input(self.base)
@@ -186,10 +186,10 @@ class PackageSeed(unittest.TestCase):
         secret = bytes(range(32))
         key = self.base / "signing.key"
         key.write_text(secret.hex())
-        public = [okpkg.public_key(secret).hex()]
+        public = [oap.public_key(secret).hex()]
         repo = build_repo(self.base / "repo", secret, 7, {"1.0": {
             "files": {"share/source": f"data\0{BUILD_ROOT}/hello.c\0".encode()}}})
-        package = repo / "greet-1.0.okpkg"
+        package = repo / "greet-1.0.oap"
         item = producer(package)
         catalogue = self.base / "catalogue.json"
         sig = repo / "INDEX.sig"
@@ -200,7 +200,7 @@ class PackageSeed(unittest.TestCase):
             catalogue.write_text(json.dumps(records))
             sig.unlink()
             with self.assertRaisesRegex(ValueError, "build directory|build roots"):
-                okpkg.sign_index(repo, key, catalogue)
+                oap.sign_index(repo, key, catalogue)
             self.assertFalse(sig.exists())
             sig.write_bytes(retained)
             with self.assertRaisesRegex(ValueError, "build directory|build roots"):
@@ -209,10 +209,10 @@ class PackageSeed(unittest.TestCase):
     def test_python_recipe_requires_all_sources_and_notices(self):
         version = ports.load()["python"]["version"]
         secret = bytes(range(32))
-        public = [okpkg.public_key(secret).hex()]
+        public = [oap.public_key(secret).hex()]
         files = {"share/licenses/python/" + name: "notice " + name for name in package_seed.PYTHON_NOTICES.values()}
         repo = build_repo(self.base / "repo", secret, 7, {version: {"files": files}}, "python")
-        package = repo / okpkg.package_filename("python", version)
+        package = repo / oap.package_filename("python", version)
         with self.assertRaisesRegex(ValueError, "builder archives"):
             producer(package, "python")
         item = producer(package, "python", "zlib")
@@ -238,11 +238,11 @@ class PackageSeed(unittest.TestCase):
         names = ports.order(descriptors, ["neovim"])
         version = descriptors["neovim"]["version"]
         secret = bytes(range(32))
-        public = [okpkg.public_key(secret).hex()]
+        public = [oap.public_key(secret).hex()]
         files = {"share/licenses/" + name: "notice " + name
                  for name in (*build_neovim.NOTICES, "musl/COPYRIGHT")}
         repo = build_repo(self.base / "repo", secret, 7, {version: {"files": files}}, "neovim")
-        package = repo / okpkg.package_filename("neovim", version)
+        package = repo / oap.package_filename("neovim", version)
         with self.assertRaisesRegex(ValueError, "builder archives"):
             producer(package, *(name for name in names if name != "lua51"))
         item = producer(package, *names)
@@ -259,7 +259,7 @@ class PackageSeed(unittest.TestCase):
             package_seed.inspect(repo, public, ARCH, records)
 
     def test_bridge_recipe_tracks_the_builder(self):
-        package = self.base / "wayland-bridge-1.0.okpkg"
+        package = self.base / "wayland-bridge-1.0.oap"
         package.write_bytes(b"bridge")
         item = bridge_producer(self.base, package)
         item.pop("build_roots")
@@ -273,7 +273,7 @@ class PackageSeed(unittest.TestCase):
     def test_bridge_fixture(self):
         from test_package_manager import make_tree
         secret = bytes(range(32))
-        for arch in okpkg.ARCHES:
+        for arch in oap.ARCHES:
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as work:
                 base = Path(work)
                 build = base / "bridge"
@@ -299,14 +299,14 @@ class PackageSeed(unittest.TestCase):
                 self.assertEqual(result["sha256"], ports.digest(repo / package.name))
                 self.assertEqual(result["exports"], ["bin/wayland-bridge"])
                 catalogue = {"track": "test", "minimum_abi": "test-1", "packages": {package.name: manifest["package"]["producer"]}}
-                seed = package_seed.inspect(repo, [okpkg.public_key(secret).hex()], arch, catalogue)
+                seed = package_seed.inspect(repo, [oap.public_key(secret).hex()], arch, catalogue)
                 self.assertEqual(set(seed["sources"]["ports"]), {"musl", *wl.PORT_NAMES})
                 package.write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "differs"):
                     build_packages.bridge_repository(stage, build, pin, arch, "debug", secret)
 
     def test_manager_elf_admission(self):
-        for arch in okpkg.ARCHES:
+        for arch in oap.ARCHES:
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as work:
                 base = Path(work)
                 manifest = product_input(base, arch)
@@ -350,6 +350,12 @@ class PackageSeed(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "ELF|architecture"):
                     admit()
 
+    def test_store_archive_name(self):
+        self.assertIsNone(package_seed.store_name("lua-1"))
+        with patch.object(oap, "EXTENSION", ".pkg"):
+            self.assertEqual(package_seed.store_name("lua-1.pkg"), "lua")
+            self.assertIsNone(package_seed.store_name("lua-1.oap"))
+
     def test_product_staging(self):
         with tempfile.TemporaryDirectory() as work:
             base = Path(work)
@@ -368,7 +374,7 @@ class PackageSeed(unittest.TestCase):
             release_records.product_seed(root, manifest)
             labels = (root / "etc/pkg/licenses").read_text().splitlines()
             self.assertEqual(len(labels), 2)
-            for archive in (root / "var/pkg/repo").glob("*.okpkg"):
+            for archive in (root / "var/pkg/repo").glob("*.oap"):
                 _, header, data = archive.read_bytes().split(b"\n", 2)
                 digest = hashlib.sha256(data[:int(header.split()[1])]).hexdigest()
                 self.assertIn(f"{digest} GPL-3.0-only", labels)
@@ -387,7 +393,7 @@ class PackageSeed(unittest.TestCase):
             records = json.loads(path.read_bytes())
             for key, arch in ((other, ARCH), (public, "mips64")):
                 with self.assertRaises(ValueError):
-                    package_seed.inspect(repo, [okpkg.read_public(key).hex()], arch, records)
-            records["packages"].pop("greet-1.0.okpkg")
+                    package_seed.inspect(repo, [oap.read_public(key).hex()], arch, records)
+            records["packages"].pop("greet-1.0.oap")
             with self.assertRaisesRegex(ValueError, "source inventory"):
-                package_seed.inspect(repo, [okpkg.read_public(public).hex()], ARCH, records)
+                package_seed.inspect(repo, [oap.read_public(public).hex()], ARCH, records)

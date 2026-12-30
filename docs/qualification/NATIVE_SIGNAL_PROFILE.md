@@ -1,6 +1,6 @@
 # Ordinary bounded signal SDK capability
 
-The distribution requires SDK31 with `native_signal_profile` equal to
+The SDK31 distribution required `native_signal_profile` equal to
 `bounded-bootcpu-v1`, the canonical `OK_NATIVE_SIGNAL_RUNTIME` definition, and
 the existing exact architecture/mode/compiler/artifact checks. A layout ABI
 number alone does not establish a running signal service: earlier SDK31 exports
@@ -20,8 +20,9 @@ Debug and Release exports both carry the capability. Private traces additionally
 require Debug test points. Release exports may not carry private/test-point
 definitions in the canonical defines, C++ flags or assembly flags. MIPS64 must
 also enable its integer-only assembly platform/FPU admission before entering
-compiled hard-float C++. All ten Kernel profiles remain, while ordinary distro
-userland stays x86_64, aarch64, rv64 and loongarch64.
+compiled hard-float C++. The SDK31 run covered ten kernel profiles. At the
+time, distribution userland covered x86_64, aarch64, rv64 and loongarch64.
+The [current distribution](../../README.md#build) covers all ten.
 
 The consumer rejects absent, unknown, disabled or contradictory capabilities;
 duplicate/value-qualified owned macros; C++ flag definitions bypassing the

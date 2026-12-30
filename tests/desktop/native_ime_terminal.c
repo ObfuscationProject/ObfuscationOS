@@ -11,6 +11,8 @@ int window_ioctl(int fd, unsigned long command, void* record);
 #include "../../apps/gui/terminal/main.c"
 #undef main
 #undef ioctl
+#include "../idle_clock.h"
+
 #include <assert.h>
 
 static int reports, interval, watched;
@@ -238,6 +240,7 @@ int main(void)
     failure = 0;
     timer(&term);
     assert(!interval && !term.queue_length && !term.pending_length && arrived("你b"));
+    idle_quiet(interval ? interval : -1);
 
     /* A key without converted text is no second conversion: it goes behind. */
     failure = EAGAIN;

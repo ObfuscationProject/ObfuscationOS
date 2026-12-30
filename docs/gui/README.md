@@ -1,4 +1,11 @@
-# Workspace GUI
+# Workspace GUI (renderer fixture)
+
+This page covers the [frozen renderer](../GUI.md) from
+[decision 0002](../decisions/0002-desktop-moves-to-user-space.md).
+For the installed desktop see the [user guide](../USER_GUIDE.md)
+and the [desktop applications](../DESKTOP_APPS.md).
+
+## Renderer fixture
 
 The compositor uses a 480 x 270 logical framebuffer, displayed at 960 x 540. Kernel
 `ok/gui/theme.hpp` defines the shared light, cool-gray and blue tokens;
@@ -16,7 +23,7 @@ The desktop supports Terminal, Settings, Tasks, Notes, Files and About:
 - Files navigates directories, previews text, and supports J/K, Enter and Back/Escape.
 
 File operations enforce the selected session's POSIX permissions. Notes use
-`/tmp/notes-root.txt` or `/tmp/notes-user.txt` with mode 0600; this is temporary storage,
+`/tmp/notes-root/note.txt` or `/tmp/notes-user/note.txt` with mode 0600; this is temporary storage,
 not persistent storage across reboot. Text uses the existing ASCII bitmap font.
 
 These application views are currently rendered and handled by the prelinked OS
@@ -25,7 +32,7 @@ an unrelated scheduled process. Their process records and ELF validation do not
 mean their GUI code executes in an isolated user address space. The Terminal
 window runs a bounded command handler; it is separate from the native `oksh`
 console program. Native user execution through `/init` is a separate runtime path.
-The native `notes` command defaults to `/tmp/notes.txt`; pass a GUI note's path
+The native `notes` command defaults to `/home/notes.txt`; pass a GUI note's path
 explicitly to access the same document.
 
 ## Reproduce screenshots
@@ -48,14 +55,14 @@ Keep hosted model checks separate from QEMU hardware and native user-program tes
 
 ## Visual QA
 
-The checked-in screenshots were produced by the hosted fixture, using the production
+The checked-in screenshots were produced by the hosted fixture, using the fixture
 compositor and OS modules. Two visual review rounds checked all nine screens. The
 reviews caught and fixed a keyboard-login resize event swallowing the first dock
 click, and paragraph rendering skipping the first character after a blank line.
 Further checks verified text contrast, clipping, the note caret, the shared window
 chrome, launcher labels and the saved-file result.
 
-![Production GUI overview](screenshots/overview.png)
+![Fixture GUI overview](screenshots/overview.png)
 
 The native `oksh` currently uses the serial console. Desktop keyboard input is
 routed only to GUI views; text entered in Notes is never also sent to that shell.
@@ -67,7 +74,7 @@ The hosted overview is complemented by an actual QEMU framebuffer/input check:
 
 ```sh
 python3 tests/gui/capture_qemu.py --arch x86_64 --qemu /usr/bin/qemu-system-x86_64 \
-  --kernel build/x86_64/release/distro/kernel.bin \
+  --kernel build/x86_64/release/fixtures/system-gui/distro/kernel.bin \
   --rootfs build/x86_64/release/rootfs.simplefs.img --out build/qemu-gui
 ```
 

@@ -1,4 +1,4 @@
-"""Independent raw ext4/statx oracle for explicit SDK31 user fixture policies."""
+"""Independent raw ext4/statx oracle for explicit SDK user fixture policies."""
 import re
 import struct
 from linux_stat_image import ABSENT_PATHS, CONTENT, EPOCHS, HOLE_SIZE, Image, NANOSECONDS, PATHS

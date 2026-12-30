@@ -14,7 +14,7 @@ enum
     LOCK_MS = 30000
 };
 static struct ok_account_store admin = {.directory = -1};
-static struct ok_users_store users = {.directory = -1};
+static struct ok_users_store users;
 
 enum
 {
@@ -78,6 +78,7 @@ static const char* rotate(uint32_t uid, const struct ad_message* m)
     {
         return "policy";
     }
+    users.directory = -1;
     int known = select_user(&lock, uid, name, &checked);
     release(&lock);
     if (known < 0)

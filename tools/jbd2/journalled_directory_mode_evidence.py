@@ -4,6 +4,7 @@ Calling this parser with synthetic records is a model test, not guest execution.
 The outer runner must additionally bind SDK, ELF, QEMU process and final exit.
 """
 import re
+from native_support import MODULE_ABI
 import struct
 from admit_linux_fixture import checksum
 from journalled_mode_image import extract_volume, inode_metadata
@@ -19,13 +20,13 @@ PATTERNS = {
     'inode': re.compile(r'JDMODE_INODE io=' + NUMBER + r' inode=' + NUMBER + r' mode=' + NUMBER +
                         r' uid=' + NUMBER + r' gid=' + NUMBER + r' ctime_sec=' + NUMBER +
                         r' ctime_nsec=' + NUMBER + r' version=' + NUMBER),
-    'fixture_begin': re.compile(r'JDMODE_FIXTURE_BEGIN scope=actual-musl-user-mode sdk=31 sdk-only=1 uid=' + NUMBER + r' clock=(in-range|negative)'),
+    'fixture_begin': re.compile(rf'JDMODE_FIXTURE_BEGIN scope=actual-musl-user-mode sdk={MODULE_ABI} sdk-only=1 uid=' + NUMBER + r' clock=(in-range|negative)'),
     'storage': re.compile(r'JDMODE_STORAGE virtio=1 policy=maintained-noatime aliases=2 root=archive clock=administrator-software'),
     'credentials': re.compile(r'JDMODE_CREDENTIALS uid=' + NUMBER + r' euid=' + NUMBER + r' gid=' + NUMBER +
                               r' egid=' + NUMBER + r' before-entry=1 personality=linux'),
     'fixture_pass': re.compile(r'JDMODE_FIXTURE_PASS uid=' + NUMBER + r' exit=0 reaped=1 personality=linux epoch=' +
                                NUMBER + r' writes=' + NUMBER + r' flushes=' + NUMBER),
-    'user_begin': re.compile(r'JDMODE_USER_BEGIN uid=' + NUMBER + r' sdk=31 scope=actual-musl-syscalls'),
+    'user_begin': re.compile(r'JDMODE_USER_BEGIN uid=' + NUMBER + r' scope=actual-musl-syscalls'),
     'user_pass': re.compile(r'JDMODE_USER_PASS uid=' + NUMBER + r' operations=' + NUMBER + r' checks=' + NUMBER),
     'snapshot': re.compile(r'LINUX_CHMOD_SNAPSHOT name=journal-child hex=([0-9a-f]{512})'),
 }

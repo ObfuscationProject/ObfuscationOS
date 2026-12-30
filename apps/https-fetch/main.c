@@ -50,27 +50,8 @@ static int dial(const struct np_url* url, uint64_t deadline)
     {
         return -1;
     }
-    for (size_t i = 0; i < resolved.count; ++i)
-    {
-        struct sockaddr_storage address;
-        socklen_t size = net_sockaddr(&resolved.addresses[i], url->port, &address);
-        int fd = socket(address.ss_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (fd < 0)
-        {
-            continue;
-        }
-        int error = 0;
-        socklen_t length = sizeof(error);
-        if (!net_set_nonblocking(fd)
-            && (!connect(fd, (struct sockaddr*)&address, size)
-                || (errno == EINPROGRESS && net_wait(fd, POLLOUT, deadline, NULL) == 1
-                    && !getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) && !error)))
-        {
-            return fd;
-        }
-        close(fd);
-    }
-    return -1;
+    size_t chosen;
+    return net_connect(&resolved, url->port, deadline, &chosen);
 }
 
 static int retry(int fd, int result, uint64_t deadline)

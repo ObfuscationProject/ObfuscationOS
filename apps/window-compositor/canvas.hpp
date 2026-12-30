@@ -2,6 +2,8 @@
 // Free of the kernel and of libc, so the hosted model runs the same code.
 #pragma once
 
+#include "../../lib/gui/theme.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -68,6 +70,12 @@ public:
 
     void add(Rect area)
     {
+        insert(area, true);
+    }
+
+private:
+    void insert(Rect area, bool split)
+    {
         area = area.intersection(bounds_);
         if (area.empty())
         {
@@ -79,14 +87,24 @@ public:
             {
                 return;
             }
-            // Together they are no larger than apart: one is as good as two.
             const auto both = rects_[i].around(area);
-            if (both.area() <= rects_[i].area() + area.area())
+            const auto overlap = rects_[i].intersection(area);
+            if (both.area() == rects_[i].area() + area.area() - overlap.area())
             {
                 area = both;
                 rects_[i] = rects_[--count_];
                 i = 0;
                 continue;
+            }
+            // Keep the two exposed strips of a diagonal move separate.
+            if (split && !overlap.empty() && count_ + 4 <= capacity)
+            {
+                int right = overlap.x + overlap.width, bottom = overlap.y + overlap.height;
+                insert({area.x, area.y, area.width, overlap.y - area.y}, false);
+                insert({area.x, bottom, area.width, area.y + area.height - bottom}, false);
+                insert({area.x, overlap.y, overlap.x - area.x, overlap.height}, false);
+                insert({right, overlap.y, area.x + area.width - right, overlap.height}, false);
+                return;
             }
             ++i;
         }
@@ -102,12 +120,13 @@ public:
             }
             area = rects_[best].around(area);
             rects_[best] = rects_[--count_];
-            add(area);
+            insert(area, false);
             return;
         }
         rects_[count_++] = area;
     }
 
+public:
     void add_everything()
     {
         rects_[0] = bounds_;
@@ -243,6 +262,29 @@ constexpr void draw_mask(
 
 // A rectangle with rounded top corners and, with `bottom`, bottom corners. The
 // corners' pixels blend by coverage (8 by 8 samples).
+constexpr std::uint32_t corner_coverage(int radius, int column, int row)
+{
+    std::uint32_t inside = 0;
+    for (int sample = 0; sample < 64; ++sample)
+    {
+        const int dx = 16 * (radius - column) - 1 - 2 * (sample % 8);
+        const int dy = 16 * (radius - row) - 1 - 2 * (sample / 8);
+        inside += dx * dx + dy * dy <= 256 * radius * radius;
+    }
+    return inside * 255 / 64;
+}
+
+template <int Radius>
+inline constexpr auto corners = []
+{
+    std::array<std::uint8_t, Radius * Radius> mask{};
+    for (int i = 0; i < Radius * Radius; ++i)
+    {
+        mask[i] = corner_coverage(Radius, i % Radius, i / Radius);
+    }
+    return mask;
+}();
+
 inline void fill_round(const Canvas& canvas, std::uint32_t colour, const Rect& area, int radius, bool bottom)
 {
     if (area.intersection(canvas.clip).empty())
@@ -271,14 +313,12 @@ inline void fill_round(const Canvas& canvas, std::uint32_t colour, const Rect& a
     {
         for (int column = 0; column < radius; ++column)
         {
-            std::uint32_t inside = 0;
-            for (int sample = 0; sample < 64; ++sample)
-            {
-                const int dx = 16 * (radius - column) - 1 - 2 * (sample % 8);
-                const int dy = 16 * (radius - row) - 1 - 2 * (sample / 8);
-                inside += dx * dx + dy * dy <= 256 * radius * radius;
-            }
-            const std::uint32_t coverage = inside * 255 / 64;
+            const auto coverage = radius == OK_THEME_RADIUS_WINDOW
+                                      ? corners<OK_THEME_RADIUS_WINDOW>[row * radius + column]
+                                  : radius == 6 ? corners<6>[row * radius + column]
+                                  : radius == 4 ? corners<4>[row * radius + column]
+                                  : radius == 3 ? corners<3>[row * radius + column]
+                                                : corner_coverage(radius, column, row);
             const int left = area.x + column;
             const int right = area.x + area.width - 1 - column;
             blend(left, area.y + row, coverage);

@@ -21,7 +21,7 @@ xmake wayland-bridge-build --arch="$ARCH" --mode=debug --musl-build="$MUSL" \
 
 Add the compositor build's --ppc-clang or --softfp-build and
 --softfp-manifest-sha256 as appropriate. BUILD must be new. The result
-is wayland-bridge-1.0.okpkg and its hash in manifest.json. Keep the manifest
+is wayland-bridge-1.0.oap and its hash in manifest.json. Keep the manifest
 private. Its `package.producer` record supplies the signing catalogue with
 all six port pins, musl, notice hashes and local build paths. Use the
 [repository signing and installation procedure](../../docs/PACKAGES.md)

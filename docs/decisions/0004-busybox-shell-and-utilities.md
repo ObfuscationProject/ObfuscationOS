@@ -52,6 +52,7 @@ ELF per profile instead of two.
 - `wlterm` runs `/bin/sh`. On the serial pts, enter `sh -i` at the
   `oksh>` prompt. Keep the native login shell until ash signal delivery,
   job control and logout have been qualified in guests. Rescue stays native.
-- The system editor is now Vim on all ten musl profiles. `/bin/vi`,
-  `/bin/view` and `/bin/vimdiff` link to Vim. BusyBox omits its vi applet.
+- Vim is installed by default on all ten musl profiles. `/bin/view`
+  and `/bin/vimdiff` link to it. `/bin/vi` is always BusyBox's vi. An image staged without
+  `--vim_build` is the minimal one: it has no `vim`.
   See [the port recipe](../../ports/README.md#system-vim).

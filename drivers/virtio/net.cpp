@@ -8,8 +8,10 @@
 #include "net_receive.hpp"
 #include "net_shutdown.hpp"
 #include "probe.hpp"
+#include "traffic.hpp"
 #include "transport.hpp"
 
+#include <atomic>
 #include <utility>
 
 namespace os::drivers
@@ -19,7 +21,7 @@ namespace
 using namespace ok;
 using namespace net_detail;
 constexpr usize header_size = 12, frame_capacity = 1514;
-constexpr u32 mac_feature = 1u << 5;
+constexpr u32 mac_feature = 1u << 5, status_feature = 1u << 16;
 // Reset handshakes poll a register a live device updates at once. Transmit
 // completions wait for the host network backend and use
 // detail::request_deadline_ns.
@@ -54,11 +56,23 @@ VirtioNetDevice* owner{};
 // another device raised on a shared line does neither.
 constinit NetworkEvents network_events{};
 constinit detail::DeviceSignal signalled{};
+// A configuration change not yet read. Acknowledging the device forgets its cause.
+constinit std::atomic<u32> configuration_changed{};
 // The driver's rings (kernel rank device, class A): the TX and RX ledgers and
 // the copied RX queue. A ring operation holds it for memory work and device
 // register access only, never across a wait; bottom halves take nothing here.
 constinit smp::RankedSpinLock<smp::LockRank::device> device_lock{};
 using DeviceGuard = smp::RankedSpinLock<smp::LockRank::device>::Guard;
+
+u32 acknowledge()
+{
+    const auto cause = transport.acknowledge();
+    if (cause & 2)
+    {
+        configuration_changed.store(1, std::memory_order_release);
+    }
+    return cause;
+}
 
 u16 used_index(Queue& queue)
 {
@@ -106,7 +120,7 @@ Status publish(Queue& queue, u16 id, bool writable)
 
 void VirtioNetDevice::serve_interrupt(void*, interrupt::IrqLine)
 {
-    if (!transport.acknowledge())
+    if (!acknowledge())
     {
         return;
     }
@@ -176,10 +190,14 @@ Status VirtioNetDevice::start()
             rx = {};
             tx = {};
             received.reset();
-            if (auto features = virtio::negotiate_features(transport, mac_feature, mac_feature); !features)
+            const auto features = virtio::negotiate_features(transport, mac_feature | status_feature, mac_feature);
+            if (!features)
             {
                 return features.status();
             }
+            reports_carrier_ = features.value() & status_feature;
+            carrier_ = true;
+            configuration_changed.store(1, std::memory_order_relaxed);
             if (!transport.configuration().load(0, mac_) || (mac_[0] & 1) || mac_ == std::array<u8, 6>{})
             {
                 return Status::fault("Virtio net MAC is unstable or invalid");
@@ -320,6 +338,7 @@ Result<u16> VirtioNetDevice::submit_transmit_locked(std::span<const std::byte> f
         retired_ = true;
         return Status::fault("Virtio net notification unavailable");
     }
+    network_bytes.add(frame.size());
     return id;
 }
 
@@ -348,9 +367,32 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
     auto result = poll_transmit_locked(budget);
     if (result && result.value() && !network_events.bound())
     {
-        transport.acknowledge();
+        acknowledge();
+    }
+    if (result)
+    {
+        sample_carrier();
     }
     return result;
+}
+
+// Reading the configuration leaves the guest, so only after a change, or
+// always where no interrupt could announce one.
+void VirtioNetDevice::sample_carrier()
+{
+    if (!reports_carrier_ || (!configuration_changed.exchange(0, std::memory_order_acq_rel) && network_events.bound()))
+    {
+        return;
+    }
+    std::array<u16, 1> status{};
+    if (transport.configuration().load(6, status))
+    {
+        carrier_ = status[0] & 1;
+    }
+    else
+    {
+        configuration_changed.store(1, std::memory_order_relaxed);
+    }
 }
 
 Result<usize> VirtioNetDevice::poll_transmit_locked(usize budget)
@@ -543,11 +585,12 @@ Result<usize> VirtioNetDevice::poll_receive_locked(usize budget)
             retired_ = true;
             return completed.status();
         }
+        network_bytes.add(size);
         ++adopted;
     }
     if (adopted && !network_events.bound())
     {
-        transport.acknowledge();
+        acknowledge();
     }
     return adopted;
 }

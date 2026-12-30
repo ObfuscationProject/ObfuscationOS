@@ -5,6 +5,7 @@
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
+#include "../time/zone.h"
 #include "launch.h"
 
 #include <errno.h>
@@ -21,12 +22,28 @@
 
 static void close_except(int keep, int other, int audio)
 {
-    for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
+    /* A child has a private table. Close the gaps between the inherited
+     * channels, including the usually empty tail, before changing identity. */
+    const int inherited[] = {keep, other, audio};
+    for (int first = 3; first < OK_SDK_MAX_PROCESS_FDS;)
     {
-        if (fd != keep && fd != other && fd != audio)
+        int next = OK_SDK_MAX_PROCESS_FDS;
+        for (unsigned i = 0; i < sizeof(inherited) / sizeof(inherited[0]); ++i)
         {
-            close(fd);
+            if (inherited[i] >= first && inherited[i] < next)
+            {
+                next = inherited[i];
+            }
         }
+        if (first < next && ok_syscall6(OK_SYS_CLOSE_RANGE, first, next - 1, 0, 0, 0, 0) != 0)
+        {
+            /* Even a partial failure must leave no extra descriptor open. */
+            for (int fd = first; fd < next; ++fd)
+            {
+                close(fd);
+            }
+        }
+        first = next + 1;
     }
 }
 
@@ -81,8 +98,8 @@ static int become(uint32_t uid, uint32_t gid)
 
 struct environment
 {
-    char text[14][160];
-    char* list[15];
+    char text[18][160];
+    char* list[19];
     unsigned count;
 };
 
@@ -216,6 +233,17 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     set(&e, "PATH", "/bin:/usr/pkg/bin");
     set(&e, "SHELL", "/bin/sh");
     set(&e, "LANG", "C.UTF-8");
+    int settings = open("/etc/okgui/settings.conf", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (settings >= 0)
+    {
+        char line[15];
+        if (read(settings, line, sizeof(line)) == sizeof(line) && ts_checkpoint_zone(line, sizeof(line)) >= 0
+            && line[10] == '1')
+        {
+            set(&e, "OK_KEYBOARD", "gb");
+        }
+        close(settings);
+    }
     set(&e, "XDG_RUNTIME_DIR", runtime);
 #ifdef SESSIOND_NATIVE
     set(&e, "OK_DESKTOP", l->display);

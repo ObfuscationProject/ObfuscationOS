@@ -1,3 +1,4 @@
+#include "../../apps/gui/local_clock.h"
 #include "../../apps/gui/screenshot/shot.h"
 #include "../../lib/image/png_encode.h"
 
@@ -29,19 +30,21 @@ size_t gui_text_offset_at(gui_fontset* fonts, const char* text, size_t length, i
 int main(int argc, char** argv)
 {
     assert(argc == 2);
+    gui_shortcuts keys;
+    gui_shortcuts_parse(&keys, "");
     gui_key key = {.pressed = 1, .code = 99};
-    assert(shot_shortcut(&key) == SHOT_SCREEN);
+    assert(shot_shortcut(gui_shortcut(&keys, &key)) == SHOT_SCREEN);
     key.mods = GUI_MOD_SHIFT;
-    assert(shot_shortcut(&key) == SHOT_AREA);
+    assert(shot_shortcut(gui_shortcut(&keys, &key)) == SHOT_AREA);
     key.mods = GUI_MOD_ALT | GUI_MOD_CAPS;
-    assert(shot_shortcut(&key) == SHOT_WINDOW);
+    assert(shot_shortcut(gui_shortcut(&keys, &key)) == SHOT_WINDOW);
     key.pressed = 2;
-    assert(!shot_shortcut(&key));
+    assert(!shot_shortcut(gui_shortcut(&keys, &key)));
     key.pressed = 0;
-    assert(!shot_shortcut(&key));
+    assert(!shot_shortcut(gui_shortcut(&keys, &key)));
     key.pressed = 1;
     key.mods = GUI_MOD_CTRL;
-    assert(!shot_shortcut(&key));
+    assert(!shot_shortcut(gui_shortcut(&keys, &key)));
 
     enum
     {
@@ -57,7 +60,9 @@ int main(int argc, char** argv)
             pixels[i] = 0xff000000u | (i * 123456789u ^ (i >> 2));
         }
     }
-    struct shot_image image = {.width = W, .height = H, .pixels = pixels, .when = 1704067200};
+    struct shot_image image = {.width = W, .height = H, .pixels = pixels};
+    struct gui_clock clock = {0};
+    assert(gui_local_time(&clock, 1704067200, &image.when));
     assert(png_encode(pixels, 1, 1, 0, &image.png, &image.length) == EINVAL);
     assert(png_encode(pixels, 8193, 1, 8193, &image.png, &image.length) == EOVERFLOW);
     assert(shot_save(&image, argv[1]) == EINVAL);

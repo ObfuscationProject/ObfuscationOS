@@ -3,12 +3,14 @@
 #include "native/window.h"
 #include "shell.h"
 
+#include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <assert.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <string.h>
 
 static gui_shell* shell;
 static gui_layer* overlay;
@@ -48,6 +50,11 @@ static void send_event(unsigned type, unsigned window, unsigned serial, int a, i
 
 int __wrap_open(const char* name, int flags, ...)
 {
+    if (strcmp(name, "/dev/windows"))
+    {
+        errno = ENOENT;
+        return -1;
+    }
     assert(!socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, channel));
     return channel[1];
 }

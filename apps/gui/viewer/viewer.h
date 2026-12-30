@@ -3,6 +3,8 @@
 #include "../../../lib/image/image.h"
 #include "gui.h"
 
+#include <stdatomic.h>
+
 enum viewer_action
 {
     PREVIOUS,
@@ -42,5 +44,5 @@ void viewer_button(viewer* v, int x, int y, unsigned button, int pressed);
 void viewer_motion(viewer* v, int x, int y);
 void viewer_wheel(viewer* v, int x, int y, int steps);
 void viewer_cancel(viewer* v);
-int viewer_neighbor(char path[VIEWER_PATH], int direction);
+int viewer_neighbor(char path[VIEWER_PATH], int direction, const atomic_int* cancelled);
 #endif

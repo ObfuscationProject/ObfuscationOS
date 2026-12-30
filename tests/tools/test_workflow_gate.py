@@ -110,7 +110,7 @@ class DesktopWorkflowTests(unittest.TestCase):
                 at[0] = 0
             elif name == "down":
                 at[0] = min(at[0] + 1, len(rows) - 1)
-                if keys.count("down") == 1:  # a new sample: 100 is the first row now
+                if keys.count("down") == 2:  # a new sample: 100 is the first row now
                     rows.insert(0, rows.pop())
                     at[0] += 1
         saved = day.tasks_tap, day.tasks_state

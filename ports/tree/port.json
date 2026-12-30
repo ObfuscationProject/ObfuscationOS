@@ -1,0 +1,18 @@
+{
+  "name": "tree",
+  "version": "2.2.1",
+  "archive": "tree-2.2.1.tar.gz",
+  "url": "https://github.com/Old-Man-Programmer/tree/archive/refs/tags/2.2.1.tar.gz",
+  "sha256": "5caddcbca805131ff590b126d3218019882e4ca10bc9eb490bba51c05b9b3b75",
+  "license": "GPL-2.0-or-later",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Directory listing, linked statically against musl. Pin from ports4 SHA256SUMS. Verify against upstream before qualification."
+}

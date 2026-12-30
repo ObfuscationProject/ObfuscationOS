@@ -1,9 +1,12 @@
 # Native positive-target process signals
 
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_process_signals.c` exercises the SDK29 private Linux-personality
 process-shared signal implementation on all ten kernel profiles: x86_64, i386,
-aarch64, arm32, rv32, rv64, loongarch64, mips, mips64 and ppc. This test matrix does
-not change the four public ObfuscationOS distribution architectures.
+aarch64, arm32, rv32, rv64, loongarch64, mips, mips64 and ppc.
 
 `tools/qualify_native_process_signals.py` consumes one explicit architecture/mode
 Kernel SDK, pinned musl sysroot and source inventory. It does not compile kernel

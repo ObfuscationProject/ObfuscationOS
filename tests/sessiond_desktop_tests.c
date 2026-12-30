@@ -2,6 +2,8 @@
  * kernel, the programs' starts and the clock are stand-ins; the channels to
  * the programs are real. scope=model: no kernel, no guest. */
 #define _GNU_SOURCE
+#include "idle_clock.h"
+
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -206,6 +208,10 @@ long ok_syscall_ret(long result)
 
 long ok_syscall6(long op, long job, long b, long c, long d, long e, long f)
 {
+    if (op == OK_SYS_CLOSE_RANGE)
+    {
+        return -ENOSYS; /* Exercise the individual closes in a real child. */
+    }
     CHECK(op == OK_SYS_JOB_FORK && job == 72 && !b && !c && !d && !e && !f);
     return fork();
 }
@@ -304,12 +310,23 @@ int ok_listen(int fd, int backlog)
 /* The compositor's list of owners. */
 static int pending_fd = -1, shot_peer = -1, owner_fd = -1, owner_uid = OK_SYSTEM_DISPLAY_UID;
 
+struct fault_queue fault_log = {.fd = -1};
 static int log_peer = -1;
+static int log_busy;
+
+ssize_t st_receive(int fd, void* data, size_t size)
+{
+    return read(fd, data, size);
+}
 
 int st_connect_to(const char* path)
 {
     int pair[2];
     CHECK(!strcmp(path, LG_PATH));
+    if (log_busy)
+    {
+        return refuse(EAGAIN);
+    }
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
     CHECK(log_peer < 0);
     log_peer = pair[1];
@@ -456,11 +473,19 @@ static void logged(void)
     unsigned char frame[LG_FRAME];
     size_t size;
     const char expected[] = "desktop fault app=editor signal=11";
+    CHECK(log_peer < 0 && fault_log.count == 1);
+    fault_step(now, 0);
+    struct pollfd fd;
+    CHECK(fault_poll(&fd) && fd.events == POLLIN);
     ssize_t n = read(log_peer, frame, sizeof(frame));
     CHECK(n > 0 && lg_request(frame, (size_t)n, &size) == 1);
     CHECK(size == sizeof(expected) - 1 && !memcmp(frame + LG_HEADER, expected, size));
+    CHECK(write(log_peer, "OKL1 OK 0000000000000001\n", 25) == 25);
     close(log_peer);
     log_peer = -1;
+    CHECK(poll(&fd, 1, 0) == 1);
+    fault_step(now, fd.revents);
+    CHECK(!fault_log.count && !fault_poll(&fd));
 }
 
 static void notified(int fd)
@@ -565,6 +590,9 @@ static void test_session(void)
     CHECK(starts == before && no_engine);
 
     /* One deadline for ten idle minutes, with no intermediate polls. */
+    struct idle_clock idle = {0};
+    CHECK(idle_wait(&idle, dt_timeout(-1, session.active)));
+    CHECK(idle.elapsed == IDLE_MS && idle.wakes == 1);
     CHECK(dt_timeout(-1, now) == (int)(session.active + 600000 - now));
     CHECK(dt_timeout(300, now) == 300);
 
@@ -578,10 +606,32 @@ static void test_session(void)
     close(child.far);
     step(&launch);
     CHECK(heard(channel) == '+');
+    /* The launch record decides the sender, even for a forged name. */
+    struct native_command who = {.action = NATIVE_IDENTIFY, .shot = (uint32_t)child.pid, .id = "forged"};
+    struct native_fault identity;
+    for (int i = 0; i < 2; ++i)
+    {
+        CHECK(write(channel, &who, sizeof(who)) == sizeof(who));
+        step(&launch);
+        CHECK(read(channel, &identity, sizeof(identity)) == sizeof(identity));
+        CHECK(identity.tag == '?' && !strcmp(identity.id, i ? "" : "editor"));
+        who.shot = 0;
+    }
     CHECK(!dt_exited(child.pid, SIGSEGV | 128, now));
-    logged();
+    log_busy = 1;
+    fault_step(now, 0);
     step(&launch);
     notified(channel);
+    CHECK(log_peer < 0 && fault_log.count == 1);
+    log_busy = 0;
+    now += FAULT_RETRY_MS;
+    fault_step(now, 0);
+    CHECK(log_peer >= 0);
+    close(log_peer);
+    log_peer = -1;
+    fault_step(now, POLLHUP);
+    now += FAULT_RETRY_MS;
+    logged();
     const int quiet[] = {0, 1 << 8, 139 << 8, SIGINT, SIGHUP, SIGTERM, SIGKILL, SIGPIPE};
     for (unsigned i = 0; i < sizeof(quiet) / sizeof(quiet[0]); ++i)
     {
@@ -639,6 +689,22 @@ static void test_session(void)
         command(channel, NATIVE_RUN, bad[i]);
         CHECK(heard(channel) == '-' && starts == before);
     }
+    command(channel, NATIVE_DOCUMENT, "file.txt");
+    CHECK(heard(channel) == '-' && starts == before);
+    invalid = (struct native_command){.action = NATIVE_DOCUMENT, .id = "terminal", .exec = "/home/a b.txt"};
+    CHECK(write(channel, &invalid, sizeof(invalid)) == sizeof(invalid));
+    step(&launch);
+    CHECK(heard(channel) == '-' && starts == before);
+    command(channel, NATIVE_DOCUMENT, "/home/a b.txt");
+    CHECK(
+        starts == before + 1 && child.arguments == 2 && !strcmp(child.program, "/bin/wledit")
+        && !strcmp(child.argument, "/home/a b.txt")
+    );
+    close(child.far);
+    step(&launch);
+    CHECK(heard(channel) == '+');
+    CHECK(!dt_exited(child.pid, 0, now));
+    before = starts;
     command(channel, NATIVE_RUN, SHOT_PROGRAM " 1");
     CHECK(heard(channel) == '-' && starts == before);
     command(channel, NATIVE_RUN, SHOT_PROGRAM);

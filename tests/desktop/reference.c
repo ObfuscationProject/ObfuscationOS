@@ -13,7 +13,7 @@
  *   frame N CONSUMED VIEW DIGEST FOCUS SELECT   every presented frame (SELECT: L,C-L,C or -)
  * or
  *   editor WIDTH HEIGHT FONT_SIZE         then
- *   open PATH_HEX, language N (1: Chinese)
+ *   open PATH_HEX, language N (1: Chinese), recent OFFSET PATH_HEX for each saved position
  *   load RESULT DATA_HEX|-  /  save RESULT     file results, in order
  *   key CODE MODS PRESSED / button B PRESSED X Y / wheel S X Y
  *   motion X Y / cancel / blur / close / paste HEX|- / pastefail ERRNO
@@ -24,10 +24,12 @@
  *   viewer WIDTH HEIGHT FONT_SIZE, open PATH_HEX, language N, sample HEX (fixture), events and frames
  * or
  *   files WIDTH HEIGHT FONT_SIZE, open PATH_HEX, language N, list RESULT DATA_HEX|-,
- *   op RESULT (copy, rename, remove, mkdir, open), events and frames as above
+ *   reveal NAME_HEX, place INDEX PATH_HEX, cwd PATH_HEX, progress PERCENT,
+ *   batch NEXT DONE KEPT GONE LEFT NAME_HEX, owner UID MODE BYTES,
+ *   preview COUNT, member DIRECTORY SIZE NAME_HEX, op RESULT, events and frames as above
  * or
  *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source), language N,
- *   size RESULT N, read RESULT DATA_HEX|-, select S, tick, events and frames
+ *   size RESULT N [STAMP], read RESULT DATA_HEX|-, select S, tick, events and frames
  * or
  *   packages WIDTH HEIGHT FONT_SIZE TITLE_HEX, language N, sample HEX per record, select STATUS and frames
  * or
@@ -574,22 +576,28 @@ static int replay_op(void* context)
     return line && sscanf(line, "%d", &result) == 1 ? result : EIO;
 }
 
-static int replay_copy(void* c, const char* a, const char* b)
+/* The worker callback takes only the request. There is one Files window per script. */
+static struct replay file_results;
+
+static void replay_execute(files_request* request)
 {
-    (void)a, (void)b;
-    return replay_op(c);
+    request->error = replay_op(&file_results);
 }
 
-static int replay_rename(void* c, const char* a, const char* b)
+static int replay_name(const char* hex, char* name, size_t capacity)
 {
-    (void)a, (void)b;
-    return replay_op(c);
-}
-
-static int replay_remove(void* c, const char* a, int d)
-{
-    (void)a, (void)d;
-    return replay_op(c);
+    unsigned char* bytes;
+    size_t size;
+    if (unhex(hex, &bytes, &size))
+    {
+        return -1;
+    }
+    if (size < capacity)
+    {
+        memcpy(name, bytes, size + 1);
+    }
+    free(bytes);
+    return size < capacity ? 0 : -1;
 }
 
 static int replay_mkdir(void* c, const char* a)
@@ -606,7 +614,6 @@ static int replay_open(void* c, const char* a)
 
 static int replay_list(void* context, const char* path, files_entry** entries, size_t* count)
 {
-    (void)path;
     unsigned char* bytes;
     size_t length;
     int result = result_and_payload(context, "list", &bytes, &length);
@@ -626,15 +633,30 @@ static int replay_list(void* context, const char* path, files_entry** entries, s
         char kind;
         unsigned long long size;
         int name_at = 0;
-        if (sscanf(line, "%c %llu %n", &kind, &size, &name_at) >= 2 && name_at)
+        if (sscanf(line, "%c %llu%n", &kind, &size, &name_at) == 2 && line[name_at] == ' ')
         {
+            ++name_at; /* Leading spaces belong to the name. */
             if (used == capacity)
             {
                 out = realloc(out, (capacity *= 2) * sizeof(*out));
             }
             memset(&out[used], 0, sizeof(out[used]));
             out[used].directory = kind == 'd';
+            out[used].link = kind == 'l';
             out[used].size = size;
+            if (!strcmp(path, FILES_TRASH))
+            {
+                char* split = strchr(line + name_at, ' ');
+                if (!split || (size_t)(split - (line + name_at)) >= sizeof(out[used].record))
+                {
+                    free(bytes);
+                    free(out);
+                    return EIO;
+                }
+                *split = 0;
+                strcpy(out[used].record, line + name_at);
+                name_at = (int)(split + 1 - line);
+            }
             snprintf(out[used].name, sizeof(out[used].name), "%s", line + name_at);
             ++used;
         }
@@ -646,12 +668,24 @@ static int replay_list(void* context, const char* path, files_entry** entries, s
     return 0;
 }
 
-static int replay_size(void* context, const char* path, unsigned long long* size)
+static int replay_size(void* context, const char* path, unsigned long long* size, logs_identity* identity)
 {
     (void)path;
     const char* line = next_io(context, "size");
     int result;
-    if (!line || sscanf(line, "%d %llu", &result, size) != 2)
+    int fields = line ? sscanf(
+                            line,
+                            "%d %llu %llu,%llu,%llu,%lld,%lld",
+                            &result,
+                            size,
+                            &identity->device,
+                            &identity->inode,
+                            &identity->generation,
+                            &identity->seconds,
+                            &identity->nanoseconds
+                        )
+                      : 0;
+    if (fields != 2 && fields != 7)
     {
         return EIO;
     }
@@ -743,6 +777,7 @@ static int replay_events(
     size_t next = 1;
     unsigned events = 0;
     int failures = 0, frames = 0;
+    size_t members = 0;
     for (size_t index = 1; index < script->count; ++index)
     {
         unsigned frame, wanted, guest;
@@ -761,7 +796,7 @@ static int replay_events(
             {
                 unsigned char* path;
                 size_t length;
-                if (unhex(script->lines[next++] + 5, &path, &length))
+                if (!target->open || unhex(script->lines[next++] + 5, &path, &length))
                 {
                     return 2;
                 }
@@ -775,6 +810,7 @@ static int replay_events(
             const char* line = script->lines[next++];
             unsigned code, mods, button;
             int pressed, x, y, steps, source;
+            files_request* request = target->files ? &target->files->request : NULL;
             if (sscanf(line, "key %u %u %d", &code, &mods, &pressed) == 3)
             {
                 gui_key key;
@@ -792,6 +828,100 @@ static int replay_events(
                 editor_disk_changed(target->ed);
                 ++events;
             }
+            else if (request && !strncmp(line, "reveal ", 7))
+            {
+                if (replay_name(line + 7, request->name, sizeof(request->name)))
+                {
+                    return 2;
+                }
+            }
+            else if (request && !strncmp(line, "batch ", 6))
+            {
+                unsigned long long left;
+                if (sscanf(
+                        line,
+                        "batch %zu %zu %zu %zu %llu %n",
+                        &request->next,
+                        &request->completed,
+                        &request->kept,
+                        &request->gone,
+                        &left,
+                        &x
+                    ) != 5
+                    || request->next > request->batch.count || request->completed > request->next
+                    || request->kept > request->next || replay_name(line + x, request->name, sizeof(request->name)))
+                {
+                    return 2;
+                }
+                request->left = left;
+            }
+            else if (request && !strncmp(line, "owner ", 6))
+            {
+                unsigned long long bytes;
+                if (sscanf(line, "owner %u %u %llu", &code, &mods, &bytes) != 3)
+                {
+                    return 2;
+                }
+                request->info.st_uid = code;
+                request->info.st_mode = mods;
+                request->bytes = bytes;
+            }
+            else if (request && sscanf(line, "preview %zu", &members) == 1)
+            {
+                if (request->operation != FILES_OPEN || request->archived || members > ARC_COUNT)
+                {
+                    return 2;
+                }
+                request->preview.entries = calloc(members, sizeof(arc_entry));
+                if (members && !request->preview.entries)
+                {
+                    return 2;
+                }
+                request->archived = 1;
+            }
+            else if (request && !strncmp(line, "member ", 7))
+            {
+                if (!members)
+                {
+                    return 2;
+                }
+                arc_entry* e = &request->preview.entries[request->preview.count++];
+                if (sscanf(line, "member %d %zu %n", &e->directory, &e->size, &x) != 2
+                    || replay_name(line + x, e->name, sizeof(e->name)))
+                {
+                    return 2;
+                }
+                --members;
+            }
+            else if (target->files && sscanf(line, "place %u %n", &code, &x) == 1 && code < FILES_PLACES)
+            {
+                unsigned char* path;
+                size_t length;
+                if (unhex(line + x, &path, &length) || length >= FILES_PATH_MAX)
+                {
+                    return 2;
+                }
+                files_places* places = &target->files->request.places;
+                memcpy(places->paths[code], path, length + 1);
+                places->count = code + 1;
+                free(path);
+            }
+            else if (target->files && !strncmp(line, "cwd ", 4))
+            {
+                unsigned char* path;
+                size_t length;
+                if (unhex(line + 4, &path, &length) || length >= FILES_PATH_MAX)
+                {
+                    return 2;
+                }
+                memcpy(target->files->request.cwd, path, length + 1);
+                free(path);
+            }
+            else if (target->files && sscanf(line, "progress %u", &code) == 1)
+            {
+                target->files->progress = code;
+                ++events;
+            }
             else if (target->files && !strcmp(line, "refresh"))
             {
                 files_refresh(target->files);
@@ -800,7 +930,7 @@ static int replay_events(
             else if (target->replay && !strcmp(line, "complete"))
             {
                 gui_io_work work = target->replay->pending;
-                if (!work.run)
+                if (!work.run || members)
                 {
                     return 2;
                 }
@@ -811,7 +941,11 @@ static int replay_events(
             }
             else if (!strcmp(line, "cancel"))
             {
-                if (target->picture)
+                if (target->files)
+                {
+                    files_pointer_cancel(target->files);
+                }
+                else if (target->picture)
                 {
                     viewer_cancel(target->picture);
                 }
@@ -819,6 +953,12 @@ static int replay_events(
                 {
                     gui_ui_pointer_cancel(target->ui);
                 }
+                ++events;
+            }
+            else if (target->files && !strcmp(line, "blur"))
+            {
+                target->files->mods = 0;
+                files_pointer_cancel(target->files);
                 ++events;
             }
             else if (target->ed && !strcmp(line, "blur"))
@@ -841,7 +981,7 @@ static int replay_events(
                 editor_request_quit(target->ed);
                 ++events;
             }
-            else if (sscanf(line, "wheel %d %d %d", &steps, &x, &y) == 3)
+            else if (target->wheel && sscanf(line, "wheel %d %d %d", &steps, &x, &y) == 3)
             {
                 target->wheel(target->state, x, y, steps);
                 ++events;
@@ -892,12 +1032,12 @@ static int replay_events(
                 free(text);
                 ++events;
             }
-            else if (!strcmp(line, "tick"))
+            else if (target->tick && !strcmp(line, "tick"))
             {
                 target->tick(target->state);
                 ++events;
             }
-            else if (sscanf(line, "select %d", &source) == 1)
+            else if (target->select && sscanf(line, "select %d", &source) == 1)
             {
                 target->select(target->state, source);
                 ++events;
@@ -916,7 +1056,7 @@ static int replay_events(
         }
         if (target->ed)
         {
-            target->ed->quit_shown = target->ed->quit_warning;
+            target->ed->quit_shown = editor_drawn_warning(target->ed, &canvas);
         }
         uint32_t digest = gui_canvas_digest(&canvas);
         int match = digest == guest;
@@ -1151,6 +1291,11 @@ static void ed_open(void* s, const char* path)
     editor_open(s, path);
 }
 
+static void ed_tick(void* s)
+{
+    editor_syntax_step(s);
+}
+
 static void ed_draw(void* s, gui_canvas* c)
 {
     editor_draw(s, c);
@@ -1180,6 +1325,24 @@ static int run_editor(const struct line_list* script, const char* font_dir)
     {
         return 2;
     }
+    int recent = 0;
+    for (size_t i = 1; i < script->count && recent < EDITOR_RECENT; ++i)
+    {
+        size_t offset, length;
+        int start = 0;
+        unsigned char* path;
+        if (sscanf(script->lines[i], "recent %zu %n", &offset, &start) != 1 || !start)
+        {
+            continue;
+        }
+        if (unhex(script->lines[i] + start, &path, &length) || length >= sizeof(ed.recent[0].path))
+        {
+            return 2;
+        }
+        strcpy(ed.recent[recent].path, (const char*)path);
+        ed.recent[recent++].caret = offset;
+        free(path);
+    }
     struct target target = {
         .replay = &replay,
         .state = &ed,
@@ -1189,6 +1352,7 @@ static int run_editor(const struct line_list* script, const char* font_dir)
         .button = ed_button,
         .wheel = ed_wheel,
         .open = ed_open,
+        .tick = ed_tick,
         .draw = ed_draw,
         .describe = ed_describe,
         .chrome = &chrome,
@@ -1261,24 +1425,22 @@ static int run_files(const struct line_list* script, const char* font_dir)
     {
         return 2;
     }
-    struct replay replay = {.script = script};
+    file_results = (struct replay){.script = script};
     files_io io = {
         .list = replay_list,
-        .copy = replay_copy,
-        .rename = replay_rename,
-        .remove = replay_remove,
+        .execute = replay_execute,
         .mkdir = replay_mkdir,
         .open = replay_open,
-        .context = &replay
+        .context = &file_results
     };
-    io.queue = replay_queue(&replay);
+    io.queue = replay_queue(&file_results);
     static files_app app;
     if (files_init(&app, fonts, &chrome, &io, width, height))
     {
         return 2;
     }
     struct target target = {
-        .replay = &replay,
+        .replay = &file_results,
         .state = &app,
         .ui = &app.ui,
         .key = fm_key,
@@ -1293,12 +1455,12 @@ static int run_files(const struct line_list* script, const char* font_dir)
         .paste = fm_paste,
         .text = fm_text
     };
-    app.ui.clipboard = (gui_clipboard){.copy = replay_clipboard_copy, .paste = replay_ask, .context = &replay};
+    app.ui.clipboard = (gui_clipboard){.copy = replay_clipboard_copy, .paste = replay_ask, .context = &file_results};
     int failures = replay_events(script, &target, width, height, "files");
-    printf("files io_failed=%d\n", replay.failed);
+    printf("files io_failed=%d\n", file_results.failed);
     files_free(&app);
     gui_chrome_close(&chrome);
-    return failures || replay.failed ? 1 : 0;
+    return failures || file_results.failed ? 1 : 0;
 }
 
 static void lg_key(void* s, const gui_key* k)
@@ -1418,7 +1580,7 @@ static void pf_button(void* s, int x, int y, unsigned b, int p)
 
 static void pf_wheel(void* s, int x, int y, int n)
 {
-    (void)s, (void)x, (void)y, (void)n;
+    prefs_wheel(s, x, y, n);
 }
 
 static void pf_draw(void* s, gui_canvas* c)

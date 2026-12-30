@@ -1,0 +1,226 @@
+#!/usr/bin/env -S python3 -IB
+"""Build ObfuscationOS applications with an exported, pinned application SDK."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
+
+import app_build
+import app_sdk
+import oap
+import sdk_contract
+import sdk_guest
+import sdk_project
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    compare = sub.add_parser("compare", help="report incompatible SDK changes")
+    compare.add_argument("old", type=Path)
+    compare.add_argument("new", type=Path)
+    sub.add_parser("keygen", help="generate a new signing key pair").add_argument("directory", type=Path)
+    for command in ("new", "doctor", "lint", "build", "package", "check-package", "run", "test", "repo", "sign"):
+        p = sub.add_parser(command)
+        p.add_argument("--arch", default=os.getenv("OK_APP_ARCH"), choices=[*app_sdk.TRIPLES, "all"])
+        p.add_argument("--mode", default=os.getenv("OK_APP_MODE"), choices=("debug", "release"))
+        p.add_argument("--sdk", type=Path, default=os.getenv("OK_APP_SDK", ROOT))
+        p.add_argument("--sha256", default=os.getenv("OK_APP_SHA256"))
+        p.add_argument("--target-release", default=os.getenv("OK_APP_TARGET_RELEASE"))
+        p.add_argument("--toolchain", type=Path, default=os.getenv("OK_APP_TOOLCHAIN"))
+        p.add_argument("--ppc-clang", type=Path, default=os.getenv("OK_APP_PPC_CLANG"))
+        p.add_argument("--profiles", type=Path, default=os.getenv("OK_APP_PROFILES"))
+        p.add_argument("--out", type=Path, help="profile output directory (parent for all)")
+        if command == "new":
+            p.add_argument("name")
+            p.add_argument("--template", choices=sdk_project.TEMPLATES, default="console")
+            p.add_argument("--system", choices=sdk_project.SYSTEMS, default="make")
+            p.add_argument("--dir", type=Path)
+        if command in ("build", "package", "run", "test"):
+            p.add_argument("--archives", type=Path, default=Path("archives"))
+        if command == "check-package":
+            p.add_argument("package", type=Path)
+            p.add_argument("--record", type=Path, required=True)
+        if command in ("doctor", "run", "test"):
+            p.add_argument("--qemu", default=os.getenv("OK_APP_QEMU"))
+        if command in ("run", "test"):
+            sdk_guest.options(p)
+        if command == "run":
+            p.add_argument("--arg", action="append", default=[], help="program argument (repeatable)")
+        if command == "repo":
+            p.add_argument("operation", choices=("build", "check"))
+            p.add_argument("--serial", type=int)
+            p.add_argument("--pub", type=Path)
+        if command in ("repo", "sign"):
+            p.add_argument("--repo", type=Path)
+            p.add_argument("--catalogue", type=Path)
+        if command == "sign":
+            p.add_argument("--key", type=Path, required=True)
+    return parser.parse_args()
+
+
+def profiles(args):
+    arches = [args.arch]
+    if args.arch == "all":
+        if args.command not in ("doctor", "build", "package") or not args.profiles:
+            raise ValueError("--arch all requires build, package or doctor and --profiles FILE")
+        arches = list(app_sdk.TRIPLES)
+    if not args.profiles:
+        return [args]
+    data = json.loads(args.profiles.read_bytes())
+    result = []
+    for arch in arches:
+        if arch not in data:
+            raise ValueError(f"missing profile: {arch}")
+        row = data[arch]
+        options = argparse.Namespace(**vars(args))
+        options.arch = arch
+        options.sha256 = row["sha256"]
+        options.mode = row.get("mode", args.mode)
+        for name in ("sdk", "toolchain", "ppc_clang"):
+            setattr(options, name, args.profiles.parent / row[name] if row.get(name) else None)
+        if not options.sdk or not options.toolchain:
+            raise ValueError(f"{arch} requires sdk and toolchain")
+        if args.arch == "all" and args.out:
+            options.out = args.out / arch / options.mode
+        result.append(options)
+    return result
+
+
+def admit(args):
+    if not args.sha256 or not args.arch or not args.mode:
+        raise ValueError("set OK_APP_SHA256, OK_APP_ARCH and OK_APP_MODE or supply a pinned profile")
+    return app_sdk.admit(args.sdk, args.sha256, args.arch, args.mode, app_sdk.INTERFACE,
+                         os.getenv("OK_APP_KERNEL_SHA256"), args.target_release)
+
+
+def doctor(args):
+    issues = []
+    sdk = None
+    try:
+        sdk = admit(args)
+    except (OSError, ValueError) as error:
+        issues.append(f"SDK: {error}")
+    if not args.toolchain:
+        issues.append("set OK_APP_TOOLCHAIN to a SysToolchain installation")
+    elif sdk:
+        try:
+            app_build.profile(args.sdk.resolve(), sdk, args.toolchain.resolve(), args.ppc_clang, Path.cwd())
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            issues.append(f"toolchain: {error}")
+    for tool in ("cc", "debugfs", "resize2fs", args.qemu or sdk_guest.qemu_name(args.arch)):
+        if not shutil.which(tool):
+            issues.append(f"missing executable: {tool}")
+    print(f"{args.arch}/{args.mode}: " + ("\n  ".join(issues) if issues else "SDK, toolchain and guest tools ready"))
+    return bool(issues)
+
+
+def repository(args, out, sdk):
+    repo = args.repo or out / "repo"
+    catalogue = args.catalogue or out / "catalogue.json"
+    if args.command == "repo" and args.operation == "check":
+        if not args.pub:
+            raise ValueError("repo check requires --pub")
+        rows = oap.verify_repo(repo, oap.read_public(args.pub))
+        if (repo / "INDEX").read_text().splitlines()[1] != "arch " + args.arch:
+            raise ValueError("repository architecture mismatch")
+        print(f"Verified {len(rows)} packages")
+    elif args.command == "sign":
+        with oap.repository_lock(repo):
+            if (repo / "INDEX").read_text().splitlines()[1] != "arch " + args.arch:
+                raise ValueError("repository architecture mismatch")
+            oap.sign_index(repo, args.key, catalogue, sdk=sdk)
+    else:
+        if not args.serial or catalogue.resolve().is_relative_to(repo.resolve()):
+            raise ValueError("repo build requires --serial and a private catalogue outside the repository")
+        with oap.repository_lock(repo):
+            producers = {p.stem: json.loads(p.read_bytes())
+                         for p in (out / "records").glob("*" + oap.EXTENSION + ".json")}
+            for filename, producer in producers.items():
+                app_sdk.check_target(filename, producer, sdk)
+            text = oap.index_text(repo, args.arch, args.serial, producers)
+            with catalogue.open("xb") as stream:
+                stream.write(app_sdk.encoded({"packages": producers}))
+            with (repo / "INDEX").open("x") as stream:
+                stream.write(text)
+
+
+def execute(args):
+    if args.command == "doctor":
+        return doctor(args)
+    sdk = admit(args)
+    root = args.sdk.resolve()
+    out = (args.out or Path("build") / args.arch / args.mode).resolve()
+    if out.is_relative_to(root) or Path.cwd().is_relative_to(root):
+        raise ValueError("work outside the SDK")
+    if args.command == "new":
+        directory = args.dir or Path(args.name)
+        if directory.resolve().is_relative_to(root):
+            raise ValueError("keep the project outside the SDK")
+        sdk_project.new(root, args.arch, args.name, args.template, args.system, directory)
+    elif args.command in ("repo", "sign"):
+        repository(args, out, sdk)
+    elif args.command == "check-package":
+        record = json.loads(args.record.read_bytes())
+        name = args.package.name
+        app_sdk.check_target(name, record, sdk)
+        blob = args.package.read_bytes()
+        oap.check_producer(name, blob, record)
+        oap.admit_bytes("package", blob)
+        info = oap.parse(blob)
+        if (info["arch"] != args.arch or info["layout"] != "store"
+                or name != oap.package_filename(info["name"], info["version"])):
+            raise ValueError(f"{name} does not match its store identity or the target architecture.")
+        print(f"Accepted {name} for ObfuscationOS {sdk['target_release']} on {args.arch}/{args.mode}.")
+    else:
+        project = json.loads(Path("app.json").read_bytes())
+        sdk_project.lint(root, project, args.arch)
+        if args.command == "lint":
+            print(f'{project["name"]}: lint passed')
+            return
+        if not args.toolchain:
+            raise ValueError("set OK_APP_TOOLCHAIN")
+        tools = args.toolchain.resolve()
+        if args.command in ("run", "test"):
+            with tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                sdk_project.build(root, sdk, tools, args.ppc_clang, project, work, args.archives, True)
+                sdk_guest.boot(args, project, work)
+        else:
+            sdk_project.build(root, sdk, tools, args.ppc_clang, project, out, args.archives, args.command == "package")
+            print(out)
+
+
+def main():
+    args = arguments()
+    app_build.clean_environment()
+    if args.command == "compare":
+        changes = sdk_contract.compare(args.old, args.new)
+        for change in changes:
+            print("BREAK", change)
+        print(f"{len(changes)} incompatible changes")
+        return bool(changes)
+    if args.command == "keygen":
+        print("Key ID", oap.key_id(oap.keygen(args.directory)))
+        return 0
+    results = [execute(row) for row in profiles(args)]
+    return any(results)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, TypeError, IndexError, KeyError, RuntimeError, subprocess.CalledProcessError,
+            tarfile.TarError) as error:
+        sys.exit(f"oksdk: {error}")

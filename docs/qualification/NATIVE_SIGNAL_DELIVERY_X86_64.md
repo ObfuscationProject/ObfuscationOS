@@ -1,8 +1,13 @@
 # Private x86_64 caught-signal execution fixture
 
+The guest procedure below belongs to the original signal tests.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_signal_delivery.c` is an experimental raw Linux ABI
-fixture for an explicitly enabled x86_64 Debug Kernel. Ordinary builds still
-return ENOSYS for action/return syscalls. This is not production signal support,
+fixture for an explicitly enabled x86_64 Debug Kernel. Ordinary builds of that revision
+returned ENOSYS for action and return. See the later
+[ordinary signal profile](NATIVE_SIGNAL_PROFILE.md). This is not production signal support,
 M3 completion, cancellation, blocked syscall restart, altstack or other ISA
 frame qualification. The ten ordinary architecture profiles remain present.
 

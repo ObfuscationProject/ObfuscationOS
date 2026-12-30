@@ -4,7 +4,7 @@
  * UI and dispatch on their kind (no per-widget function tables): the set is
  * closed and small, so a switch keeps every behaviour in one place.
  */
-#include "gui.h"
+#include "controls.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +30,7 @@ void gui_list_clear(gui_widget* widget)
     {
         free(widget->items[index]);
     }
-    widget->item_count = 0;
+    widget->item_count = widget->hidden_rows = 0;
     widget->selected = 0;
     widget->top = 0;
     if (widget->ui)
@@ -73,7 +73,7 @@ int gui_set_text(gui_widget* widget, const char* text)
     {
         ++widget->ui->revision;
     }
-    memcpy(widget->text, text, length + 1);
+    memmove(widget->text, text, length + 1);
     widget->length = length;
     if (widget->caret > length)
     {
@@ -267,6 +267,7 @@ void gui_focus(gui_ui* ui, gui_widget* widget)
     int index = index_of(ui, widget);
     if (index != ui->focus)
     {
+        ui->prefix.text[0] = 0;
         ui->focus = index;
         ui->dirty = 1;
         gui_ui_text_reset(ui);
@@ -288,10 +289,22 @@ int gui_row_height(gui_ui* ui)
     return row_height(ui);
 }
 
-static int visible_rows(gui_widget* widget)
+int kit_visible_rows(const gui_widget* widget)
 {
     int rows = (widget->height - 4) / row_height(widget->ui);
     return rows > 0 ? rows : 1;
+}
+
+int kit_row_at(const gui_widget* widget, int x, int y)
+{
+    if (x < widget->x + 2 || x >= widget->x + widget->width - 2 || y < widget->y + 2
+        || y >= widget->y + widget->height - 2)
+    {
+        return -1;
+    }
+    int row = (y - widget->y - 2) / row_height(widget->ui);
+    int item = widget->top + row;
+    return row < kit_visible_rows(widget) && item < widget->item_count - widget->hidden_rows ? item : -1;
 }
 
 void gui_scroll_to(gui_widget* scroll, int offset)
@@ -351,7 +364,8 @@ static void control_box(
         widget->height,
         OK_THEME_RADIUS_CONTROL,
         fill,
-        focused ? GUI_ACCENT : GUI_BORDER,
+        focused ? (widget->ui->dark ? OK_THEME_GAMBOGE : GUI_ACCENT)
+                : (widget->ui->dark ? OK_THEME_LINE_DARK : GUI_BORDER),
         focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL
     );
 }
@@ -375,7 +389,7 @@ void gui_entry_selection(const gui_widget* entry, size_t* from, size_t* to)
 
 static void draw_entry(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, int focused)
 {
-    control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
+    control_box(canvas, widget, 0, 0, ui->dark ? OK_THEME_DAI : GUI_SURFACE, focused, 0);
     int inner = widget->width - 2 * PADDING;
     size_t from, to;
     gui_entry_selection(widget, &from, &to);
@@ -395,6 +409,18 @@ static void draw_entry(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, int f
         length,
         widget->caret + (joined && ui->preedit.begin > 0 ? (size_t)ui->preedit.begin : 0)
     );
+    if (ui->rtl)
+    {
+        int width = gui_text_width(ui->fonts, text, length);
+        if (width <= inner)
+        {
+            widget->scroll_x = width - inner;
+        }
+        else if (widget->scroll_x < 0)
+        {
+            widget->scroll_x = 0;
+        }
+    }
     if (caret - widget->scroll_x > inner)
     {
         widget->scroll_x = caret - inner;
@@ -439,14 +465,22 @@ static void draw_entry(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, int f
     free(joined);
     if (focused && shown)
     {
-        gui_fill(canvas, widget->x + PADDING + caret - widget->scroll_x, top, 2, line, GUI_ACCENT);
+        gui_fill(
+            canvas,
+            widget->x + PADDING + caret - widget->scroll_x,
+            top,
+            2,
+            line,
+            ui->dark ? OK_THEME_GAMBOGE : GUI_ACCENT
+        );
     }
     gui_canvas_unclip(canvas);
 }
 
 static void draw_secret(gui_widget* widget, gui_canvas* canvas, int focused)
 {
-    control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
+    gui_ui* ui = widget->ui;
+    control_box(canvas, widget, 0, 0, ui->dark ? OK_THEME_DAI : GUI_SURFACE, focused, 0);
     /* A dot per character, the last ones when they do not all fit. */
     const int step = 12, middle = widget->y + widget->height / 2;
     int fit = (widget->width - 2 * PADDING - 4) / step, count = (int)widget->password->length;
@@ -468,50 +502,92 @@ static void draw_secret(gui_widget* widget, gui_canvas* canvas, int focused)
 static void draw_rows(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, int focused, int menu)
 {
     int height = row_height(ui);
-    int rows = menu ? widget->item_count : visible_rows(widget);
+    int rows = menu ? widget->item_count : kit_visible_rows(widget);
     gui_canvas_clip(canvas, widget->x + 2, widget->y + 2, widget->width - 4, widget->height - 4);
-    for (int row = 0; row < rows && widget->top + row < widget->item_count; ++row)
+    if (!widget->item_count && widget->empty_text)
     {
-        int item = widget->top + row;
-        int y = widget->y + 2 + row * height;
-        uint32_t colour = GUI_TEXT;
-        if (item == widget->selected)
-        {
-            /* The selection with the focus is ink with paper text, as the
-             * selected segment of a toggle; without it, aged. */
-            gui_fill(canvas, widget->x + 2, y, widget->width - 4, height, focused ? OK_THEME_INK : GUI_SELECTED_BG);
-            if (focused)
-            {
-                colour = OK_THEME_PAPER_HI;
-            }
-        }
         gui_draw_text(
             canvas,
             ui->fonts,
             widget->x + PADDING,
-            baseline_in(ui, y, height),
-            widget->items[item],
-            strlen(widget->items[item]),
-            colour
+            baseline_in(ui, widget->y + 2, height),
+            widget->empty_text,
+            strlen(widget->empty_text),
+            ui->dark ? OK_THEME_PAPER_HI : GUI_TEXT_SECONDARY
         );
+    }
+    for (int row = 0; row < rows && widget->top + row < widget->item_count - widget->hidden_rows; ++row)
+    {
+        int item = widget->top + row;
+        int y = widget->y + 2 + row * height;
+        uint32_t colour = ui->dark ? OK_THEME_PAPER_HI : GUI_TEXT;
+        if (item == widget->selected)
+        {
+            /* The selection with the focus is ink with paper text, as the
+             * selected segment of a toggle; without it, aged. */
+            gui_fill(
+                canvas,
+                widget->x + 2,
+                y,
+                widget->width - 4,
+                height,
+                ui->dark ? (focused ? OK_THEME_PAPER_HI : OK_THEME_LINE_DARK)
+                         : (focused ? OK_THEME_INK : GUI_SELECTED_BG)
+            );
+            if (focused)
+            {
+                colour = ui->dark ? OK_THEME_INK : OK_THEME_PAPER_HI;
+            }
+        }
+        int baseline = baseline_in(ui, y, height);
+        if (widget->draw_row)
+        {
+            widget->draw_row(widget, canvas, item, y, baseline, colour);
+            continue;
+        }
+        size_t length = strlen(widget->items[item]);
+        int x = ui->rtl ? widget->x + widget->width - PADDING - gui_text_width(ui->fonts, widget->items[item], length)
+                        : widget->x + PADDING;
+        gui_draw_text(canvas, ui->fonts, x, baseline, widget->items[item], length, colour);
     }
     gui_canvas_unclip(canvas);
 }
 
+static int segment_inset(int focused)
+{
+    return focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL;
+}
+
+static int segment_at(const gui_widget* widget, int x, int focused)
+{
+    int inset = segment_inset(focused);
+    int inner = widget->width - 2 * inset;
+    if (inner <= 0)
+    {
+        return -1;
+    }
+    int offset = x - widget->x - inset;
+    offset = offset < 0 ? 0 : offset >= inner ? inner - 1 : offset;
+    /* Invert the rounded-down segment boundaries, including uneven widths. */
+    int item = (int)(((int64_t)(offset + 1) * widget->item_count - 1) / inner);
+    return widget->ui->rtl ? widget->item_count - 1 - item : item;
+}
+
 static void draw_segmented(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, int focused)
 {
-    control_box(canvas, widget, 0, 0, OK_THEME_PAPER_HI, focused, OK_THEME_SHADOW_BUTTON);
+    control_box(canvas, widget, 0, 0, ui->dark ? OK_THEME_DAI : OK_THEME_PAPER_HI, focused, OK_THEME_SHADOW_BUTTON);
     if (!widget->item_count)
     {
         return;
     }
-    int inset = focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL;
+    int inset = segment_inset(focused);
     int inner = widget->width - 2 * inset;
-    for (int item = 0; item < widget->item_count; ++item)
+    for (int i = 0; i < widget->item_count; ++i)
     {
-        int x0 = widget->x + inset + inner * item / widget->item_count;
-        int x1 = widget->x + inset + inner * (item + 1) / widget->item_count;
-        uint32_t colour = GUI_TEXT;
+        int item = ui->rtl ? widget->item_count - 1 - i : i;
+        int x0 = widget->x + inset + inner * i / widget->item_count;
+        int x1 = widget->x + inset + inner * (i + 1) / widget->item_count;
+        uint32_t colour = ui->dark ? OK_THEME_PAPER_HI : GUI_TEXT;
         if (item == widget->selected)
         {
             gui_fill_round(
@@ -521,11 +597,11 @@ static void draw_segmented(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, i
                 x1 - x0,
                 widget->height - 2 * inset,
                 OK_THEME_RADIUS_CONTROL - inset,
-                OK_THEME_INK
+                ui->dark ? OK_THEME_PAPER_HI : OK_THEME_INK
             );
-            colour = OK_THEME_PAPER_HI;
+            colour = ui->dark ? OK_THEME_INK : OK_THEME_PAPER_HI;
         }
-        else if (item > 0 && item - 1 != widget->selected)
+        else if (i > 0 && item + (ui->rtl ? 1 : -1) != widget->selected)
         {
             gui_fill(canvas, x0, widget->y + 6, 1, widget->height - 12, OK_THEME_AGED_LINE);
         }
@@ -549,6 +625,11 @@ static void draw_segmented(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, i
 static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
 {
     int focused = index_of(ui, widget) == ui->focus;
+    if (widget->paint)
+    {
+        widget->paint(widget, canvas, focused);
+        return;
+    }
     switch (widget->kind)
     {
         case GUI_LABEL:
@@ -556,11 +637,12 @@ static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
             gui_draw_text(
                 canvas,
                 ui->fonts,
-                widget->x,
+                ui->rtl ? widget->x + widget->width - gui_text_width(ui->fonts, widget->text, widget->length)
+                        : widget->x,
                 baseline_in(ui, widget->y, widget->height),
                 widget->text,
                 widget->length,
-                GUI_TEXT
+                ui->dark ? OK_THEME_PAPER_HI : GUI_TEXT
             );
             gui_canvas_unclip(canvas);
             break;
@@ -568,7 +650,7 @@ static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
         {
             /* A hard 3 px shadow; pressed, the button sits on it. Primary:
              * cinnabar with bold paper text; secondary: paper. */
-            int shift = widget->pressed ? OK_THEME_SHADOW_BUTTON : 0;
+            int shift = widget->pressed && !ui->reduced_motion && !canvas->reduced_motion ? OK_THEME_SHADOW_BUTTON : 0;
             if (!widget->pressed)
             {
                 gui_box_shadow(
@@ -583,7 +665,9 @@ static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
                 );
             }
             uint32_t fill = widget->primary ? OK_THEME_CINNABAR : widget->dark ? OK_THEME_DAI : OK_THEME_PAPER_HI;
-            uint32_t border = focused        ? (widget->primary ? OK_THEME_INK : GUI_ACCENT)
+            uint32_t border = focused        ? (ui->dark          ? OK_THEME_GAMBOGE
+                                                : widget->primary ? OK_THEME_INK
+                                                                  : GUI_ACCENT)
                               : widget->dark ? OK_THEME_LINE_DARK
                                              : GUI_BORDER;
             uint32_t colour = widget->primary || widget->dark ? OK_THEME_PAPER_HI : GUI_TEXT;
@@ -647,12 +731,12 @@ static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
             draw_secret(widget, canvas, focused);
             break;
         case GUI_LIST:
-            control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
+            control_box(canvas, widget, 0, 0, ui->dark ? OK_THEME_DAI : GUI_SURFACE, focused, 0);
             draw_rows(ui, widget, canvas, focused, 0);
             break;
         case GUI_SCROLL:
         {
-            control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
+            control_box(canvas, widget, 0, 0, ui->dark ? OK_THEME_DAI : GUI_SURFACE, focused, 0);
             gui_canvas_clip(canvas, widget->x + 2, widget->y + 2, widget->width - 10, widget->height - 4);
             if (widget->draw_content)
             {
@@ -691,8 +775,8 @@ static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
                 widget->width,
                 widget->height,
                 OK_THEME_RADIUS_CONTROL,
-                GUI_SURFACE,
-                GUI_BORDER,
+                ui->dark ? OK_THEME_DAI : GUI_SURFACE,
+                ui->dark ? OK_THEME_LINE_DARK : GUI_BORDER,
                 OK_THEME_BORDER_CONTROL
             );
             draw_rows(ui, widget, canvas, 1, 1);
@@ -736,6 +820,7 @@ static void close_menu(gui_ui* ui)
 {
     if (ui->menu_open >= 0)
     {
+        ui->prefix.text[0] = 0;
         ui->widgets[ui->menu_open].visible = 0;
         ui->menu_open = -1;
         ui->dirty = 1;
@@ -744,6 +829,7 @@ static void close_menu(gui_ui* ui)
 
 static void open_menu(gui_ui* ui, gui_widget* menu)
 {
+    ui->prefix.text[0] = 0;
     menu->visible = 1;
     menu->selected = 0;
     ui->menu_open = index_of(ui, menu);
@@ -824,7 +910,7 @@ static void focus_step(gui_ui* ui, int step)
 
 /* Replaces an entry's selection (or nothing at the caret) with text, cut at
  * the entry's limit on a cluster boundary. */
-/* -1: no memory, and nothing changed. */
+/* -1: no memory or no room for the first cluster, and nothing changed. */
 static int entry_replace(gui_widget* widget, const char* text, size_t length)
 {
     size_t from, to;
@@ -833,6 +919,10 @@ static int entry_replace(gui_widget* widget, const char* text, size_t length)
     if (length > GUI_ENTRY_LIMIT || kept + length > GUI_ENTRY_LIMIT)
     {
         length = kept < GUI_ENTRY_LIMIT ? gui_cluster_floor(text, length, GUI_ENTRY_LIMIT - kept) : 0;
+        if (!length)
+        {
+            return -1;
+        }
     }
     if (kept + length + 1 > widget->capacity)
     {
@@ -856,7 +946,7 @@ static int entry_replace(gui_widget* widget, const char* text, size_t length)
 
 /* Moves the caret; with `extend` the selection follows it from where it
  * was, else it ends. */
-static void entry_move(gui_widget* widget, size_t caret, int extend)
+void kit_entry_move(gui_widget* widget, size_t caret, int extend)
 {
     if (extend && !widget->marked)
     {
@@ -941,24 +1031,24 @@ static int entry_key(gui_widget* widget, const gui_key* key)
             entry_replace(widget, "", 0);
             return 1;
         case GUI_KEY_LEFT:
-            entry_move(
+            kit_entry_move(
                 widget,
                 from != to && !extend ? from : gui_cluster_previous(widget->text, widget->length, widget->caret),
                 extend
             );
             return 1;
         case GUI_KEY_RIGHT:
-            entry_move(
+            kit_entry_move(
                 widget,
                 from != to && !extend ? to : gui_cluster_next(widget->text, widget->length, widget->caret),
                 extend
             );
             return 1;
         case GUI_KEY_HOME:
-            entry_move(widget, 0, extend);
+            kit_entry_move(widget, 0, extend);
             return 1;
         case GUI_KEY_END:
-            entry_move(widget, widget->length, extend);
+            kit_entry_move(widget, widget->length, extend);
             return 1;
         case GUI_KEY_ENTER:
             activate(widget->ui, widget, 0);
@@ -1204,8 +1294,12 @@ int gui_ui_paste(gui_ui* ui, const char* text, size_t length)
             free(clean);
             return 0;
         }
-        entry_replace(widget, clean, used);
+        int failed = entry_replace(widget, clean, used);
         free(clean);
+        if (failed)
+        {
+            return 0;
+        }
     }
     else
     {
@@ -1227,9 +1321,27 @@ static void keep_visible(gui_widget* widget, int rows)
     }
 }
 
+void gui_list_restore(gui_widget* list, int row, int top)
+{
+    int count = list->item_count - list->hidden_rows;
+    int rows = kit_visible_rows(list);
+    list->selected = !count || row < 0 ? 0 : row < count ? row : count - 1;
+    list->top = top < 0 || count <= rows ? 0 : top < count - rows ? top : count - rows;
+    keep_visible(list, rows);
+    list->ui->dirty = 1;
+}
+
+static const char* row_name(void* context, int row)
+{
+    gui_widget* list = context;
+    return list->row_name ? list->row_name(list->user, row) : list->items[row];
+}
+
 static int rows_key(gui_widget* widget, const gui_key* key, int rows)
 {
+    int count = widget->item_count - widget->hidden_rows;
     int before = widget->selected, top = widget->top;
+    int match = gui_prefix_key(&widget->ui->prefix, key, before, count, row_name, widget);
     switch (key->sym)
     {
         case GUI_KEY_UP:
@@ -1242,7 +1354,7 @@ static int rows_key(gui_widget* widget, const gui_key* key, int rows)
             widget->selected = 0;
             break;
         case GUI_KEY_END:
-            widget->selected = widget->item_count - 1;
+            widget->selected = count - 1;
             break;
         case GUI_KEY_PAGE_UP:
             widget->selected -= rows;
@@ -1251,17 +1363,22 @@ static int rows_key(gui_widget* widget, const gui_key* key, int rows)
             widget->selected += rows;
             break;
         case GUI_KEY_ENTER:
-            if (widget->item_count)
+            if (count)
             {
                 activate(widget->ui, widget, widget->selected);
             }
             return 1;
         default:
-            return 0;
+            if (match < 0)
+            {
+                return 0;
+            }
+            widget->selected = match;
+            break;
     }
-    if (widget->selected >= widget->item_count)
+    if (widget->selected >= count)
     {
-        widget->selected = widget->item_count - 1;
+        widget->selected = count - 1;
     }
     if (widget->selected < 0)
     {
@@ -1270,6 +1387,69 @@ static int rows_key(gui_widget* widget, const gui_key* key, int rows)
     keep_visible(widget, rows);
     widget->ui->dirty |= before != widget->selected || top != widget->top;
     return 1;
+}
+
+void gui_answer_key(gui_ui* ui, const gui_key* key, gui_widget* const* answers, int count)
+{
+    if (key->pressed != 1 || ui->reserved || count <= 0)
+    {
+        return;
+    }
+    int i = 0;
+    while (i < count && gui_focused(ui) != answers[i])
+    {
+        ++i;
+    }
+    if (i == count)
+    {
+        gui_focus(ui, answers[0]);
+        return;
+    }
+    int step = key->sym == GUI_KEY_TAB                                 ? (key->mods & GUI_MOD_SHIFT ? -1 : 1)
+               : key->sym == GUI_KEY_LEFT || key->sym == GUI_KEY_UP    ? -1
+               : key->sym == GUI_KEY_RIGHT || key->sym == GUI_KEY_DOWN ? 1
+                                                                       : 0;
+    if (step)
+    {
+        gui_focus(ui, answers[(i + step + count) % count]);
+    }
+    else if (key->sym == GUI_KEY_ENTER || (key->sym == GUI_KEY_CHAR && key->utf8[0] == ' '))
+    {
+        gui_ui_key(ui, key);
+    }
+}
+
+/* Move along a shared row or column, skipping unavailable buttons. */
+static int button_arrow(gui_ui* ui, gui_widget* from, int sym)
+{
+    int horizontal = sym == GUI_KEY_LEFT || sym == GUI_KEY_RIGHT;
+    if (!horizontal && sym != GUI_KEY_UP && sym != GUI_KEY_DOWN)
+    {
+        return 0;
+    }
+    int direction = sym == GUI_KEY_LEFT || sym == GUI_KEY_UP ? -1 : 1;
+    gui_widget* next = NULL;
+    int distance = 0;
+    for (int i = 0; i < ui->count; ++i)
+    {
+        gui_widget* w = &ui->widgets[i];
+        if (w->kind != GUI_BUTTON || w->disabled || !w->visible || !w->focusable
+            || (horizontal ? w->y != from->y : w->x != from->x))
+        {
+            continue;
+        }
+        int d = direction * (horizontal ? w->x - from->x : w->y - from->y);
+        if (d > 0 && (!next || d < distance))
+        {
+            next = w;
+            distance = d;
+        }
+    }
+    if (next)
+    {
+        gui_focus(ui, next);
+    }
+    return next != NULL;
 }
 
 int gui_ui_key(gui_ui* ui, const gui_key* key)
@@ -1296,7 +1476,24 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
         }
         if (!ui->menu_pending)
         {
-            rows_key(menu, key, menu->item_count);
+            if (key->sym == GUI_KEY_TAB && menu->item_count)
+            {
+                int count = menu->item_count;
+                menu->selected = (menu->selected + count + (key->mods & GUI_MOD_SHIFT ? -1 : 1)) % count;
+                ui->prefix.text[0] = 0;
+                ui->dirty = 1;
+            }
+            else if (key->sym == GUI_KEY_CHAR && key->utf8[0] == ' ')
+            {
+                if (key->pressed == 1 && menu->item_count)
+                {
+                    activate(ui, menu, menu->selected);
+                }
+            }
+            else
+            {
+                rows_key(menu, key, menu->item_count);
+            }
         }
         return 1; /* an open menu takes every key */
     }
@@ -1306,7 +1503,7 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
         return 1;
     }
     gui_widget* widget = gui_focused(ui);
-    if (!widget)
+    if (!widget || !widget->visible || widget->disabled)
     {
         return 0;
     }
@@ -1318,6 +1515,10 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
             {
                 activate(ui, widget, 0);
                 used = 1;
+            }
+            else
+            {
+                used = button_arrow(ui, widget, key->sym);
             }
             break;
         case GUI_ENTRY:
@@ -1335,12 +1536,16 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
             }
             break;
         case GUI_LIST:
-            used = rows_key(widget, key, visible_rows(widget));
+            used = rows_key(widget, key, kit_visible_rows(widget));
             break;
         case GUI_SEGMENTED:
         {
             /* Left and Right choose a segment at once (no Enter needed). */
             int step = key->sym == GUI_KEY_LEFT ? -1 : key->sym == GUI_KEY_RIGHT ? 1 : 0;
+            if (ui->rtl)
+            {
+                step = -step;
+            }
             int next = widget->selected + step;
             if (key->pressed == 1 && step && next >= 0 && next < widget->item_count)
             {
@@ -1359,6 +1564,12 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
                 used = 1;
                 switch (key->sym)
                 {
+                    case GUI_KEY_HOME:
+                        gui_scroll_to(widget, 0);
+                        break;
+                    case GUI_KEY_END:
+                        gui_scroll_to(widget, widget->content_height);
+                        break;
                     case GUI_KEY_UP:
                         gui_scroll_to(widget, widget->offset - line);
                         break;
@@ -1470,8 +1681,8 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         }
         if (inside(menu, x, y))
         {
-            int item = (y - menu->y - 2) / row_height(ui);
-            if (item >= 0 && item < menu->item_count)
+            int item = kit_row_at(menu, x, y);
+            if (item >= 0)
             {
                 menu->selected = item;
                 activate(ui, menu, item);
@@ -1487,7 +1698,9 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
     for (int index = ui->count - 1; index >= 0; --index)
     {
         gui_widget* widget = &ui->widgets[index];
-        if (widget->kind == GUI_MENU || widget->disabled || !inside(widget, x, y))
+        /* AppKit already tested the divider. Its layout box spans both panes. */
+        if (widget->kind == GUI_MENU || (widget->paint && widget->focusable) || widget->disabled
+            || !inside(widget, x, y))
         {
             continue;
         }
@@ -1501,6 +1714,7 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
             }
             return 1;
         }
+        int was_focused = ui->focus == index;
         if (widget->focusable)
         {
             gui_focus(ui, widget);
@@ -1517,8 +1731,8 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
                 break;
             case GUI_LIST:
             {
-                int item = widget->top + (y - widget->y - 2) / row_height(ui);
-                if (item >= 0 && item < widget->item_count)
+                int item = kit_row_at(widget, x, y);
+                if (item >= 0)
                 {
                     widget->selected = item;
                 }
@@ -1527,7 +1741,7 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
             case GUI_SEGMENTED:
                 if (widget->item_count)
                 {
-                    int item = (x - widget->x) * widget->item_count / widget->width;
+                    int item = segment_at(widget, x, was_focused);
                     if (item >= 0 && item < widget->item_count && item != widget->selected)
                     {
                         widget->selected = item;
@@ -1561,7 +1775,7 @@ int gui_ui_wheel(gui_ui* ui, int x, int y, int steps)
     for (int index = ui->count - 1; index >= 0; --index)
     {
         gui_widget* widget = &ui->widgets[index];
-        if (widget->kind == GUI_MENU || !inside(widget, x, y))
+        if (widget->kind == GUI_MENU || widget->disabled || !inside(widget, x, y))
         {
             continue;
         }
@@ -1572,7 +1786,7 @@ int gui_ui_wheel(gui_ui* ui, int x, int y, int steps)
         }
         if (widget->kind == GUI_LIST)
         {
-            int limit = widget->item_count - visible_rows(widget);
+            int limit = widget->item_count - widget->hidden_rows - kit_visible_rows(widget);
             int top = widget->top;
             widget->top += steps * 3;
             if (widget->top > limit)
@@ -1588,4 +1802,47 @@ int gui_ui_wheel(gui_ui* ui, int x, int y, int steps)
         }
     }
     return 0;
+}
+
+int ak_cell(ak_rect area, int columns, int rows, int gap, int index, unsigned flags, ak_rect* out)
+{
+    if (!out || columns <= 0 || rows <= 0 || gap < 0 || index < 0 || index / columns >= rows || area.x < 0 || area.y < 0
+        || area.width < 1 || area.height < 1 || area.x > 32767 - area.width || area.y > 32767 - area.height
+        || (int64_t)columns * (gap + 1LL) > area.width + (int64_t)gap
+        || (int64_t)rows * (gap + 1LL) > area.height + (int64_t)gap)
+    {
+        return EINVAL;
+    }
+    int col = index % columns, row = index / columns;
+    int64_t w = area.width + (int64_t)gap, h = area.height + (int64_t)gap;
+    int x0 = (int)(col * w / columns), y0 = (int)(row * h / rows);
+    int x1 = (int)((col + 1) * w / columns - gap), y1 = (int)((row + 1) * h / rows - gap);
+    *out = (ak_rect){area.x + ((flags & AK_RTL) ? area.width - x1 : x0), area.y + y0, x1 - x0, y1 - y0};
+    return 0;
+}
+
+gui_widget* kit_control(gui_ui* ui, int kind, ak_rect r, const char* text, gui_action action, void* user)
+{
+    switch (kind)
+    {
+        case AK_BUTTON:
+            return gui_button(ui, r.x, r.y, r.width, r.height, text, action, user);
+        case AK_FIELD:
+            return gui_entry(ui, r.x, r.y, r.width, r.height, text, action, user);
+        case AK_TABS:
+            return gui_segmented(ui, r.x, r.y, r.width, r.height, action, user);
+        case AK_TABLE:
+        case AK_TREE:
+        case AK_LIST:
+            return gui_list(ui, r.x, r.y, r.width, r.height, action, user);
+        case AK_SCROLL:
+            return gui_scroll(ui, r.x, r.y, r.width, r.height, NULL, user);
+        default:
+            return gui_label(ui, r.x, r.y, r.width, r.height, text);
+    }
+}
+
+void kit_background(gui_ui* ui, gui_canvas* canvas, int width, int height)
+{
+    gui_fill(canvas, 0, 0, width, height, ui->dark ? OK_THEME_INK : OK_THEME_PAPER);
 }

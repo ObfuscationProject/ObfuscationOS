@@ -12,6 +12,14 @@ Each scan collects:
 
 - device nodes: the entries of `/dev`, `/dev/input` and `/dev/pts` with
   type (char, block, dir), inode, mode, owner and group;
+- boot disks listed in `/run/disks`, with the [stable name](STORAGE.md),
+  native logical block size, capacity in 512-byte sectors, selection flag
+  and selected partition number (zero for the whole disk). This root-owned
+  RAM file records boot discovery. It grants no disk access. SATA removal
+  makes I/O fail but leaves the boot record in place until restart.
+  When the bridge publishes `/run/removable`, devd reads `/media/.scan` to
+  update USB capacity and omit vacant slots. The arrival counter distinguishes
+  a replacement of identical size. A failed scan leaves the last snapshot intact.
 - CPUs: every present CPU of `/sys/devices/system/cpu` with its online
   state;
 - driver modules: the `*.okmod` files of the root's `/lib/modules`. On the
@@ -28,6 +36,7 @@ node path=/dev/seat0 type=char inode=2802 dev=unreported mode=0666 uid=0 gid=0
 node path=/dev/pts type=dir inode=2 mode=0755 uid=0 gid=0
 cpu id=1 online=1
 module name=virtio-gpu
+disk name=nvme32n7 logical_bytes=4096 sectors512=65536 selected=1 partition=0
 END
 ```
 
@@ -35,25 +44,30 @@ END
 record (`struct ok_stat_v2`) carries none, so on this kernel every node reads
 `dev=unreported`; nodes are identified by path, type and inode.
 
-In the desktop manifest devd starts immediately after the independent console.
+In the desktop manifest devd, seatd and the console start independently.
 After a successful policy change it verifies the owner, group, mode and inode
 before publishing the updated entry. The next scan therefore sees no change
 from devd's own work. A failed verification lookup, a partial correction
 or an inode or attribute mismatch discards the scan even after readiness.
 Devd compares each verified scan with the last published inventory.
-Readiness depends on device policy. If publication fails, readers keep the
+Devd notifies PID 1 after policy verification, before attempting the first
+inventory write. The `OK_DEVD ready` diagnostic follows that attempt so it
+can report the resulting generation. If publication fails, readers keep the
 last complete list, or see no file until the first success. Devd reports
 the first failure and retries the latest inventory at each complete scan,
 even without new changes. A successful publication resets the warning.
-Generation zero at readiness means the first publication is still pending.
+Generation zero in the diagnostic means the first publication is still pending.
 
 The generation increases when a changed inventory is published, and
 each difference is reported on the console:
-`OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G`.
+`OK_DEVD event=added|removed|changed kind=node|cpu|module|disk name=X generation=G`.
 The kernel has no device event channel to user space, so hot changes are
 seen by the next rescan (`interval-ms`, default 500): a PTY pair allocated
 or released, a CPU taken offline or online through
 `/sys/devices/system/cpu/cpuN/online`, a seat device attached.
+For the eight permanent character nodes, a matching directory name and
+inode let devd reuse the published metadata. Mutable devices still require
+a lookup every pass. See [Idle wakeups](qualification/IDLE_WAKEUPS.md).
 
 `devctl list` prints the snapshot; `devctl wait GENERATION [MS]` waits until
 the generation exceeds GENERATION (a client's change notification without a
@@ -64,10 +78,16 @@ device available on every profile.
 
 ```text
 OK_DEVD_CONFIG 1
-node /dev/seat0 0 0 0600      # owner, group, octal mode a node should have
-load virtio-rng                # ask the kernel loader for /lib/modules/NAME.okmod at startup
-interval-ms 250                # rescan interval, 100..10000
+node /dev/seat0 71 71 0600
+interval-ms 250
 ```
+
+This is a syntax example. Keep the [full policy](../config/devd-desktop.conf)
+on a desktop. Each node rule gives path, UID, GID and octal mode.
+`interval-ms` accepts 100 through 10000. A line such as `load virtio-rng`
+requests a module at startup. The desktop uses no load rules.
+Use printable ASCII and end every line with LF. A comment starts with
+`#` in the first column. Trailing comments make a rule invalid.
 
 The file is optional; when present it must be a root-owned regular file not
 writable by group or others, and any malformed line refuses the whole file
@@ -114,6 +134,4 @@ loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail e
 - A user-space attach request for a device a module published after boot
   (today only the boot glue calls `attach_module_scanout/input`), and native
   routing of `OK_SYS_LOAD_MODULE` (the native runtime answers ENOSYS), before
-  devd can start driver modules on demand. Kernel `fix/module-load-credentials`
-  (unmerged) adds the credential check the table handler lacked: an effective
-  root only, EPERM otherwise.
+  devd can start driver modules on demand. The desktop relies on boot-time loading.

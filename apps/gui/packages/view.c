@@ -172,6 +172,37 @@ static int addition(struct package* row, const char* value)
     return 0;
 }
 
+/* Apply reports one completion per reviewed package, in request order. */
+static int completion(const struct packages* p, const char* line, const char* op)
+{
+    if (p->repairing)
+    {
+        return !strcmp(op, "recover")
+               && (!strcmp(line, "OK_PKG op=recover state=clean") || !strncmp(line, "OK_PKG op=recover action=", 25));
+    }
+    int end = 0;
+    if (p->update_index)
+    {
+        return sscanf(line, "OK_PKG op=update serial=%*10[0-9]%n", &end) == 0 && end && !line[end];
+    }
+    char name[25];
+    if (sscanf(line, "OK_PKG op=%*s name=%24[a-z0-9_+-]%n", name, &end) != 1 || (line[end] && line[end] != ' '))
+    {
+        return 0;
+    }
+    int skip = p->done;
+    for (int i = 0; i < p->count; i++)
+    {
+        if (packages_chosen(p, i) && !skip--)
+        {
+            const struct package* row = p->items + i;
+            const char* expected = row->kind == INSTALLED ? "remove" : row->kind == INSTALL ? "install" : "upgrade";
+            return !strcmp(op, expected) && !strcmp(name, row->name);
+        }
+    }
+    return 0;
+}
+
 void packages_record(void* user, const char* text, size_t length)
 {
     struct packages* p = user;
@@ -199,8 +230,10 @@ void packages_record(void* user, const char* text, size_t length)
         }
         else if (!strncmp(line, "OK_PKG_SOURCE ", 14))
         {
+            int end = 0;
             p->invalid |=
-                sscanf(line, "OK_PKG_SOURCE download=%9u space=%9u", &p->index_download, &p->index_space) != 2;
+                sscanf(line, "OK_PKG_SOURCE download=%9u space=%9u%n", &p->index_download, &p->index_space, &end) != 2
+                || !end || line[end] || strpbrk(line, "+-") != NULL;
         }
         else if (!strncmp(line, "OK_PKG_ITEM ", 12))
         {
@@ -225,8 +258,17 @@ void packages_record(void* user, const char* text, size_t length)
     else
     {
         char phase[16];
-        if (sscanf(line, "OK_PKG_PROGRESS phase=%15s name=%24s", phase, p->active) == 2)
+        if (!strncmp(line, "OK_PKG_PROGRESS ", 16))
         {
+            char name[25];
+            int end = 0;
+            if (sscanf(line, "OK_PKG_PROGRESS phase=%15s name=%24[a-zA-Z0-9_+-]%n", phase, name, &end) != 2 || line[end]
+                || (strcmp(phase, "download") && strcmp(phase, "commit") && strcmp(phase, "check")))
+            {
+                p->invalid = 1;
+                return;
+            }
+            strcpy(p->active, name);
             if (!strcmp(phase, "commit") && p->done + 1 == p->total)
             {
                 p->final_commit = 1;
@@ -239,13 +281,19 @@ void packages_record(void* user, const char* text, size_t length)
                        : !strcmp(phase, "commit") ? gui_text("Applying changes", "正在应用更改")
                                                   : gui_text("Checking", "正在检查");
         }
-        else if (sscanf(line, "OK_PKG op=%15s", phase) == 1 && p->done < p->total)
+        else if (sscanf(line, "OK_PKG op=%15s", phase) == 1)
         {
             /* A writer can finish an earlier transaction before our batch. */
-            if (p->repairing == !strcmp(phase, "recover"))
+            if (!p->repairing && !strcmp(phase, "recover"))
             {
-                ++p->done;
+                return;
             }
+            if (p->done >= p->total || !completion(p, line, phase))
+            {
+                p->invalid = 1;
+                return;
+            }
+            ++p->done;
         }
     }
 }
@@ -369,7 +417,6 @@ void packages_page(struct packages* p, enum pkg_page page)
         browse && p->needs_repair ? p->repair
         : browse                  ? p->search
         : page == PASSWORD        ? p->secret
-        : page == REVIEW          ? p->accept
         : p->cancel->visible      ? p->cancel
                                   : NULL
     );
@@ -501,6 +548,7 @@ static void action(gui_widget* w, int index, void* user)
     }
     else if (w == p->all || w == p->change || w == p->remove || w == p->online || w == p->repair)
     {
+        p->origin = w;
         review(p, w);
     }
     else if (p->page == CLOSING)
@@ -519,6 +567,10 @@ static void action(gui_widget* w, int index, void* user)
         {
             p->error = p->catalog_error;
             packages_page(p, BROWSE);
+            if (p->origin && p->origin->visible && !p->origin->disabled)
+            {
+                gui_focus(&p->ui, p->origin);
+            }
         }
     }
     else if (p->page == REVIEW)
@@ -570,19 +622,32 @@ void packages_key(void* user, const gui_key* key)
     }
     if (p->page == BROWSE)
     {
-        if (key->sym == GUI_KEY_F5)
+        if (key->pressed == 1 && key->sym == GUI_KEY_ESCAPE && p->search->length)
+        {
+            gui_set_text(p->search, "");
+            packages_filter(p);
+            gui_focus(&p->ui, p->search);
+            return;
+        }
+        if (key->pressed == 1 && key->sym == GUI_KEY_F5)
         {
             action(p->refresh, 0, p);
             return;
         }
-        if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && strchr("fF", key->utf8[0]))
+        if (key->pressed == 1 && (key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && strchr("fF", key->utf8[0]))
         {
             gui_focus(&p->ui, p->search);
             return;
         }
-        if (gui_focused(&p->ui) == p->search && key->sym == GUI_KEY_DOWN)
+        if (gui_focused(&p->ui) == p->search && (key->sym == GUI_KEY_DOWN || key->sym == GUI_KEY_ENTER)
+            && key->pressed == 1)
         {
-            gui_focus(&p->ui, p->list);
+            p->list->selected = p->list->top = 0;
+            selection(p);
+            if (p->list->item_count)
+            {
+                gui_focus(&p->ui, p->list);
+            }
             return;
         }
     }
@@ -713,7 +778,17 @@ static void details(gui_widget* widget, gui_canvas* canvas, int x, int y, void* 
     }
     else if (index < 0)
     {
-        paragraph(&b, gui_text("No packages to show", "没有可显示的软件包"), OK_THEME_MUTED);
+        paragraph(
+            &b,
+            p->search->length  ? gui_text("No matches. Press Esc to clear search.", "没有匹配项。按 Esc 清空搜索。")
+            : p->needs_repair  ? gui_text("Interrupted change. Choose Repair.", "更改已中断。请选择修复。")
+            : p->catalog_error ? gui_text("List unavailable. Try Reload.", "列表不可用。请刷新。")
+            : p->tabs->selected == 2 ? gui_text("No updates. Reload to check again.", "没有更新。请刷新后再检查。")
+            : p->tabs->selected == 1
+                ? gui_text("Nothing installed. Browse available packages.", "尚未安装软件包。请浏览可用软件包。")
+                : gui_text("No available packages. Try Reload.", "没有可用软件包。请刷新。"),
+            OK_THEME_MUTED
+        );
     }
     else
     {

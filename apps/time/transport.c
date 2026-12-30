@@ -183,7 +183,7 @@ int ts_server_open(struct ts_server* server)
     {
         return -1;
     }
-    if (start > UINT64_MAX - TS_DEADLINE_MS)
+    if (start > UINT64_MAX - START_BUDGET)
     {
         errno = EOVERFLOW;
         return -1;
@@ -218,7 +218,7 @@ int ts_server_open(struct ts_server* server)
             errno = connected >= 0 ? EADDRINUSE : error;
             goto fail;
         }
-        if (budget(start + TS_DEADLINE_MS, &last) < 0)
+        if (budget(start + START_BUDGET, &last) < 0)
         {
             goto fail;
         }
@@ -231,7 +231,7 @@ int ts_server_open(struct ts_server* server)
             errno = EIO;
             goto fail;
         }
-        if (budget(start + TS_DEADLINE_MS, &last) < 0)
+        if (budget(start + START_BUDGET, &last) < 0)
         {
             goto fail;
         }
@@ -244,7 +244,7 @@ int ts_server_open(struct ts_server* server)
     {
         goto fail;
     }
-    if (budget(start + TS_DEADLINE_MS, &last) < 0)
+    if (budget(start + START_BUDGET, &last) < 0)
     {
         goto fail;
     }
@@ -272,7 +272,7 @@ int ts_server_open(struct ts_server* server)
     }
     if (fstatat(server->run, TS_NAME, &server->socket_identity, AT_SYMLINK_NOFOLLOW) < 0
         || socket_metadata(&server->socket_identity) < 0 || ok_listen(server->listener, 1) < 0
-        || budget(start + TS_DEADLINE_MS, &last) < 0)
+        || budget(start + START_BUDGET, &last) < 0)
     {
         goto fail;
     }
@@ -421,6 +421,24 @@ int ts_server_step(struct ts_server* server, uint64_t now)
     {
         return errno == EAGAIN ? drop(client) : -1;
     }
+    if (request.operation == TS_ZONE || request.operation == TS_CITY || request.operation == TS_SYNC)
+    {
+        if (!count)
+        {
+            return drop(client);
+        }
+        int ok = !client->peer.uid && server->configure && !server->configure(&request);
+        const char* response = ok ? "OKT1 OK\n" : "OKT1 ERROR\n";
+        client->reply.size = strlen(response);
+        memcpy(client->reply.bytes, response, client->reply.size);
+        /* A saved zone waited for the disk, and its answer still has to arrive. */
+        if (ts_clock(&server->last) < 0 || server->last > UINT64_MAX - TS_DEADLINE_MS)
+        {
+            return -1;
+        }
+        client->deadline = server->last + TS_DEADLINE_MS;
+        return 0;
+    }
     struct ts_reply reply;
     ts_dispatch(&request, &client->peer, &server->manual_updates, &reply);
     /* Neither fragments nor a synchronous setter renew this fixed deadline. */
@@ -458,7 +476,7 @@ int ts_ready_descriptor(char** environment)
     return (int)descriptor;
 }
 
-int ts_service_open(struct ts_server* server, int ready)
+int ts_service_open(struct ts_server* server, int ready, void (*prepare)(struct ts_server*))
 {
     uint64_t start, end;
     int error;
@@ -467,7 +485,15 @@ int ts_service_open(struct ts_server* server, int ready)
         errno = EINVAL;
         return -1;
     }
-    if (ts_clock(&start) < 0 || ts_server_open(server) < 0 || ts_clock(&end) < 0)
+    if (ts_clock(&start) < 0 || ts_server_open(server) < 0)
+    {
+        goto fail;
+    }
+    if (prepare)
+    {
+        prepare(server);
+    }
+    if (ts_clock(&end) < 0)
     {
         goto fail;
     }
@@ -534,7 +560,7 @@ int ts_exchange(const struct ts_request* request, struct ts_buffer* wire, struct
         goto done;
     }
     fd = new_socket();
-    if (fd < 0 || connect_socket(fd) < 0)
+    if (fd < 0 || client_connect(fd, connect_socket, budget, deadline, &last) < 0)
     {
         goto done;
     }

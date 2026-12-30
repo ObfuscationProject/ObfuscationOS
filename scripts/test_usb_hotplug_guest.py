@@ -26,9 +26,9 @@ events that QMP sends there travel xHCI -> usb-hid -> seat0 -> the compositor
   second    of two keyboards the first one types, also after the seat was
             released and taken again with keys typed in between; when it is
             removed the second one takes over without its earlier keys;
-  full      four devices fill the host and a fifth waits: the keyboard keeps
-            its place when the seat is taken again after such keys, and the
-            fifth is served when another device leaves.
+  full      eight devices fill the host and one more waits: the keyboard
+            keeps its place when the seat is taken again after such keys, and
+            the waiting one is served when another device leaves.
 
 A new device is configured by the guest at its own pace and no marker says
 when. Until its first event arrives the harness repeats a probe (a letter, a
@@ -56,6 +56,7 @@ from test_display_input import USB
 from test_tablet_input import EVENT, FRAME, axis_value
 
 ROUNDS = 20
+DEVICES = 8  # max_slots of drivers/usb/xhci.cpp
 # Free memory may be this much less after the rounds than before them.
 MEMORY_SLACK_KIB = 64
 MEMORY_LEVELS_KIB = 1024  # Two readings further apart are the two levels (case_rounds).
@@ -81,7 +82,7 @@ def usb_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, nati
     # The guest drives the first GPU only: the second is a console by which QMP
     # names a second keyboard.
     command += ["-device", "virtio-gpu-pci,id=gpu0,xres=640,yres=480", "-device", "virtio-gpu-pci,id=gpu1",
-                "-device", "qemu-xhci,id=xhci,p2=5"]
+                "-device", f"qemu-xhci,id=xhci,p2={DEVICES + 1}"]
     for index, driver in enumerate(devices, 1):
         command += ["-device", f"{driver},bus=xhci.0,port={index},id=boot-{driver},display=gpu0"]
     return [*command, "-qmp", f"unix:{qmp},server=on,wait=off"]
@@ -518,8 +519,9 @@ def case_second(guest: UsbGuest) -> dict:
 def case_full(guest: UsbGuest) -> dict:
     guest.open("/root/usb-full-1.txt")
     # In this order the driver's next look at the ports begins with port 1.
-    for port, (driver, console) in enumerate((("usb-kbd", "gpu0"), ("usb-tablet", "gpu0"), ("usb-mouse", "gpu0"),
-                                              ("usb-kbd", "gpu1")), 2):
+    devices = [("usb-kbd", "gpu0"), ("usb-tablet", "gpu0"), ("usb-mouse", "gpu0"), ("usb-kbd", "gpu1")]
+    devices += [("usb-mouse", f"filler{i}") for i in range(DEVICES - len(devices))]
+    for port, (driver, console) in enumerate(devices, 2):
         guest.plug(driver, port, console)
         guest.until(lambda: guest.addressed(driver, console), f"the address of the {driver} on port {port}")
     guest.plug("usb-mouse", 1, "gpu1")
@@ -527,14 +529,14 @@ def case_full(guest: UsbGuest) -> dict:
     guest.tablet_works(31, 41)
     guest.expect_text(" full")
     if guest.addressed("usb-mouse", "gpu1"):
-        raise RuntimeError("the fifth device did not have to wait")
+        raise RuntimeError("the last device did not have to wait")
     guest.close()
     type_unheld(guest)
     guest.open("/root/usb-full-2.txt")
     guest.keyboard_works("z")
     guest.expect_text(" still")
     if guest.addressed("usb-mouse", "gpu1"):
-        raise RuntimeError("the fifth device took a place")
+        raise RuntimeError("the waiting device took a place")
     guest.unplug("usb-mouse")
     guest.until(lambda: guest.addressed("usb-mouse", "gpu1"), "the waiting device's address")
     guest.expect_text(" there")

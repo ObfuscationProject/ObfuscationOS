@@ -1,6 +1,8 @@
 /* The task manager's core (tasks.h). */
 #include "tasks.h"
 
+#include "history.h"
+
 #include <errno.h>
 #include <signal.h>
 
@@ -51,25 +53,29 @@ int tasks_parse_stat(const char* text, size_t length, unsigned long page_kb, tas
     if (row->pid <= 0
         || sscanf(
                rest,
-               " %c %ld %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu %llu %*s %*s %*s %*s %*s %*s %llu %*s %ld",
+               " %c %ld %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu %llu %*s %*s %*s %*s %u %*s %llu %*s %ld",
                &row->state,
                &row->parent,
                &user,
                &system,
+               &row->threads,
                &row->start,
                &resident
-           ) != 6)
+           ) != 7)
     {
         return -1;
     }
+    row->files = -1;
     row->ticks = user + system;
     row->resident_kb = resident > 0 ? (unsigned long)resident * page_kb : 0;
+    size_t name_length = (size_t)(close - open - 1);
+    size_t limit = gui_cluster_floor(open + 1, name_length, sizeof(row->name) - 1);
     size_t used = 0;
-    for (const char* at = open + 1; at < close && used + 1 < sizeof(row->name); ++at)
+    for (const char* at = open + 1; used < limit; ++at)
     {
         row->name[used++] = (unsigned char)*at < 0x20 || *at == 0x7f ? '?' : *at;
     }
-    row->name[gui_cluster_floor(row->name, used, used)] = 0;
+    row->name[used] = 0;
     return 0;
 }
 
@@ -249,6 +255,46 @@ static const char* refusal(const tasks_row* row)
                                         : gui_text("belongs to another user or the system", "属于其他用户或系统");
 }
 
+/* Iterative pre-order keeps a cycle or a missing parent from hiding tasks. */
+static void tree_order(tasks_app* app)
+{
+    int parent[TASKS_MAX], stack[TASKS_MAX], out = 0;
+    unsigned char seen[TASKS_MAX] = {0};
+    for (int i = 0; i < app->shown_count; i++)
+    {
+        parent[i] = shown_of(app, app->rows[app->shown[i]].parent);
+    }
+    int ordered[TASKS_MAX];
+    for (int pass = 0; pass < 2; pass++)
+    {
+        for (int root = 0; root < app->shown_count; root++)
+        {
+            if (seen[root] || (!pass && parent[root] >= 0))
+            {
+                continue;
+            }
+            stack[0] = root;
+            app->depth[app->shown[root]] = 0;
+            int count = 1;
+            while (count)
+            {
+                int at = stack[--count], row = app->shown[at];
+                seen[at] = 1;
+                ordered[out++] = row;
+                for (int i = app->shown_count; i-- > 0;)
+                {
+                    if (!seen[i] && parent[i] == at)
+                    {
+                        app->depth[app->shown[i]] = app->depth[row] + 1;
+                        stack[count++] = i;
+                    }
+                }
+            }
+        }
+    }
+    memcpy(app->shown, ordered, (size_t)out * sizeof(int));
+}
+
 static void update(tasks_app* app)
 {
     app->shown_count = 0;
@@ -264,6 +310,10 @@ static void update(tasks_app* app)
             app->shown[at] = index;
         }
     }
+    if (app->tree)
+    {
+        tree_order(app);
+    }
     if (app->selected && shown_of(app, app->selected) < 0)
     {
         app->selected = 0;
@@ -274,15 +324,23 @@ static void update(tasks_app* app)
     const int row = row_of(app, app->selected);
     app->end_button->disabled = row < 0 || refusal(&app->rows[row]) != NULL;
     const int asking = app->step == TASKS_ASK || app->step == TASKS_ASK_FORCE;
+    app->pause->disabled = app->end_button->disabled || asking;
+    int stopped = row >= 0 && (app->rows[row].state == 'T' || app->rows[row].state == 't');
+    gui_set_text(app->pause, stopped ? gui_text("Continue", "继续") : gui_text("Stop", "停止"));
     app->question->visible = asking || app->message[0];
     gui_set_text(app->question, app->message);
     app->confirm_button->visible = app->cancel_button->visible = asking;
     gui_set_text(
         app->confirm_button,
-        app->step == TASKS_ASK_FORCE ? gui_text("Force end", "强制结束") : gui_text("End task", "结束任务")
+        app->signal == SIGSTOP         ? gui_text("Stop", "停止")
+        : app->signal == SIGCONT       ? gui_text("Continue", "继续")
+        : app->step == TASKS_ASK_FORCE ? gui_text("Force end", "强制结束")
+                                       : gui_text("End task", "结束任务")
     );
     app->ui.dirty = 1;
 }
+
+#include "services.h"
 
 /* ---- ending a task ------------------------------------------------------------ */
 
@@ -307,14 +365,23 @@ static void ask(tasks_app* app, enum tasks_step step, const char* question)
 {
     char text[160];
     app->step = step;
-    snprintf(text, sizeof(text), question, app->target.name, app->target.pid);
-    say(app, text);
+    snprintf(text, sizeof(text), question, app->target.name);
+    if (!app->target.uid)
+    {
+        char warning[200];
+        snprintf(warning, sizeof(warning), gui_text("System process. %s", "系统进程。%s"), text);
+        say(app, warning);
+    }
+    else
+    {
+        say(app, text);
+    }
     app->confirm_button->visible = app->cancel_button->visible = 1;
     /* Enter alone never ends a task: the safe answer has the focus. */
     gui_focus(&app->ui, app->cancel_button);
 }
 
-static void request(tasks_app* app, int force)
+static void request(tasks_app* app, int signal)
 {
     const int row = row_of(app, app->selected);
     if (row < 0)
@@ -325,29 +392,25 @@ static void request(tasks_app* app, int force)
     if (why)
     {
         char text[160];
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("%s (%ld) %s.", "%s（%ld）%s。"),
-            app->rows[row].name,
-            app->rows[row].pid,
-            why
-        );
+        snprintf(text, sizeof(text), gui_text("%s %s.", "%s%s。"), app->rows[row].name, why);
         leave(app, text);
         return;
     }
     app->target = app->rows[row];
-    if (force)
-    {
-        ask(app,
-            TASKS_ASK_FORCE,
-            gui_text("Force %s (%ld) to end? It cannot save anything.", "强制结束 %s（%ld）？它来不及保存。"));
-    }
-    else
+    app->signal = signal;
+    if (signal == SIGSTOP || signal == SIGCONT)
     {
         ask(app,
             TASKS_ASK,
-            gui_text("End %s (%ld)? Unsaved work in it is lost.", "结束 %s（%ld）？没保存的内容会丢失。"));
+            signal == SIGSTOP ? gui_text("Stop %s?", "停止 %s？") : gui_text("Continue %s?", "继续 %s？"));
+    }
+    else if (signal == SIGKILL)
+    {
+        ask(app, TASKS_ASK_FORCE, gui_text("Force %s to end? It cannot save anything.", "强制结束 %s？它来不及保存。"));
+    }
+    else
+    {
+        ask(app, TASKS_ASK, gui_text("End %s? Unsaved work in it is lost.", "结束 %s？没保存的内容会丢失。"));
     }
 }
 
@@ -360,26 +423,30 @@ static void confirm_action(gui_widget* widget, int index, void* user)
         return;
     }
     const int force = app->step == TASKS_ASK_FORCE;
-    const int error = app->io.kill(app->io.context, app->target.pid, app->target.start, force ? SIGKILL : SIGTERM);
+    const int error = app->io.kill(app->io.context, app->target.pid, app->target.start, force ? SIGKILL : app->signal);
+    if (app->signal == SIGSTOP || app->signal == SIGCONT)
+    {
+        leave(
+            app,
+            error                    ? gui_text("Signal failed. Check the process.", "信号发送失败，请检查进程。")
+            : app->signal == SIGSTOP ? gui_text("Stop requested.", "已请求停止。")
+                                     : gui_text("Continue requested.", "已请求继续。")
+        );
+        app->resample = 1;
+        return;
+    }
     char text[160];
     if (error == ESRCH)
     {
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("%s (%ld) has ended.", "%s（%ld）已结束。"),
-            app->target.name,
-            app->target.pid
-        );
+        snprintf(text, sizeof(text), gui_text("%s has ended.", "%s已结束。"), app->target.name);
     }
     else if (error == EPERM)
     {
         snprintf(
             text,
             sizeof(text),
-            gui_text("%s (%ld) belongs to another user or the system.", "%s（%ld）属于其他用户或系统。"),
-            app->target.name,
-            app->target.pid
+            gui_text("%s belongs to another user or the system.", "%s属于其他用户或系统。"),
+            app->target.name
         );
     }
     else if (error)
@@ -387,21 +454,13 @@ static void confirm_action(gui_widget* widget, int index, void* user)
         snprintf(
             text,
             sizeof(text),
-            gui_text("%s (%ld) could not be ended (errno %d).", "没能结束 %s（%ld）（错误 %d）。"),
-            app->target.name,
-            app->target.pid,
-            error
+            gui_text("Could not end %s. Check its status.", "无法结束 %s。请检查其状态。"),
+            app->target.name
         );
     }
     else
     {
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("Asked %s (%ld) to end...", "已请 %s（%ld）结束……"),
-            app->target.name,
-            app->target.pid
-        );
+        snprintf(text, sizeof(text), gui_text("Asked %s to end...", "已请 %s结束……"), app->target.name);
     }
     leave(app, text);
     if (!error)
@@ -421,7 +480,18 @@ static void cancel_action(gui_widget* widget, int index, void* user)
 static void end_action(gui_widget* widget, int index, void* user)
 {
     (void)widget, (void)index;
-    request(user, 0);
+    tasks_app* app = user;
+    if (app->step != TASKS_IDLE)
+    {
+        return;
+    }
+    int row = row_of(app, app->selected);
+    if (row < 0)
+    {
+        return;
+    }
+    char state = app->rows[row].state;
+    request(app, widget == app->pause ? (state == 'T' || state == 't' ? SIGCONT : SIGSTOP) : SIGTERM);
 }
 
 static void follow_target(tasks_app* app)
@@ -438,30 +508,16 @@ static void follow_target(tasks_app* app)
     char text[160];
     if (row < 0 || app->rows[row].start != app->target.start || app->rows[row].state == 'Z')
     {
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("%s (%ld) has ended.", "%s（%ld）已结束。"),
-            app->target.name,
-            app->target.pid
-        );
+        snprintf(text, sizeof(text), gui_text("%s has ended.", "%s已结束。"), app->target.name);
         leave(app, text);
     }
     else if (app->step == TASKS_WAITING && app->uptime >= app->deadline)
     {
-        ask(app,
-            TASKS_ASK_FORCE,
-            gui_text("%s (%ld) has not ended. Force it to end?", "%s（%ld）还没结束。要强制结束吗？"));
+        ask(app, TASKS_ASK_FORCE, gui_text("%s has not ended. Force it to end?", "%s还没结束。要强制结束吗？"));
     }
     else if (app->step == TASKS_KILLED && app->uptime >= app->deadline)
     {
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("%s (%ld) is still ending.", "%s（%ld）仍在结束。"),
-            app->target.name,
-            app->target.pid
-        );
+        snprintf(text, sizeof(text), gui_text("%s is still ending.", "%s仍在结束。"), app->target.name);
         leave(app, text);
     }
 }
@@ -490,7 +546,10 @@ static int parse_row(const char* line, tasks_row* row)
     {
         return -1;
     }
-    snprintf(row->name, sizeof(row->name), "%s", line + at);
+    row->files = -1;
+    size_t n = gui_cluster_floor(line + at, strlen(line + at), sizeof(row->name) - 1);
+    memcpy(row->name, line + at, n);
+    row->name[n] = 0;
     return 0;
 }
 
@@ -498,6 +557,7 @@ void tasks_sample(tasks_app* app, const char* text, size_t length)
 {
     static tasks_snapshot sample;
     sample.count = 0;
+    sample.totals = (tasks_totals){0};
     sample.uptime = app->uptime;
     sample.busy = app->busy;
     sample.all = app->all;
@@ -524,6 +584,40 @@ void tasks_sample(tasks_app* app, const char* text, size_t length)
                 &sample.free_kb
             );
         }
+        else if (line[0] == 'C')
+        {
+            unsigned id;
+            unsigned long long active, total;
+            if (sscanf(line, "C %u %llu %llu", &id, &active, &total) == 3 && id < TASKS_CPUS)
+            {
+                sample.totals.busy[id] = active;
+                sample.totals.all[id] = total;
+            }
+        }
+        else if (line[0] == 'I')
+        {
+            sscanf(
+                line,
+                "I %d %llu %d %llu",
+                &sample.totals.have_network,
+                &sample.totals.network,
+                &sample.totals.have_disk,
+                &sample.totals.disk
+            );
+        }
+        else if (line[0] == 'D' && sample.count)
+        {
+            tasks_row* row = &sample.rows[sample.count - 1];
+            sscanf(
+                line,
+                "D %u %d %d %llu %llu",
+                &row->threads,
+                &row->files,
+                &row->have_io,
+                &row->read_bytes,
+                &row->write_bytes
+            );
+        }
         else if (sample.count < TASKS_MAX && !parse_row(line, &sample.rows[sample.count]))
         {
             ++sample.count;
@@ -540,6 +634,10 @@ int tasks_complete(const char* name, const char* text)
         const char* available = strstr(text, "MemAvailable:");
         const char* total = strstr(text, "MemTotal:");
         return total && strchr(total, '\n') && available && strchr(available, '\n');
+    }
+    if (!strcmp(name, "net/dev") || !strcmp(name, "diskstats"))
+    {
+        return 0;
     }
     if (strchr(name, '/'))
     {
@@ -563,7 +661,13 @@ void tasks_apply(tasks_app* app, const tasks_snapshot* sample, gui_damage* chang
     static tasks_row previous[TASKS_MAX];
     const int previous_count = app->count;
     const unsigned long long busy = app->busy, all = app->all;
-    int order_before[TASKS_MAX];
+    int order_before[TASKS_MAX], previous_depth[TASKS_MAX];
+    const int selected_before = row_of(app, app->selected);
+    const int cursor = shown_of(app, app->selected);
+    if (app->tree)
+    {
+        memcpy(previous_depth, app->depth, sizeof(previous_depth));
+    }
     const int shown = app->shown_count, disabled = app->end_button->disabled;
     const int cpu = app->permille;
     const unsigned long total = app->total_kb, free_kb = app->free_kb;
@@ -574,6 +678,12 @@ void tasks_apply(tasks_app* app, const tasks_snapshot* sample, gui_damage* chang
     memcpy(order_before, app->shown, sizeof(int) * (size_t)shown);
     memcpy(previous, app->rows, sizeof(previous[0]) * (size_t)previous_count);
     app->resample = 0;
+    int graph_changed = sample->uptime != app->uptime
+                        && (sample->all || sample->total_kb || sample->totals.have_disk || sample->totals.have_network);
+    if (graph_changed || !app->sampled)
+    {
+        tasks_history_add(&app->history, sample, sample->uptime > app->uptime ? sample->uptime - app->uptime : 0);
+    }
     app->uptime = sample->uptime;
     app->busy = sample->busy;
     app->all = sample->all;
@@ -633,16 +743,41 @@ void tasks_apply(tasks_app* app, const tasks_snapshot* sample, gui_damage* chang
         gui_set_text(app->status, status);
     }
     update(app);
+    gui_widget* focus = gui_focused(&app->ui);
+    if (focus && focus->disabled && !app->services)
+    {
+        gui_focus(&app->ui, app->list);
+    }
+    if (cursor >= 0 && !app->selected && app->shown_count && gui_focused(&app->ui) == app->list)
+    {
+        app->selected = app->rows[app->shown[cursor < app->shown_count ? cursor : app->shown_count - 1]].pid;
+        update(app);
+        show_selection(app);
+        full = 1;
+    }
     if (!changed)
     {
         return;
     }
     const int w = app->width, h = app->height;
-    if (full || step != app->step || strcmp(message, app->message) || shown != app->shown_count
+    int selected_now = row_of(app, app->selected);
+    if (full
+        || (selected_before >= 0
+            && (selected_now < 0 || previous[selected_before].state != app->rows[selected_now].state))
+        || step != app->step || strcmp(message, app->message) || shown != app->shown_count
         || disabled != app->end_button->disabled)
     {
         gui_damage_add(changed, w, h, (gui_rect){0, 0, w, h});
         return;
+    }
+    if (graph_changed)
+    {
+        gui_damage_add(changed, w, h, (gui_rect){0, GUI_CONTENT_Y + 38, w, 84});
+    }
+    if (selected_before >= 0 && selected_now >= 0
+        && memcmp(&previous[selected_before], &app->rows[selected_now], sizeof(tasks_row)))
+    {
+        gui_damage_add(changed, w, h, (gui_rect){0, app->question->y - 50, w, 50});
     }
     if (status_changed || cpu != app->permille || total != app->total_kb || free_kb != app->free_kb)
     {
@@ -658,7 +793,8 @@ void tasks_apply(tasks_app* app, const tasks_snapshot* sample, gui_damage* chang
         {
             break;
         }
-        if (!same_row(&previous[order_before[at]], &app->rows[app->shown[at]]))
+        if ((app->tree && previous_depth[order_before[at]] != app->depth[app->shown[at]])
+            || !same_row(&previous[order_before[at]], &app->rows[app->shown[at]]))
         {
             gui_damage_add(changed, w, h, (gui_rect){list->x, y - 2, list->width, height + 4});
         }
@@ -731,7 +867,7 @@ static void draw_cell(
     if (gui_text_width(app->fonts, text, length) > room)
     {
         const int dots = gui_text_width(app->fonts, "...", 3);
-        char cut[TASKS_NAME + 4];
+        char cut[TASKS_NAME + 20];
         while (length && gui_text_width(app->fonts, text, length) > room - dots)
         {
             length = gui_cluster_previous(text, length, length);
@@ -771,7 +907,13 @@ static void draw_rows(gui_widget* list, gui_canvas* canvas, int origin_x, int or
             gui_fill(canvas, origin_x, y, list->width, height, focused ? OK_THEME_INK : GUI_SELECTED_BG);
         }
         char value[48];
-        draw_cell(app, canvas, TASKS_NAME_COLUMN, origin_x, y + ascent + 2, row->name, text);
+        char branch[TASKS_NAME + 16];
+        int depth = app->tree ? app->depth[app->shown[at]] : 0;
+        if (depth)
+        {
+            snprintf(branch, sizeof(branch), "%*s› %s", depth > 6 ? 12 : depth * 2, "", row->name);
+        }
+        draw_cell(app, canvas, TASKS_NAME_COLUMN, origin_x, y + ascent + 2, depth ? branch : row->name, text);
         snprintf(value, sizeof(value), "%ld", row->pid);
         draw_cell(app, canvas, TASKS_PID, origin_x, y + ascent + 2, value, quiet);
         draw_cell(app, canvas, TASKS_USER_COLUMN, origin_x, y + ascent + 2, row->user, quiet);
@@ -790,7 +932,10 @@ static void draw_rows(gui_widget* list, gui_canvas* canvas, int origin_x, int or
     }
     if (!app->shown_count && app->sampled)
     {
-        const char* none = gui_text("No task matches.", "没有符合的任务。");
+        const char* none =
+            app->search->length
+                ? gui_text("No task matches. Esc clears search.", "没有符合的任务。按 Esc 清空搜索。")
+                : gui_text("No tasks reported. Wait for the next refresh.", "暂无任务信息。请等待下次刷新。");
         gui_draw_text(
             canvas,
             app->fonts,
@@ -860,26 +1005,165 @@ static void draw_meter(tasks_app* app, gui_canvas* canvas, int x, int width, con
     gui_fill(canvas, bar + 2, top + 9, (length - 4) * permille / 1000, 8, OK_THEME_DAI);
 }
 
+static void graph_label(tasks_app* app, gui_canvas* canvas, int x, int y, const char* text)
+{
+    gui_fontset* f = app->chrome ? app->chrome->status : app->fonts;
+    gui_draw_text(canvas, f, x, y + gui_fontset_ascent(f), text, strlen(text), OK_THEME_TEXT);
+}
+
+static void draw_graphs(tasks_app* app, gui_canvas* canvas)
+{
+    tasks_history* h = &app->history;
+    int top = GUI_CONTENT_Y + 42, width = app->list->width / 4;
+    const char* names[] = {"CPU", gui_text("Memory", "内存"), gui_text("Network", "网络"), gui_text("Disk", "磁盘")};
+    for (int i = 0; i < 4; i++)
+    {
+        int graph = i ? TASKS_MEMORY_GRAPH + i - 1 : h->cpu, x = app->list->x + width * i;
+        int latest = h->count ? h->values[graph][(h->next + TASKS_POINTS - 1) % TASKS_POINTS] : -1;
+        int scale = i < 2 ? 1000 : 1;
+        if (i >= 2)
+        {
+            for (int j = 0; j < h->count; j++)
+            {
+                if (h->values[graph][j] > scale)
+                {
+                    scale = h->values[graph][j];
+                }
+            }
+        }
+        gui_box(canvas, x, top + 27, width - 5, 39, OK_THEME_RADIUS_CONTROL, GUI_SURFACE, GUI_BORDER, 1);
+        for (int j = 0; j < h->count; j++)
+        {
+            int n = TASKS_POINTS - h->count + j;
+            int value = h->values[graph][(h->next + n) % TASKS_POINTS];
+            if (value < 0)
+            {
+                continue;
+            }
+            int height = 1 + (int)((long long)value * 29 / scale);
+            int a = n * (width - 13) / TASKS_POINTS, b = (n + 1) * (width - 13) / TASKS_POINTS;
+            gui_fill(canvas, x + 4 + a, top + 62 - height, b - a, height, i == 0 ? OK_THEME_CINNABAR : OK_THEME_DAI);
+        }
+        char line[64], amount[32] = "—";
+        if (latest >= 0)
+        {
+            if (i < 2)
+            {
+                snprintf(amount, sizeof(amount), "%d%%", latest / 10);
+            }
+            else if (latest >= 1048576)
+            {
+                snprintf(amount, sizeof(amount), "%d MiB/s", latest / 1048576);
+            }
+            else if (latest >= 1024)
+            {
+                snprintf(amount, sizeof(amount), "%d KiB/s", latest / 1024);
+            }
+            else
+            {
+                snprintf(amount, sizeof(amount), "%d B/s", latest);
+            }
+        }
+        if (i)
+        {
+            snprintf(line, sizeof(line), "%s  %s", names[i], amount);
+            graph_label(app, canvas, x + 2, top + 6, line);
+        }
+        else
+        {
+            graph_label(app, canvas, x + 84, top + 6, amount);
+        }
+    }
+    int at = row_of(app, app->selected);
+    int y = app->question->y - 45;
+    if (at < 0)
+    {
+        graph_label(
+            app,
+            canvas,
+            app->list->x,
+            y + 10,
+            gui_text("Select a process for details.", "选择进程以查看详细信息。")
+        );
+        return;
+    }
+    tasks_row* row = &app->rows[at];
+    char line[192], files[24] = "—";
+    if (row->files >= 0)
+    {
+        snprintf(files, sizeof(files), "%d", row->files);
+    }
+    unsigned long long seconds = row->start / 100;
+    snprintf(
+        line,
+        sizeof(line),
+        gui_text(
+            "Parent %ld    Threads %u    Open files %s    Started %llu:%02llu:%02llu after boot",
+            "父进程 %ld    线程 %u    打开文件 %s    开机后 %llu:%02llu:%02llu 启动"
+        ),
+        row->parent,
+        row->threads,
+        files,
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    graph_label(app, canvas, app->list->x, y, line);
+    if (row->have_io)
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            gui_text("Disk read %llu B    Written %llu B", "磁盘读取 %llu B    写入 %llu B"),
+            row->read_bytes,
+            row->write_bytes
+        );
+    }
+    else
+    {
+        strcpy(line, gui_text("Disk counters unavailable", "磁盘计数不可用"));
+    }
+    graph_label(app, canvas, app->list->x, y + 20, line);
+}
+
 void tasks_draw(tasks_app* app, gui_canvas* canvas)
 {
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    if (canvas->clip_y0 < app->list->y)
+    if (app->services)
     {
-        draw_header(app, canvas);
+        graph_label(app, canvas, app->list->x, GUI_CONTENT_Y + 15, gui_text("System services", "系统服务"));
+        if (app->admin->visible)
+        {
+            graph_label(
+                app,
+                canvas,
+                app->admin->x,
+                app->admin->y - 24,
+                gui_text("Administrator password", "管理员口令")
+            );
+        }
     }
-    if (!app->question->visible && canvas->clip_y1 >= app->question->y - 4)
+    else
     {
-        const int half = (app->list->width - 24) / 2;
-        const unsigned long used = app->total_kb > app->free_kb ? app->total_kb - app->free_kb : 0;
-        draw_meter(app, canvas, app->list->x, half, "CPU", app->permille);
-        draw_meter(
-            app,
-            canvas,
-            app->list->x + half + 24,
-            half,
-            gui_text("Memory", "内存"),
-            app->total_kb ? (int)((unsigned long long)used * 1000 / app->total_kb) : 0
-        );
+        draw_graphs(app, canvas);
+        if (canvas->clip_y0 < app->list->y)
+        {
+            draw_header(app, canvas);
+        }
+        if (!app->question->visible && canvas->clip_y1 >= app->question->y - 4)
+        {
+            const int half = (app->list->width - 24) / 2;
+            const unsigned long used = app->total_kb > app->free_kb ? app->total_kb - app->free_kb : 0;
+            draw_meter(app, canvas, app->list->x, half, "CPU", app->permille);
+            draw_meter(
+                app,
+                canvas,
+                app->list->x + half + 24,
+                half,
+                gui_text("Memory", "内存"),
+                app->total_kb ? (int)((unsigned long long)used * 1000 / app->total_kb) : 0
+            );
+        }
     }
     gui_ui_draw(&app->ui, canvas);
     if (app->chrome)
@@ -921,10 +1205,22 @@ static void select_row(tasks_app* app, int at)
     show_selection(app);
 }
 
+static const char* task_name(void* context, int row)
+{
+    tasks_app* app = context;
+    return app->rows[app->shown[row]].name;
+}
+
 static int list_key(gui_widget* list, const gui_key* key, void* user)
 {
     tasks_app* app = user;
     const int at = shown_of(app, app->selected), page = (list->height - 4) / row_height(app) - 1;
+    int match = gui_prefix_key(&app->ui.prefix, key, at, app->shown_count, task_name, app);
+    if (match >= 0)
+    {
+        select_row(app, match);
+        return 1;
+    }
     switch (key->sym)
     {
         case GUI_KEY_UP:
@@ -960,6 +1256,35 @@ static void list_click(gui_widget* list, int x, int y, void* user)
     }
 }
 
+static void view_action(gui_widget* widget, int index, void* user)
+{
+    (void)index;
+    tasks_app* app = user;
+    if (widget == app->tree_button)
+    {
+        app->tree = !app->tree;
+        gui_set_text(widget, app->tree ? gui_text("List", "列表") : gui_text("Tree", "树形"));
+        update(app);
+        show_selection(app);
+    }
+    else
+    {
+        for (int i = 1; i <= TASKS_CPUS; i++)
+        {
+            int cpu = (app->history.cpu + i) % TASKS_CPUS;
+            if (app->history.last.all[cpu])
+            {
+                app->history.cpu = cpu;
+                break;
+            }
+        }
+        char label[32];
+        snprintf(label, sizeof(label), "CPU %d ›", app->history.cpu);
+        gui_set_text(widget, label);
+        app->ui.dirty = 1;
+    }
+}
+
 int tasks_init(tasks_app* app, gui_fontset* fonts, gui_chrome* chrome, const tasks_io* io, int width, int height)
 {
     memset(app, 0, sizeof(*app));
@@ -974,15 +1299,32 @@ int tasks_init(tasks_app* app, gui_fontset* fonts, gui_chrome* chrome, const tas
     app->ui.bold = chrome ? chrome->title : NULL;
     gui_ui* ui = &app->ui;
     const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8, top = GUI_CONTENT_Y + 8;
-    const int strip = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8 - STRIP, list = top + 34 + HEADER;
+    const int strip = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8 - STRIP, list = top + 108 + HEADER;
     app->search_label = gui_label(ui, left, top, 56, 26, gui_text("Search", "搜索"));
-    app->search = gui_entry(ui, left + 60, top, 220, 26, "", NULL, app);
+    app->search = gui_entry(ui, left + 60, top, right - left - 426, 26, "", NULL, app);
     app->end_button = gui_button(ui, right - 96, top, 96, 26, gui_text("End task", "结束任务"), end_action, app);
-    app->list = gui_scroll(ui, left, list, right - left, strip - 8 - list, draw_rows, app);
+    app->pause = gui_button(ui, right - 188, top, 84, 26, gui_text("Stop", "停止"), end_action, app);
+    app->tree_button = gui_button(ui, right - 358, top, 60, 26, gui_text("Tree", "树形"), view_action, app);
+    app->service_button = gui_button(ui, right - 290, top, 94, 26, gui_text("Services", "服务"), service_action, app);
+    app->processor = gui_button(ui, left, top + 34, 80, 24, "CPU 0 ›", view_action, app);
+    app->list = gui_scroll(ui, left, list, right - left, strip - 52 - list, draw_rows, app);
     app->question = gui_label(ui, left, strip, right - left - 188, STRIP, "");
     app->confirm_button =
         gui_button(ui, right - 180, strip, 96, STRIP, gui_text("End task", "结束任务"), confirm_action, app);
     app->cancel_button = gui_button(ui, right - 76, strip, 76, STRIP, gui_text("Cancel", "取消"), cancel_action, app);
+    app->service_list = gui_list(ui, left, top + 36, right - left, strip - top - 48, NULL, app);
+    app->start = gui_button(ui, right - 192, strip, 92, 26, gui_text("Start", "启动"), service_action, app);
+    app->stop = gui_button(ui, right - 92, strip, 92, 26, gui_text("Stop", "停止"), service_action, app);
+    app->admin = gui_secret_field(ui, left, top + 104, right - left, 32, &app->secret, service_action, app);
+    app->authorize = gui_button(ui, right - 110, strip, 110, 26, "", service_action, app);
+    app->back = gui_button(ui, left, strip, 86, 26, gui_text("Back", "返回"), service_action, app);
+    if (!app->service_list || !app->start || !app->stop || !app->admin || !app->authorize || !app->back
+        || !app->tree_button || !app->processor || !app->service_button || !app->pause || !app->list)
+    {
+        return -1;
+    }
+    app->service_list->visible = app->start->visible = app->stop->visible = app->admin->visible =
+        app->authorize->visible = app->back->visible = 0;
     app->status =
         gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left, OK_THEME_STATUS_HEIGHT, "");
     if (!app->status)
@@ -1001,6 +1343,7 @@ int tasks_init(tasks_app* app, gui_fontset* fonts, gui_chrome* chrome, const tas
 
 void tasks_free(tasks_app* app)
 {
+    gui_secret_clear(&app->secret);
     gui_ui_free(&app->ui);
 }
 
@@ -1012,7 +1355,7 @@ void tasks_key(tasks_app* app, const gui_key* key)
     }
     const int asking = app->step == TASKS_ASK || app->step == TASKS_ASK_FORCE;
     gui_widget* focused = gui_focused(&app->ui);
-    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR)
+    if (key->pressed == 1 && (key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR)
     {
         const char c = lower(key->utf8[0]);
         if (c == 'q')
@@ -1020,16 +1363,47 @@ void tasks_key(tasks_app* app, const gui_key* key)
             app->quit = 1;
             return;
         }
-        if (c == 'f' && !asking)
+        if (c == 's' && !app->authorizing && app->step == TASKS_IDLE && key->pressed == 1)
+        {
+            show_services(app, !app->services, 0);
+            return;
+        }
+        if (!app->services && !asking && key->pressed == 1)
+        {
+            if (c == 't' || c == 'g')
+            {
+                view_action(c == 't' ? app->tree_button : app->processor, 0, app);
+                return;
+            }
+            if (c == 'p')
+            {
+                end_action(app->pause, 0, app);
+                update(app);
+                return;
+            }
+        }
+        if (c == 'f' && !asking && !app->services)
         {
             gui_focus(&app->ui, app->search);
             return;
         }
-        if (c >= '1' && c < '1' + TASKS_COLUMNS)
+        if (!asking && !app->services && c >= '1' && c < '1' + TASKS_COLUMNS)
         {
             sort_by(app, c - '1');
             return;
         }
+    }
+    if (app->services)
+    {
+        if (key->sym == GUI_KEY_ESCAPE)
+        {
+            service_action(app->back, 0, app);
+        }
+        else if (!app->waiting && !(key->pressed == 2 && key->sym == GUI_KEY_ENTER))
+        {
+            gui_ui_key(&app->ui, key);
+        }
+        return;
     }
     if (key->sym == GUI_KEY_ESCAPE)
     {
@@ -1045,6 +1419,13 @@ void tasks_key(tasks_app* app, const gui_key* key)
         update(app);
         return;
     }
+    if (asking)
+    {
+        gui_widget* answers[] = {app->cancel_button, app->confirm_button};
+        gui_answer_key(&app->ui, key, answers, 2);
+        update(app);
+        return;
+    }
     /* A held key must neither ask nor answer. */
     if (key->pressed == 2
         && (key->sym == GUI_KEY_ENTER || key->sym == GUI_KEY_DELETE
@@ -1054,7 +1435,15 @@ void tasks_key(tasks_app* app, const gui_key* key)
     }
     if (key->sym == GUI_KEY_DELETE && focused == app->list && !asking)
     {
-        request(app, (key->mods & GUI_MOD_SHIFT) != 0);
+        request(app, (key->mods & GUI_MOD_SHIFT) ? SIGKILL : SIGTERM);
+        update(app);
+        return;
+    }
+    /* From the search field straight to the first process found; Tab goes over the buttons. */
+    if (focused == app->search && !asking && (key->sym == GUI_KEY_DOWN || key->sym == GUI_KEY_ENTER))
+    {
+        gui_focus(&app->ui, app->list);
+        select_row(app, 0);
         update(app);
         return;
     }
@@ -1083,7 +1472,7 @@ void tasks_pointer_button(tasks_app* app, int x, int y, unsigned button, int pre
         app->quit = 1;
         return;
     }
-    if (button == 0x110u && pressed && y >= app->list->y - HEADER && y < app->list->y)
+    if (!app->services && button == 0x110u && pressed && y >= app->list->y - HEADER && y < app->list->y)
     {
         for (int column = 0; column < TASKS_COLUMNS; ++column)
         {
@@ -1097,7 +1486,7 @@ void tasks_pointer_button(tasks_app* app, int x, int y, unsigned button, int pre
         return;
     }
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);
-    if (app->ui.dirty)
+    if (!app->services && app->ui.dirty)
     {
         update(app);
     }
@@ -1115,6 +1504,10 @@ void tasks_wheel(tasks_app* app, int x, int y, int steps)
 
 void tasks_paste(tasks_app* app, const char* text, size_t length)
 {
+    if (app->services)
+    {
+        return;
+    }
     gui_ui_paste(&app->ui, text, length);
     update(app);
 }

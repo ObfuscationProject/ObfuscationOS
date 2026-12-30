@@ -42,7 +42,7 @@ def enable_reports(disk: Path) -> None:
 
 TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\d+)x(\d+) window=(\d+)x(\d+) "
                         r"pid=(\d+) program=(\S+) pty=(\S+) title=([0-9a-f]+)\n")
-TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=([0-9a-f]*)\n")
+TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=((?:[0-9a-f]{2})*)\n")
 TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
                         r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})(?: warning=(\d))?\n")
 TERM_FIND = re.compile(r"OK_TERM find=([^\n]+)\n")
@@ -53,6 +53,7 @@ EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9
 # One input event of an application, after its marker word. A paste longer
 # than the application reports has the data "-" and cannot be replayed.
 EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?P<down>\d)"
+              r"|progress=(?P<progress>\d+)"
               r"|(?P<action>cancel|blur|close|complete|refresh)"
               r"|button=(?P<button>\d+) pressed=(?P<clicks>\d) x=(?P<bx>-?\d+) y=(?P<by>-?\d+)"
               r"|wheel=(?P<wheel>-?\d+) x=(?P<wx>-?\d+) y=(?P<wy>-?\d+)"
@@ -161,6 +162,7 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
     """The reference script of one terminal session's markers, and a summary:
     frames (number, consumed, digest), the PTY byte count and the screen rows
     as the guest last reported them."""
+    text = text.replace("\r\n", "\n")
     ready = TERM_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_TERM ready line")
@@ -226,6 +228,8 @@ def cell_point(summary: dict, row: int, column: int) -> tuple[int, int]:
 
 def event_line(match: re.Match) -> str:
     """The reference script's line for one EVENT_BODY match."""
+    if match["progress"] is not None:
+        return f"progress {match['progress']}"
     if match["key"] is not None:
         return f"key {match['key']} {match['mods']} {match['down']}"
     if match["action"] is not None:
@@ -251,6 +255,7 @@ def event_line(match: re.Match) -> str:
 
 
 def editor_script(text: str) -> tuple[list[str], dict]:
+    text = text.replace("\r\n", "\n")
     ready = EDIT_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_EDIT ready line")
@@ -261,6 +266,8 @@ def editor_script(text: str) -> tuple[list[str], dict]:
     events, frames, io = 0, [], []
     if re.search(r"^OK_EDIT async\r?$", text[ready.end():], re.M):
         lines.append("async")
+    for position, path in re.findall(r"^OK_EDIT recent=(\d+) path=([0-9a-f]+)$", text[ready.end():], re.M):
+        lines.append(f"recent {position} {path}")
     for match in EDIT_LINE.finditer(text, ready.end()):
         if match["load"] is not None:
             result, size, data = int(match["load"]), int(match["loaded"]), match["data"]
@@ -363,7 +370,7 @@ EVDEV = {"1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10
          "grave_accent": 41, "shift": 42, "backslash": 43, "z": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49,
          "m": 50, "comma": 51, "dot": 52, "slash": 53, "spc": 57, "esc": 1, "f10": 68, "pgup": 104, "pgdn": 109,
          "f2": 60, "f5": 63, "f7": 65, "delete": 111, "end": 107, "home": 102, "up": 103, "down": 108,
-         "left": 105, "right": 106}
+         "left": 105, "right": 106, "alt": 56, "super": 125, "f4": 62, "f8": 66, "print": 99}
 
 
 def key_strokes(text: str) -> list[tuple[str, bool]]:
@@ -457,6 +464,21 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             continue
         if body == "async":
             lines.append("async")
+        elif marker == "OK_FILES" and body.startswith(("reveal=", "preview=", "member=", "batch=", "owner=")):
+            fields = re.fullmatch(r"reveal=([0-9a-f]+)|preview=(\d+)|member=([01]) size=(\d+) name=([0-9a-f]+)"
+                                  r"|batch=(\d+) done=(\d+) kept=(\d+) gone=(\d+) left=(\d+) name=([0-9a-f]+|-)"
+                                  r"|owner=(\d+) mode=(\d+) bytes=(\d+)", body)
+            if not fields:
+                raise RuntimeError(f"bad Files result: {body}")
+            lines.append(" ".join([body.split("=")[0], *filter(None, fields.groups())]))
+        elif marker == "OK_FILES" and body.startswith("place="):
+            match = re.fullmatch(r"place=(\d+) path=([0-9a-f]+)", body)
+            if match:
+                lines.append(f"place {match[1]} {match[2]}")
+        elif marker == "OK_FILES" and body.startswith("cwd="):
+            match = re.fullmatch(r"cwd=([0-9a-f]+)", body)
+            if match:
+                lines.append(f"cwd {match[1]}")
         elif body.startswith("io=list "):
             m = re.match(r"io=list path=[0-9a-f]* result=(\d+) count=(\d+) data=([0-9a-f]*|-)$", body)
             if int(m.group(1)) == 0 and m.group(3) == "-" and int(m.group(2)):
@@ -464,8 +486,8 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             lines.append(f"list {m.group(1)} {m.group(3) if m.group(1) == '0' else '-'}")
             io.append({"op": "list", "result": int(m.group(1)), "count": int(m.group(2))})
         elif body.startswith("io=size "):
-            m = re.match(r"io=size path=[0-9a-f]* result=(\d+) size=(\d+)$", body)
-            lines.append(f"size {m.group(1)} {m.group(2)}")
+            m = re.match(r"io=size path=[0-9a-f]* result=(\d+) size=(\d+)(?: stamp=(\d+,\d+,\d+,-?\d+,\d+))?$", body)
+            lines.append(" ".join(["size", *filter(None, m.groups())]))
         elif body.startswith("io=read "):
             m = re.match(r"io=read path=([0-9a-f]*) result=(\d+) bytes=(\d+) data=([0-9a-f]*|-)$", body)
             lines.append(f"read {m.group(2)} {m.group(4)}")
@@ -479,7 +501,10 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             io.append({"op": "kill", "pid": int(m.group(1)), "signal": int(m.group(2)), "result": int(m.group(3))})
         elif body.startswith("io="):
             m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(-?\d+)$", body)
-            lines.append("op -1" if m.group(1) == "view" and m.group(4) == "0" else f"op {m.group(4)}")
+            result = int(m.group(4))
+            if marker == "OK_FILES" and not result:
+                result = {"view": -1, "logs": -5}.get(m.group(1), 0)
+            lines.append(f"op {result}")
             io.append({"op": m.group(1), "path": bytes.fromhex(m.group(2)).decode(errors="replace"),
                        "to": "" if m.group(3) == "-" else bytes.fromhex(m.group(3)).decode(errors="replace"),
                        "result": int(m.group(4))})

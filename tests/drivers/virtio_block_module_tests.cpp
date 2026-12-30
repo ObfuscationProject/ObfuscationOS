@@ -1,5 +1,6 @@
 #include "drivers/virtio/block_module.cpp"
 #include "module_shutdown_model.hpp"
+#include "traffic_model.hpp"
 
 #include <cstdlib>
 
@@ -42,13 +43,19 @@ Status native_module_free(const NativeModuleContext&, void*, usize)
 
 namespace os::drivers
 {
+Result<driver::BlockDevice*> probe_installation_peer()
+{
+    return &other;
+}
+
 Status abort_virtio_block_probe()
 {
     std::abort();
 }
 
-Result<driver::BlockDevice*> probe_virtio_block()
+Result<driver::BlockDevice*> probe_virtio_block(const NativeModuleContext* context)
 {
+    assert(context);
     ++probes;
     return &original;
 }
@@ -78,7 +85,7 @@ ok::Status ok::native_module_publish_device(
 )
 {
     assert(
-        kind == ModuleDeviceClass::block && name == "virtio-blk0" && interface == "os.driver.block.v2"
+        kind == ModuleDeviceClass::block && name == "virtio-blk0" && interface == "os.driver.block.v4"
         && object == &::block
     );
     return {};
@@ -86,11 +93,22 @@ ok::Status ok::native_module_publish_device(
 
 int main()
 {
+    ModuleFile file{};
+    u64 bytes{}, pos{};
+    auto dest = reinterpret_cast<uptr>(&bytes);
+    os::drivers::disk_bytes.add(0xffffffffU);
+    os::drivers::disk_bytes.add(513);
+    if (traffic.read(file, {}, dest, 4, pos) != -22 || pos || traffic.read(file, {}, dest, 8, pos) != 8
+        || bytes != 0x100000200ULL || traffic.read(file, {}, dest, 8, pos) != 0)
+    {
+        return 1;
+    }
     NativeModuleContext context{};
     refuse_registration = true;
     assert(!init(context) && !probes);
     refuse_registration = false;
     assert(init(context) && registered_shutdown && probes == 1);
+    assert(::block.installation_peer().value() == &other && &::block.device() == &original);
     using enum ModuleShutdownPhase;
     for (auto phase : {capability, preflight, stop})
     {

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from qemu_distro import command_for
 from build_musl_probe import admit_musl_build
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import ARCH_TRIPLES, MODULE_ABI, validate_sdk
 from musl_source import FLAGS, inspect_elf, ppc_frontend
 from mips64_softfp import admit as admit_softfp
 from object_pressure_evidence import relative_file, require_hash, sha, source_files
@@ -50,7 +50,7 @@ def copy_inventory(root: Path, target: Path, files: dict[str, str]) -> None:
 def admit_source(root: Path, inventory: Path, digest: str) -> dict:
     require_hash(inventory, digest, "source inventory")
     value = json.loads(inventory.read_text())
-    if (value.get("schema") != 1 or value.get("scope") != "native-init-sdk34-os-sources" or
+    if (value.get("schema") != 1 or value.get("scope") != f"native-init-sdk{MODULE_ABI}-os-sources" or
             not isinstance(value.get("files"), dict) or value["files"] != source_files(root)):
         raise ValueError("source inventory is incomplete, changed or wrong scope")
     return value["files"]
@@ -357,7 +357,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "freeze":
         with args.output.open("x") as stream:
-            json.dump(dict(schema=1, scope="native-init-sdk34-os-sources", files=source_files(ROOT)),
+            json.dump(dict(schema=1, scope=f"native-init-sdk{MODULE_ABI}-os-sources", files=source_files(ROOT)),
                       stream, indent=2, sort_keys=True)
             stream.write("\n")
         print(sha(args.output))

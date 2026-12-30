@@ -110,6 +110,115 @@ static_assert(
     }()
 );
 
+void frame_counts()
+{
+    constexpr Rect bounds{0, 0, 1024, 768};
+    Picture desktop(1024, 768, OK_THEME_INK), terminal(640, 360, OK_THEME_PAPER), front(420, 400, OK_THEME_DAI);
+    Picture output(1024, 768, 0);
+    const Canvas canvas{output.pixels.data(), 1024, bounds};
+    auto before = std::make_unique<Scene>();
+    before->count = 3;
+    before->items[0] = window(1, 0, 0, desktop);
+    before->items[0].framed = false;
+    before->items[1] = window(2, 100, 110, terminal);
+    before->items[2] = window(3, 500, 160, front);
+    auto now = std::make_unique<Scene>();
+    const auto measure = [&](const char* name, long long expected)
+    {
+        Damage dirty(bounds);
+        difference(*before, *now, dirty);
+        const auto count = compose(*now, canvas, dirty);
+        std::printf(
+            "WINDOW_WORKLOAD %s composed=%lld copied=%lld scanout=%lld\n",
+            name,
+            count.composed,
+            count.copied,
+            bounds.area()
+        );
+        CHECK(count.composed == expected && count.copied == expected);
+    };
+    *now = *before;
+    auto& item = now->items[1];
+    item.damage[0] = {80, 64, 16, 20};
+    item.damage_count = 1;
+    measure("typing", 320);
+    *now = *before;
+    item.content.x += 40;
+    item.content.y += 30;
+    measure("moving", 193592);
+    *now = *before;
+    item.damage[0] = {0, 0, 640, 360};
+    item.damage_count = 1;
+    measure("scrolling", 156000);
+    before->count = 1;
+    *now = *before;
+    now->items[0].damage[0] = bounds;
+    now->items[0].damage_count = 1;
+    measure("fullscreen", 786432);
+}
+
+void previews_and_mirrors()
+{
+    CHECK(edge_zone(0, 0, screen) == 5 && edge_zone(319, 239, screen) == 8);
+    CHECK(edge_zone(120, 0, screen) == 3 && edge_zone(158, 236, screen) == 0);
+    const Rect odd{0, 0, 321, 241};
+    CHECK(
+        placement(5, odd).area() + placement(6, odd).area() + placement(7, odd).area() + placement(8, odd).area()
+        == placement(3, odd).area()
+    );
+    CHECK(placement(1, odd).width == 160 && placement(2, odd).width == 161);
+    Picture src(4, 2, OK_THEME_PAPER), dst(7, 7, 0);
+    Canvas small{src.pixels.data(), 4, {0, 0, 4, 2}}, large{dst.pixels.data(), 7, {0, 0, 7, 7}};
+    Damage part(small.clip);
+    CHECK(
+        mirror(small, large, part, true) == 21 && large.row(1)[1] == OK_THEME_INK && large.row(2)[1] == OK_THEME_PAPER
+    );
+    part.add({3, 1, 1, 1});
+    small.row(1)[3] = OK_THEME_DAI;
+    CHECK(mirror(small, large, part, false) == 1 && large.row(4)[6] == OK_THEME_DAI);
+    CHECK(large.row(4)[5] == OK_THEME_PAPER && large.row(5)[6] == OK_THEME_INK);
+
+    auto scene = std::make_unique<Scene>();
+    Picture layer(301, 215, 0);
+    scene->count = 2;
+    scene->items[0] = window(12, 30, 50, src);
+    scene->items[0].toplevel = true;
+    auto& overlay = scene->items[1];
+    overlay = window(16, 0, 0, layer);
+    overlay.alpha = true;
+    overlay.framed = false;
+    overlay.preview = 12;
+    Frame partial, full;
+    partial.draw_all(*scene);
+    CHECK(partial.at(32, 60) == OK_THEME_PAPER);
+    auto old = std::make_unique<Scene>(*scene);
+    small.row(0)[0] = OK_THEME_CINNABAR;
+    scene->items[0].damage_count = 1;
+    scene->items[0].damage[0] = {0, 0, 1, 1};
+    scene->placement = placement(8, screen);
+    Damage dirty(screen);
+    difference(*old, *scene, dirty);
+    compose(*scene, partial.canvas(), dirty);
+    full.draw_all(*scene);
+    CHECK(partial.at(32, 60) == OK_THEME_CINNABAR && partial.memory == full.memory);
+    *old = *scene;
+    scene->items[0].damage_count = 0;
+    scene->items[0].pixels = nullptr;
+    Damage gone(screen);
+    difference(*old, *scene, gone);
+    compose(*scene, partial.canvas(), gone);
+    full.draw_all(*scene);
+    CHECK(partial.memory == full.memory);
+    scene->items[0].pixels = src.pixels.data();
+    Picture cover(320, 240, OK_THEME_INK);
+    overlay = window(17, 0, 0, cover);
+    *old = *scene;
+    scene->items[0].content.x += 10;
+    Damage hidden(screen);
+    difference(*old, *scene, hidden);
+    CHECK(hidden.empty());
+}
+
 void damage_rectangles()
 {
     Damage damage(screen);
@@ -502,6 +611,8 @@ void service_tests();
 
 int main()
 {
+    frame_counts();
+    previews_and_mirrors();
     service_tests();
     missing_picture();
     damage_rectangles();

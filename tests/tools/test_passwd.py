@@ -45,7 +45,7 @@ class PasswordWorker(unittest.TestCase):
                         "-ffunction-sections", "-Wl,--gc-sections,--wrap=fork,--wrap=clock_nanosleep",
                         "-Wl,--wrap=ok_password_verify,--wrap=getrandom", "tests/tools/passwd_worker.c",
                         "tests/tools/account_store_host.c", "apps/admind/protocol.c", "apps/admind/change.c",
-                        "apps/seat/seat_transport.c", "apps/login/users.c", "apps/login/accounts.c",
+                        "apps/seat/seat_transport.c", "apps/seat/seat_protocol.c", "apps/login/users.c", "apps/login/accounts.c",
                         "apps/login/system_users.c", "apps/login/password.c", *objects, "-o", cls.worker],
                        check=True, cwd=ROOT)
         cls.original = registry(record(verifier=verifier(b"before")), BOB)
@@ -71,8 +71,41 @@ class PasswordWorker(unittest.TestCase):
         result = subprocess.run([self.worker, str(uid), scenario], cwd=self.root, capture_output=True,
                                 input=b"OKADMIN1 " + line + b"\n", check=True, timeout=30)
         reply = "ERROR code=" + error if error else "OK"
-        self.assertEqual(result.stdout, ("OKADMIN1 " + reply + "\n").encode())
+        audit = ""
+        if line.startswith(b"CONTROL ") and error != "invalid":
+            outcome = "denied" if error == "denied" else "ok"
+            audit = f"OK_ADMIN event=authenticate uid={uid} result={outcome}\n"
+        self.assertEqual(result.stdout, (audit + "OKADMIN1 " + reply + "\n").encode())
         self.assertFalse(result.stderr)
+
+    def test_service_authority(self):
+        command = b" OK_INIT_CONTROL 1 STOP timed"
+        self.request(1000, b"CONTROL secret=-" + command, "invalid")
+        self.request(0, b"CONTROL secret=61" + command, "invalid")
+        self.request(0, b"CONTROL secret=- OK_INIT_CONTROL 1 POWEROFF", "failed")
+        self.request(0, b"CONTROL secret=-" + command, scenario="service")
+        self.put(self.admin, self.administrator.replace(bytes(range(32)).hex().encode(), verifier(b"abc").hex().encode()))
+        self.request(1000, b"CONTROL secret=61" + command, "denied")
+        self.request(1000, b"CONTROL secret=616263" + command, scenario="service")
+
+    def test_required_services(self):
+        prefix = b"CONTROL secret=- OK_INIT_CONTROL 1 "
+        for name in (b"admind", b"sessiond", b"seatd", b"devd", b"compositor", b"console", b"init", b"pid1"):
+            with self.subTest(name=name):
+                self.request(0, prefix + b"STOP " + name, "required", "protected")
+        self.request(0, prefix + b"START admind", scenario="start")
+        self.put(self.admin, self.administrator.replace(bytes(range(32)).hex().encode(), verifier(b"abc").hex().encode()))
+        self.request(1000, b"CONTROL secret=616263 OK_INIT_CONTROL 1 STOP admind", "required", "protected")
+
+    def test_abandoned_control(self):
+        self.request(0, b"CONTROL secret=- OK_INIT_CONTROL 1 STOP timed", "failed", "closed")
+
+    def test_missing_control_reply(self):
+        for command in (b"OK_INIT_CONTROL 1 STOP timed", b"OKN1 DHCP"):
+            with self.subTest(command=command):
+                self.request(0, b"CONTROL secret=- " + command, "failed", "reject")
+                self.request(0, b"CONTROL secret=- " + command, "uncertain", "lost")
+        self.request(0, b"CONTROL secret=- OKN1 DHCP", scenario="accept")
 
     def test_self_and_denials(self):
         for uid, current in ((1000, b"wrong"), (1001, b"before")):
@@ -171,7 +204,7 @@ class PasswordClients(unittest.TestCase):
         for flags in ([], ["-DOK_GUI_NATIVE", "-DOK_GUI_SERVER_FRAME"]):
             model = self.program.with_name("settings")
             subprocess.run([*self.cc, *flags, "tests/desktop/password_tests.c", "apps/gui/settings/prefs.c",
-                            "lib/gui/widget.c", "lib/gui/preedit.c", "lib/gui/utf8.c", "lib/gui/edit.c",
+                            "lib/gui/widget.c", "lib/gui/keymap.c", "lib/gui/preedit.c", "lib/gui/utf8.c", "lib/gui/edit.c",
                             "lib/gui/wallpaper.c", "-o", model], cwd=ROOT, check=True)
             subprocess.run([model], cwd=model.parent, check=True, timeout=10)
 
@@ -211,7 +244,9 @@ class PasswordClients(unittest.TestCase):
         self.assertEqual(self.process.wait(10), status)
         self.assertEqual(termios.tcgetattr(self.slave), self.before)
         if message:
-            text = os.read(self.master, 4096)
+            text = b""  # The terminal may hand the output over in pieces.
+            while message.encode() not in text and select.select([self.master], [], [], 5)[0]:
+                text += os.read(self.master, 4096)
             self.assertIn(message.encode(), text)
             self.assertNotIn(b"new\r\n", text)
 

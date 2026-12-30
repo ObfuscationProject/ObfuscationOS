@@ -35,12 +35,13 @@ class PortsFrameworkTests(unittest.TestCase):
     def test_repository_descriptors_validate(self):
         loaded = ports.load()
         self.assertEqual(sorted(loaded), [
-            "busybox", "cacert", "doctest", "e2fsprogs", "freetype", "harfbuzz", "jieba", "libstdcxx", "libuv",
-            "libxkbcommon", "lua", "lua-compat-5.3", "lua51", "luv", "mbedtls", "musl", "nano", "ncurses", "neovim",
-            "noto-sans", "noto-sans-mono-cjk", "openssl", "pace", "pixman", "python", "sqlite", "tomlplusplus",
-            "tree-sitter", "tree-sitter-c", "tree-sitter-diff", "tree-sitter-lua", "tree-sitter-markdown",
-            "tree-sitter-query", "tree-sitter-vim", "tree-sitter-vimdoc", "unihan", "utf8proc", "vim", "wayland",
-            "wayland-protocols", "xkeyboard-config", "zlib"])
+            "busybox", "cacert", "curl", "doctest", "e2fsprogs", "freetype", "git", "harfbuzz", "htop", "jieba",
+            "less", "libevent", "libstdcxx", "libuv", "libxkbcommon", "lua", "lua-compat-5.3", "lua51", "luv", "make",
+            "mbedtls", "musl", "nano", "ncurses", "neovim", "noto-sans", "noto-sans-mono-cjk", "openssl", "pace",
+            "pixman", "python", "sqlite", "tcc", "tmux", "tomlplusplus", "tree", "tree-sitter", "tree-sitter-c",
+            "tree-sitter-diff", "tree-sitter-lua", "tree-sitter-markdown", "tree-sitter-query", "tree-sitter-vim",
+            "tree-sitter-vimdoc", "unihan", "utf8proc", "vim", "wayland", "wayland-protocols", "xkeyboard-config",
+            "zlib"])
         self.assertEqual(ports.validate(loaded), [])
         self.assertEqual(ports.order(loaded, ["vim"]), ["musl", "ncurses", "vim"])
         self.assertEqual(ports.order(loaded, ["busybox"]), ["musl", "busybox"])
@@ -98,10 +99,8 @@ class PortsFrameworkTests(unittest.TestCase):
         for symbol in ("STTY", "RESET", "BC", "DC", "BZIP2", "ASH_JOB_CONTROL", "FEATURE_EDITING", "FEATURE_EDITING_SAVEHISTORY",
                        "FEATURE_EDITING_WINCH", "FEATURE_EDITING_FANCY_PROMPT", "FEATURE_TAB_COMPLETION",
                        "UNICODE_SUPPORT", "UNICODE_USING_LOCALE", "UNICODE_WIDE_WCHARS",
-                       "UNICODE_COMBINING_WCHARS"):
+                       "UNICODE_COMBINING_WCHARS", "VI", "FEATURE_VI_8BIT", "FEATURE_VI_UNDO"):
             self.assertIn(f"CONFIG_{symbol}=y", requested)
-
-        self.assertFalse(any(line.startswith(("CONFIG_VI=", "CONFIG_FEATURE_VI_")) for line in requested))
 
     def test_cli_validate(self):
         result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/ports.py"), "validate"],

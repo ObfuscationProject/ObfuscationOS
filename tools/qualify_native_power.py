@@ -23,7 +23,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from kernel_sdk import validate_sdk
+from kernel_sdk import MODULE_ABI, validate_sdk
 from qemu_distro import command_for
 from native_login_evidence import account, SEED
 from native_power_observer import Qmp, require, terminal_site
@@ -205,7 +205,7 @@ class Campaign:
         sdk = Path(build["kernel_sdk"])
         require(sha(sdk / "manifest.json") == build["sdk_manifest_sha256"], "build SDK manifest changed")
         manifest = validate_sdk(sdk, "x86_64", args.mode)
-        require(manifest["abi_version"] == 69 and manifest["native_power_profile"] ==
+        require(manifest["abi_version"] == MODULE_ABI and manifest["native_power_profile"] ==
                 "original-init-scalar-prepare-queued-commit-v1", "power SDK cohort differs")
         self.report["build_receipt"] = {"path": str(args.build_receipt.resolve()), "sha256": args.build_receipt_sha256}
         self.report["sdk"] = {"path": str(sdk), "manifest_sha256": build["sdk_manifest_sha256"]}

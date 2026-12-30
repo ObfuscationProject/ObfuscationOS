@@ -15,6 +15,7 @@ Guest execution is scripts/test_net_services.py (docs/qualification/NET_SERVICES
 """
 import hashlib
 import json
+import os
 import random
 import shutil
 import struct
@@ -75,6 +76,19 @@ class NetprotoHosted(unittest.TestCase):
         result = subprocess.run([str(self.cli), *map(str, args)], input=data, capture_output=True, check=True)
         return result.stdout.decode().strip()
 
+    def test_family_fallback_and_dumps(self):
+        binary = Path(self.temp.name) / "net6"
+        subprocess.run(["cc", *FLAGS, *SOURCES, str(ROOT / "tests/net/net6_tests.c"), "-o", binary], check=True)
+        subprocess.run([binary], check=True, timeout=8)
+
+    @unittest.skipUnless(os.environ.get("OK_TEST_KERNEL_SDK"), "needs an exported SDK")
+    def test_network_policy(self):
+        binary = Path(self.temp.name) / "policy"
+        include = Path(os.environ["OK_TEST_KERNEL_SDK"]) / "include"
+        subprocess.run(["c++", "-std=c++23", "-O1", "-Wall", "-Wextra", "-Werror", "-I", include, "-I", ROOT,
+                        ROOT / "tests/net/network_policy_tests.cpp", "-o", binary], check=True)
+        subprocess.run([binary], check=True, timeout=8)
+
     def test_netd_lease_changes(self):
         binary = Path(self.temp.name) / "netd-lease"
         config = Path(self.temp.name) / "no-fallback.conf"
@@ -82,6 +96,27 @@ class NetprotoHosted(unittest.TestCase):
         subprocess.run(["cc", *FLAGS, *SOURCES, str(ROOT / "tests/net/netd_lease_tests.c"),
                         "-o", str(binary)], check=True)
         subprocess.run([binary, "-c", config], check=True, timeout=8)
+        offline = subprocess.run([binary, "--disconnected", "-c", config], check=True, timeout=8,
+                                 text=True, capture_output=True)
+        self.assertEqual(offline.stderr.count("no lease and no static fallback"), 1)
+        fallback = Path(self.temp.name) / "fallback.conf"
+        fallback.write_text("dhcp yes\nfallback static\naddress 192.0.2.9/24\n")
+        static = Path(self.temp.name) / "static.conf"
+        static.write_text("dhcp no\naddress 192.0.2.9/24\n")
+        for scene, chosen in (("bad-router", config), ("bad-route", config), ("host", config), ("refused", fallback),
+                              ("ignored", fallback), ("static", static), ("boot", config), ("replug", config),
+                              ("idle", static), ("watch", static)):
+            with self.subTest(scene=scene):
+                subprocess.run([binary, "--scene", scene, "-c", chosen], check=True, timeout=8, capture_output=True)
+
+    def test_netd_controls(self):
+        binary = Path(self.temp.name) / "netd-controls"
+        subprocess.run(["cc", *FLAGS, *SOURCES, str(ROOT / "tests/net/netd_control_tests.c"),
+                        "-o", str(binary)], check=True)
+        for case in ("boot", "retry", "dhcp", "disconnected", "short", "expired", "probe", "probe-short", "offline",
+                     "policy", "broken", "online", "offline-watch", "policy-watch"):
+            with self.subTest(case=case):
+                subprocess.run([binary, case], check=True, timeout=8)
 
     def test_netd_waits(self):
         binary = Path(self.temp.name) / "netd-waits"
@@ -194,7 +229,8 @@ class NetprotoHosted(unittest.TestCase):
             process.stdin.write(f"RECV {nak.hex()}\n")
             lines = self.read_until_wait(process)
             self.assertIn("NAK", lines)
-            # Unanswered: two DISCOVERs, then FAILED.
+            # A pause, then two unanswered DISCOVERs and FAILED.
+            self.assertFalse(any(line.startswith("SEND ") for line in lines))
             seen = []
             for _ in range(6):
                 wait = int(lines[-1].split()[1])
@@ -204,7 +240,7 @@ class NetprotoHosted(unittest.TestCase):
                 if "FAILED" in lines:
                     break
             self.assertIn("FAILED", seen)
-            self.assertEqual(sum(line.startswith("SEND ") for line in seen), 1)
+            self.assertEqual(sum(line.startswith("SEND ") for line in seen), 2)
         finally:
             process.stdin.write("QUIT\n")
             process.stdin.close()
@@ -269,6 +305,33 @@ class NetprotoHosted(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("cc"), "host C compiler required")
 class NetcfgHosted(unittest.TestCase):
+    def test_netd_ipv6(self):
+        with tempfile.TemporaryDirectory(prefix="netd6-") as temp:
+            binary = Path(temp) / "netd6"
+            subprocess.run(["cc", *FLAGS, *SOURCES, "-ffunction-sections", "-Wl,--gc-sections",
+                            ROOT / "tests/net/netd6_tests.c", "-o", binary], check=True)
+            subprocess.run([binary], cwd=temp, check=True, timeout=8)
+
+    def test_policy_file(self):
+        with tempfile.TemporaryDirectory(prefix="net-policy-") as temp:
+            binary = Path(temp) / "net-policy"
+            subprocess.run(["cc", *FLAGS, *SOURCES, "-ffunction-sections", "-Wl,--gc-sections",
+                            ROOT / "tests/net/policy_file_tests.c", "-o", binary], check=True)
+            subprocess.run([binary], cwd=temp, check=True, timeout=8)
+
+    def test_sntp_family_fallback(self):
+        with tempfile.TemporaryDirectory(prefix="sntp-") as temp:
+            binary = Path(temp) / "sntp"
+            subprocess.run(["cc", *FLAGS, *SOURCES, ROOT / "tests/net/sntp_tests.c", "-o", binary], check=True)
+            result = subprocess.run([binary], check=True, timeout=8, capture_output=True, text=True)
+            self.assertIn("sntp: 192.0.2.100 stratum 2", result.stdout)
+
+    def test_dual_stack_display_and_probe(self):
+        with tempfile.TemporaryDirectory(prefix="ip-") as temp:
+            binary = Path(temp) / "ip"
+            subprocess.run(["cc", *FLAGS, *SOURCES, ROOT / "tests/net/ip_tests.c", "-o", binary], check=True)
+            subprocess.run([binary], check=True, timeout=8)
+
     def test_parser(self):
         with tempfile.TemporaryDirectory(prefix="netcfg-") as temp:
             binary = Path(temp) / "netcfg_tests"
@@ -288,6 +351,45 @@ def dhcp_request(kind: int, chaddr: bytes, ciaddr: bytes = bytes(4), flags: int 
 class PeerDhcpModes(unittest.TestCase):
     """The services peer's DHCP switches used by the gate's DHCP runs."""
     MAC = bytes.fromhex("021122334455")
+
+    def test_net6_scenario(self):
+        service = peer.Net6Peer()
+        advert = service.router_advertisement(peer.ALL_NODES)
+        self.assertEqual(advert[-24:], struct.pack("!BBHI", 25, 3, 0, 1800) + peer.GATEWAY6)
+        self.assertEqual(peer.transport_checksum6(peer.GATEWAY6, peer.ALL_NODES, 58, advert[40:]), 0)
+        arp = bytes(8) + self.MAC + bytes(10) + peer.LEASE4
+        self.assertEqual(service.arp(arp)[0][28:32], peer.LEASE4)
+        discover = dhcp_request(1, self.MAC)
+        self.assertEqual(service.dhcp.reply(discover)[2][16:20], peer.LEASE4)
+        decline = dhcp_request(4, self.MAC)[:-1] + bytes((50, 4)) + peer.LEASE4 + bytes((54, 4)) + peer.GATEWAY4 + b"\xff"
+        self.assertIsNone(service.dhcp.reply(decline))
+        candidate = service.dhcp.reply(discover)[2]
+        self.assertEqual(candidate[19], 51)
+        self.assertIn(121, peer.dhcp_options(candidate[240:]))
+        address = candidate[16:20]
+        request = dhcp_request(3, self.MAC, address, 0)
+        self.assertFalse(service.udp4(address, peer.GATEWAY4, peer.udp(address, peer.GATEWAY4, 68, 67, request), 1))
+        self.assertTrue(service.udp4(address, peer.BROADCAST4, peer.udp(address, peer.BROADCAST4, 68, 67, request), 2))
+        service.guest_mac = self.MAC
+        name = peer.dns_name("files.example.test")
+        query = struct.pack("!HHHHHH", 42, 256, 1, 0, 0, 0) + name + struct.pack("!HH", 28, 1)
+        replies = service.ipv6(peer.ipv6(peer.HTTP6, peer.GATEWAY6, 17,
+                                         peer.udp(peer.HTTP6, peer.GATEWAY6, 4000, 53, query)))
+        self.assertEqual(len(replies), 4)
+        self.assertEqual(replies[-1], replies[-2])
+        self.assertNotEqual(replies[1], replies[2])
+        self.assertEqual(replies[-1][62:], peer.dns_answer(query))
+        self.assertEqual(service.withdraw()[-20:-16], bytes(4))
+        plan = load_gate().net6_steps(service)
+        self.assertIsNone(plan[0]["check"]("dhcp: conflict, declined\ndhcp: lease renewed\n"
+                                          "configured eth0 dhcp 192.0.2.51/24 applied", 0))
+        self.assertTrue(plan[-2]["check"]("default via fe80::1\nrdnss fe80::1", 0))
+
+        good = "has address 192.0.2.100 (dns 192.0.2.1 ttl 300)"
+        self.assertIsNone(plan[-1]["check"](good, 0))
+        self.assertEqual(service.ipv6(peer.ipv6(peer.HTTP6, peer.GATEWAY6, 17,
+                                               peer.udp(peer.HTTP6, peer.GATEWAY6, 4000, 53, query))), [])
+        self.assertTrue(plan[-1]["check"](good, 0))
 
     def frame(self, source: bytes, destination: bytes, payload: bytes) -> bytes:
         segment = peer.udp(source, destination, 68, 67, payload)

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import time
 
-from qemu_distro import command_for
+from qemu_distro import command_for, storage_options
 
 
 MARKERS = {
@@ -42,9 +42,9 @@ def check_failures(data):
         raise ValueError('native FAT guest reported an assertion or boot failure')
 
 
-def validate_boot(data, filesystem):
+def validate_boot(data, filesystem, storage='virtio'):
     check_failures(data)
-    expected = f'OK_STORAGE scope=hardware source=virtio filesystem={filesystem} mode=rw mount=/media'.encode()
+    expected = f'OK_STORAGE scope=hardware source={storage} filesystem={filesystem} mode=rw mount=/media'.encode()
     lines = complete_lines(data)
     if lines.count(expected) != 1 or lines.count(b'OK_DISTRIBUTION boot=complete') != 1:
         raise ValueError('missing unique actual FAT /media mount and distribution boot markers')
@@ -75,7 +75,9 @@ def fsck_command(program, disk):
 
 def guest(args, kernel, disk, phase, output):
     serial = bytearray()
-    command = command_for(args.qemu, args.arch, kernel, disk, 'none', native_profile=True)
+    storage = getattr(args, 'storage', 'virtio')
+    options = {} if storage == 'virtio' else {'storage': storage}
+    command = command_for(args.qemu, args.arch, kernel, disk, 'none', native_profile=True, **options)
     (output / (phase + '-command.json')).write_text(json.dumps(command, indent=2) + '\n')
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT)
@@ -100,7 +102,7 @@ def guest(args, kernel, disk, phase, output):
 
     try:
         receive(0)
-        validate_boot(bytes(serial), args.filesystem)
+        validate_boot(bytes(serial), args.filesystem, storage)
         start = len(serial)
         process.stdin.write(('posix-check --fat-' + phase + '\n').encode('ascii'))
         process.stdin.flush()
@@ -150,6 +152,7 @@ def main():
     parser.add_argument('--fsck', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path, help='Fresh directory; existing evidence is never replaced')
     parser.add_argument('--timeout', type=float, default=120)
+    storage_options(parser, extras=False)
     args = parser.parse_args()
     if not 0 < args.timeout <= 3600:
         parser.error('--timeout must be positive and at most 3600 seconds')
@@ -164,7 +167,7 @@ def main():
     if ',' in str(output):
         parser.error('commas are not supported in QEMU output paths')
     # Validate architecture before reserving output or formatting any image.
-    command_for(args.qemu, args.arch, args.kernel, output / 'media.img', 'none', native_profile=True)
+    command_for(args.qemu, args.arch, args.kernel, output / 'media.img', 'none', native_profile=True, storage=args.storage)
     output.mkdir(parents=True, exist_ok=False)
     inputs = {name: dict(path=str(getattr(args, name)), sha256=sha(getattr(args, name)))
               for name in ('qemu', 'kernel', 'mkfs', 'fsck')}

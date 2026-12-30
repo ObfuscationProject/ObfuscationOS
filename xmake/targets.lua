@@ -28,6 +28,7 @@ local login_product = login_everywhere or (get_config("native_console_login") ==
     not get_config("managed_init_build") and not get_config("service_graph_build"))
 
 local function add_sdk_identity(target)
+    if os.getenv("OK_STARTUP_TRACE") == "1" then target:add("defines", "OK_STARTUP_TRACE=1") end
     -- A downloaded/relocated SDK may preserve timestamps older than existing
     -- objects. Bind the compile signature to content, not file modification time.
     target:add("defines", "OK_KERNEL_SDK_FINGERPRINT_" .. hash.sha256(path.join(sdk, "manifest.json")))
@@ -161,8 +162,20 @@ local function define_app(name, login)
                       path.join(project, "apps", "seat", "seat_transport.c"))
             if name == "seatd" then add_files(path.join(project, "apps", "seat", "seat_broker.c")) end
         end
+        if name == "setupd" then
+            add_includedirs(path.join(project, "lib", "netproto", "include"))
+            add_files(path.join(project, "apps", "setupd", "protocol.c"),
+                      path.join(project, "apps", "setupd", "install.c"),
+                      path.join(project, "apps", "setupd", "partition.c"),
+                      path.join(project, "apps", "setupd", "volume.c"),
+                      path.join(project, "apps", "seat", "seat_transport.c"),
+                      path.join(project, "apps", "seat", "seat_protocol.c"),
+                      path.join(project, "apps", "init", "native_control_client.c"),
+                      path.join(project, "lib", "netproto", "src", "sha256.c"))
+        end
         if name == "admind" then
-            add_files(path.join(project, "apps", "admind", "protocol.c"),
+            add_files(path.join(project, "apps", "init", "native_control_client.c"),
+                      path.join(project, "apps", "admind", "protocol.c"),
                       path.join(project, "apps", "admind", "command.c"),
                       path.join(project, "apps", "admind", "change.c"),
                       path.join(project, "apps", "seat", "seat_protocol.c"),
@@ -220,6 +233,7 @@ for _, name in ipairs(app_names) do
     define_app(name, false)
 end
 define_app("audio-probe", false)
+define_app("setupd", false)
 if login_product or not startup_acceptance then
     define_app("init", true)
 end
@@ -480,6 +494,21 @@ target("virtio-input-queue-test")
     end)
 target_end()
 
+target("pc-devices-test")
+    set_kind("phony")
+    set_default(false)
+    add_deps("kernel-sdk-check")
+    on_buildcmd(function (target, batchcmds)
+        local out = path.join(build, "tests", "pc-devices")
+        batchcmds:mkdir(path.directory(out))
+        batchcmds:vrunv("c++", {"-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
+            "-I" .. path.join(sdk, "include"), "-I" .. project,
+            path.join(project, "tests/drivers/pc_devices_tests.cpp"), "-o", out})
+        batchcmds:vrunv(out, {})
+    end)
+target_end()
+
 target("hid-report-test")
     set_kind("phony")
     set_default(false)
@@ -512,7 +541,7 @@ target("usb-hotplug-test")
             "-I" .. path.join(sdk, "include"), "-I" .. project,
             "-fno-access-control", path.join(project, "tests/drivers/usb_hotplug_tests.cpp"), probe, "-o", out})
         batchcmds:vrunv(out, {})
-        for _, scenario in ipairs({"limited", "retry", "priority", "gone", "disconnect", "late"}) do
+        for _, scenario in ipairs({"limited", "retry", "priority", "gone", "disconnect", "late", "duplicate", "hub", "disk", "luns", "report-luns", "bounded", "pull", "reports"}) do
             batchcmds:vrunv(out, {scenario})
         end
     end)
@@ -594,11 +623,14 @@ target_end()
 -- The distribution's driver modules (tools/kernel_sdk.py module packages and
 -- checks each against the SDK); the rescue tree carries them in /lib/modules.
 local driver_module_sources = {
+    ["nvme"] = {"drivers/storage/nvme.cpp"},
+    ["ahci"] = {"drivers/storage/ahci.cpp"},
     ["virtio-blk"] = {"drivers/virtio/block.cpp", "drivers/virtio/block_module.cpp"},
     ["virtio-net"] = {"drivers/virtio/net.cpp", "drivers/virtio/net_module.cpp"},
     ["virtio-rng"] = {"drivers/virtio/rng.cpp", "drivers/virtio/rng_module.cpp"},
     ["virtio-gpu"] = {"drivers/display/virtio_gpu.cpp"},
     ["ramfb"] = {"drivers/display/ramfb.cpp"},
+    ["intel-hda"] = {"drivers/audio/intel_hda.cpp"},
     ["virtio-snd"] = {"drivers/audio/virtio_sound.cpp"},
     ["virtio-input"] = {"drivers/input/virtio_input.cpp"},
     ["ps2"] = {"drivers/input/ps2.cpp"},
@@ -606,6 +638,14 @@ local driver_module_sources = {
     ["usb-hid"] = {"drivers/usb/usb_hid.cpp"},
     ["files-fixture"] = {"drivers/test/files_fixture.cpp"},
 }
+local wired = get_config("wired_nics")
+local wired_omit = ""
+for _, name in ipairs({"e1000", "e1000e", "igb", "rtl8168"}) do
+    if wired == "all" or wired == name then
+        driver_module_sources[name] = {"drivers/net/wired/" .. name .. ".cpp"}
+        wired_omit = wired_omit .. ",lib_modules_" .. name .. ".okmod"
+    end
+end
 -- Test fixture modules: built and checked with the driver modules on every
 -- profile, but never staged in the rescue tree (so no product image carries
 -- or preloads them). Fixture images stage them explicitly
@@ -640,6 +680,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     end
     if login or login_everywhere then table.insert(args, "--console-login") end
     if session then table.insert(args, "--desktop-session") end
+    if out == "rootfs-setup" then table.insert(args, "--setup") end
     if session == false then table.insert(args, "--no-desktop") end
     if session == "stand-ins" then table.insert(args, "--session-stand-ins") end
     if startup_acceptance then
@@ -652,14 +693,16 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     end
     local vim = get_config("vim_build")
     local vim_pin = get_config("vim_manifest_sha256")
-    if (vim ~= nil) ~= (vim_pin ~= nil) or (vim ~= nil) ~= (userland ~= nil) then
-        raise("the musl userland requires vim_build and vim_manifest_sha256 together")
+    if (vim ~= nil) ~= (vim_pin ~= nil) or (vim ~= nil and userland == nil) then
+        raise("vim_build and vim_manifest_sha256 must be supplied together, and with userland_build")
     end
     if userland and profile ~= "rescue" then
-        table.insert(args, "--vim-build")
-        table.insert(args, path.absolute(vim))
-        table.insert(args, "--vim-manifest-sha256")
-        table.insert(args, vim_pin)
+        if vim then
+            table.insert(args, "--vim-build")
+            table.insert(args, path.absolute(vim))
+            table.insert(args, "--vim-manifest-sha256")
+            table.insert(args, vim_pin)
+        end
         table.insert(args, "--userland-build")
         table.insert(args, path.absolute(userland))
         table.insert(args, "--userland-manifest-sha256")
@@ -887,9 +930,10 @@ end
 -- The driver modules load from the boot archive, never from a SimpleFS root.
 local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,service-ctl,chcpu," ..
     "seatd,seatctl,seatclient,devd,devctl,sessiond,sessionctl,admind," ..
+    "lib_modules_nvme.okmod,lib_modules_ahci.okmod," ..
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
     "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
-    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod"
+    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod,lib_modules_intel-hda.okmod" .. wired_omit
 
 target("rootfs-simplefs")
     set_kind("phony")
@@ -1078,12 +1122,43 @@ target("linux-driver-compat")
     end)
 target_end()
 
+if desktop_session == true and not startup_acceptance then
+    target("rootfs-setup")
+        set_kind("phony")
+        set_default(false)
+        set_policy("build.fence", true)
+        add_deps("apps", "app-setupd")
+        on_buildcmd(function (target, batchcmds)
+            assert(get_config("journal_root") == "durable", "setup requires the durable root writer")
+            assert(get_config("native_init_control"), "setup requires PID1 restart control")
+            local tree = path.join(build, "rootfs-setup")
+            local payload = path.join(build, "setup.desktop.img")
+            local live = path.join(build, "rootfs.setup.img")
+            stage_rootfs(batchcmds, product and "release" or "full", "rootfs-setup", false, true)
+            local function image(output, size)
+                local args = {"--root", tree, "--out", output, "--format", "journalled", "--size", size}
+                for _, value in ipairs(e2fsprogs_args()) do table.insert(args, value) end
+                run_python(batchcmds, "mkext4.py", args)
+            end
+            run_python(batchcmds, "setup_image.py", {"prepare", "--tree", tree})
+            image(payload, "64M")
+            run_python(batchcmds, "setup_image.py", {"live", "--tree", tree, "--image", payload})
+            image(live, "128M")
+            run_python(batchcmds, "setup_image.py", {"mark", "--image", live})
+        end)
+    target_end()
+end
+
 local function distribution_image(name, directory, prelinked_desktop)
     target(name)
     local release = product and not prelinked_desktop
     local archive = path.join(build, release and "boot.product.okar" or "boot.okar")
     add_deps(release and "product-boot-archive" or "boot-archive", {inherit = false})
     if release then add_defines("OS_PRODUCT_ROOT=1") end
+    if name == "setup_image" then
+        add_defines("OS_SETUP_TARGET=1")
+        add_deps("rootfs-setup", {inherit = false})
+    end
     -- Drivers are native modules in the boot archive, not linked here.
     add_ok_distribution_sources(project, prelinked_desktop)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. archive .. ".inc" .. '"')
@@ -1127,6 +1202,9 @@ local function distribution_image(name, directory, prelinked_desktop)
 end
 
 distribution_image("distro_image", "distro")
+if desktop_session == true and not startup_acceptance then
+    distribution_image("setup_image", "setup")
+end
 -- The prelinked desktop of modules/system-gui, frozen by decision 0002, in an
 -- image of its own: its model tests run in the debug kernel's self-test and
 -- tests/gui/capture_qemu.py photographs it. No distribution image links it.

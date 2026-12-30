@@ -237,6 +237,16 @@ static void test_dns(void)
     CHECK(
         answer.addresses[0].family == 4 && answer.addresses[0].bytes[3] == 100 && answer.addresses[1].bytes[3] == 101
     );
+    /* A single wire label containing a dot is not two labels. A zero byte
+     * inside a label cannot terminate the question name early either. */
+    struct dns_writer other = w;
+    other.bytes[12] = 13;
+    other.bytes[18] = '.';
+    np_dns_response_parse(other.bytes, other.size, 0x1234, "files.example.test", NP_DNS_A, &answer);
+    CHECK(answer.status == NP_DNS_MISMATCH && !answer.count);
+    other.bytes[18] = 0;
+    np_dns_response_parse(other.bytes, other.size, 0x1234, "files", NP_DNS_A, &answer);
+    CHECK(answer.status == NP_DNS_MISMATCH && !answer.count);
     /* Mismatches are ignored: wrong ID, a query (QR clear), another name or type. */
     np_dns_response_parse(w.bytes, w.size, 0x1235, "files.example.test", NP_DNS_A, &answer);
     CHECK(answer.status == NP_DNS_MISMATCH);
@@ -416,7 +426,10 @@ static void test_dhcp_codec(void)
     CHECK(bytes[240] == 53 && bytes[241] == 1 && bytes[242] == 1);
     CHECK(bytes[243] == 61 && bytes[244] == 7 && bytes[245] == 1 && !memcmp(bytes + 246, client_mac, 6));
     CHECK(np_dhcp_parse(bytes, (size_t)size, &parsed) == 0 && parsed.op == 1 && parsed.type == NP_DHCP_DISCOVER);
-    CHECK(parsed.xid == 0xdeadbeef && parsed.parameter_count == 8 && parsed.parameters[2] == 6);
+    CHECK(
+        parsed.xid == 0xdeadbeef && parsed.parameter_count == 9 && parsed.parameters[1] == 121
+        && parsed.parameters[2] == 3
+    );
     CHECK(np_dhcp_build(&m, bytes, 299) < 0);
     m.type = NP_DHCP_OFFER;
     CHECK(np_dhcp_build(&m, bytes, sizeof(bytes)) < 0);
@@ -460,6 +473,15 @@ static void test_dhcp_codec(void)
     CHECK(np_dhcp_parse(over, 300, &parsed) == 0);
     CHECK(parsed.type == NP_DHCP_ACK && parsed.dns_count == 2 && parsed.dns[1][3] == 2 && parsed.lease_s == 60);
     CHECK(parsed.router_count == 2 && parsed.routers[1][3] == 254 && !strcmp(parsed.domain, "test"));
+    /* Split a non-octet prefix across option areas. */
+    memcpy(over + 240 + sizeof(main_options) - 1, (uint8_t[]){121, 3, 19, 198, 51, 255}, 6);
+    memcpy(over + 108 + sizeof(file_options) - 1, (uint8_t[]){121, 5, 127, 192, 0, 2, 1, 255}, 8);
+    CHECK(!np_dhcp_parse(over, 300, &parsed) && parsed.route_count == 1 && parsed.routes[0].destination[2] == 96);
+    over[240 + sizeof(main_options) + 1] = 33;
+    CHECK(np_dhcp_parse(over, 300, &parsed) < 0);
+    over[240 + sizeof(main_options) + 1] = 32;
+    CHECK(np_dhcp_parse(over, 300, &parsed) < 0);
+    over[240 + sizeof(main_options) - 1] = 255;
     over[108 + sizeof(file_options) - 1] = 0; /* `file` without END */
     memset(over + 108 + sizeof(file_options) - 1, 0, 128 - sizeof(file_options) + 1);
     CHECK(np_dhcp_parse(over, 300, &parsed) < 0);
@@ -494,6 +516,10 @@ static void test_dhcp_client(void)
     reply[33] ^= 1;
     CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_NONE);
     reply[33] ^= 1;
+    reply[19] = 255;
+    CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_NONE);
+    memcpy(reply + 243, (uint8_t[]){6, 3, 192, 0, 2, 255}, 6);
+    CHECK(np_dhcp_parse(reply, size, &m) < 0);
     /* An ACK in SELECTING is not an offer. */
     size_t ack = server_reply(NP_DHCP_ACK, xid, offered_ip, 3600, reply);
     CHECK(np_dhcp_client_receive(&c, now, reply, ack, &out) == NP_DHCP_EVENT_NONE);
@@ -518,6 +544,24 @@ static void test_dhcp_client(void)
     now += 50;
     CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_BOUND && c.state == NP_DHCP_BOUND);
     CHECK(!memcmp(c.lease.address, offered_ip, 4) && c.lease.prefix == 24 && c.lease.dns_count == 2);
+    /* Replug with a single millisecond left on the lease. The next
+     * retransmission is seconds away, but the address must expire first. */
+    struct np_dhcp_client replug = c;
+    uint64_t end = requested_at + 100000;
+    CHECK(!np_dhcp_client_confirm(&replug, end - 1));
+    CHECK(np_dhcp_client_poll(&replug, end - 1, &out) == NP_DHCP_EVENT_SEND);
+    CHECK(np_dhcp_client_wait_ms(&replug, end - 1) == 1);
+    CHECK(!np_dhcp_client_wait_ms(&replug, end));
+    CHECK(np_dhcp_client_poll(&replug, end, &out) == NP_DHCP_EVENT_EXPIRED);
+    struct np_dhcp_client conflict = c;
+    CHECK(np_dhcp_client_receive(&conflict, now, reply, ack, &out) == NP_DHCP_EVENT_NONE);
+    CHECK(!np_dhcp_decline(&conflict, now, &out));
+    CHECK(!np_dhcp_parse(out.bytes, out.size, &m) && m.type == NP_DHCP_DECLINE && m.has_requested && m.has_server_id);
+    CHECK(!memcmp(m.requested, offered_ip, 4) && !memcmp(m.server_id, server_ip, 4) && !m.flags && !m.ciaddr[0]);
+    CHECK(!memcmp(out.destination, (uint8_t[]){255, 255, 255, 255}, 4));
+    CHECK(np_dhcp_client_poll(&conflict, now + 9999, &out) == NP_DHCP_EVENT_NONE);
+    CHECK(np_dhcp_client_poll(&conflict, now + 10000, &out) == NP_DHCP_EVENT_SEND && conflict.xid != xid);
+    CHECK(np_dhcp_client_receive(&conflict, now + 10001, reply, ack, &out) == NP_DHCP_EVENT_NONE);
     CHECK(c.lease.lease_s == 100 && c.lease.t1_s == 50 && c.lease.t2_s == 87 && c.lease.acquired_ms == requested_at);
     CHECK(!strcmp(c.lease.domain, "example.test") && c.lease.ntp_count == 1);
     /* T1: unicast renewal to the server with ciaddr. */
@@ -533,11 +577,19 @@ static void test_dhcp_client(void)
     CHECK(np_dhcp_client_wait_ms(&c, now) == 37000);
     /* T2: broadcast rebinding. */
     now = requested_at + 87000;
+    size = server_reply(NP_DHCP_ACK, c.xid, offered_ip, 100, reply);
+    reply[248] ^= 1;
+    CHECK(np_dhcp_client_receive(&c, now - 1, reply, size, &out) == NP_DHCP_EVENT_NONE);
+    CHECK(np_dhcp_client_receive(&c, requested_at + 100000, reply, size, &out) == NP_DHCP_EVENT_NONE);
     CHECK(np_dhcp_client_poll(&c, now, &out) == NP_DHCP_EVENT_SEND && c.state == NP_DHCP_REBINDING);
     CHECK(np_dhcp_parse(out.bytes, out.size, &m) == 0 && out.destination[0] == 255 && !memcmp(m.ciaddr, offered_ip, 4));
     /* A rebinding ACK renews the lease from the time of that request. */
     size = server_reply(NP_DHCP_ACK, c.xid, offered_ip, 100, reply);
+    struct np_dhcp_client late = c;
+    CHECK(np_dhcp_client_receive(&late, requested_at + 100000, reply, size, &out) == NP_DHCP_EVENT_NONE);
+    reply[248] ^= 1;
     CHECK(np_dhcp_client_receive(&c, now + 10, reply, size, &out) == NP_DHCP_EVENT_BOUND);
+    CHECK(c.lease.server[3] == reply[248]);
     CHECK(c.lease.acquired_ms == now && c.state == NP_DHCP_BOUND);
     /* Without answers the lease expires and the client restarts. */
     uint64_t base = c.lease.acquired_ms;
@@ -574,6 +626,80 @@ static void test_dhcp_client(void)
     CHECK(event == NP_DHCP_EVENT_FAILED && sent == 3 && c.state == NP_DHCP_FAILED);
     CHECK(now >= 1000 - 250 + 2000 - 250 + 4000 - 250 && now <= 1250 + 2250 + 4250);
     CHECK(np_dhcp_client_wait_ms(&c, now) == UINT64_MAX);
+
+    /* A server that offers and then refuses, or never answers the REQUEST. */
+    for (int silent = 0; silent < 2; ++silent)
+    {
+        np_dhcp_client_init(&c, client_mac, 7, 0);
+        c.base_ms = 1000;
+        c.max_attempts = 3;
+        now = 0;
+        sent = 0;
+        do
+        {
+            event = np_dhcp_client_poll(&c, now, &out);
+            if (event == NP_DHCP_EVENT_SEND && c.state == NP_DHCP_SELECTING)
+            {
+                ++sent;
+                size = server_reply(NP_DHCP_OFFER, c.xid, offered_ip, 100, reply);
+                CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_SEND);
+                if (!silent)
+                {
+                    size = server_reply(NP_DHCP_NAK, c.xid, (const uint8_t[]){0, 0, 0, 0}, 0, reply);
+                    event = np_dhcp_client_receive(&c, now, reply, size, &out);
+                    CHECK(event == (sent < 3 ? NP_DHCP_EVENT_NAK : NP_DHCP_EVENT_FAILED));
+                }
+            }
+            now += event == NP_DHCP_EVENT_FAILED ? 0 : np_dhcp_client_wait_ms(&c, now);
+        } while (event != NP_DHCP_EVENT_FAILED && now < 100000);
+        CHECK(event == NP_DHCP_EVENT_FAILED && sent == 3 && c.state == NP_DHCP_FAILED && c.refused == 3);
+        CHECK(now >= 750 + 1750 && now < 60000);
+    }
+}
+
+static void test_dhcp_confirm(void)
+{
+    struct np_dhcp_client c;
+    struct np_dhcp_output out;
+    struct np_dhcp_message m;
+    uint8_t reply[NP_DHCP_MESSAGE_MAX];
+    np_dhcp_client_init(&c, client_mac, 42, 0);
+    CHECK(np_dhcp_client_confirm(&c, 0) == -1);
+    CHECK(np_dhcp_client_poll(&c, 0, &out) == NP_DHCP_EVENT_SEND);
+    size_t size = server_reply(NP_DHCP_OFFER, c.xid, offered_ip, 100, reply);
+    CHECK(np_dhcp_client_receive(&c, 0, reply, size, &out) == NP_DHCP_EVENT_SEND);
+    size = server_reply(NP_DHCP_ACK, c.xid, offered_ip, 100, reply);
+    CHECK(np_dhcp_client_receive(&c, 0, reply, size, &out) == NP_DHCP_EVENT_BOUND);
+    c.max_attempts = 3;
+    const struct np_dhcp_client bound = c;
+
+    CHECK(!np_dhcp_client_confirm(&c, 1000) && c.xid != bound.xid);
+    CHECK(np_dhcp_client_poll(&c, 1000, &out) == NP_DHCP_EVENT_SEND && c.state == NP_DHCP_REBOOTING);
+    CHECK(!np_dhcp_parse(out.bytes, out.size, &m) && m.type == NP_DHCP_REQUEST && !m.ciaddr[0] && m.flags == 0x8000);
+    CHECK(m.has_requested && !memcmp(m.requested, offered_ip, 4) && !m.has_server_id && out.destination[0] == 255);
+    /* Any server of the network may answer. */
+    size = server_reply(NP_DHCP_ACK, c.xid, offered_ip, 100, reply);
+    reply[248] ^= 1;
+    CHECK(np_dhcp_client_receive(&c, 1001, reply, size, &out) == NP_DHCP_EVENT_BOUND && c.lease.acquired_ms == 1000);
+
+    c = bound;
+    CHECK(!np_dhcp_client_confirm(&c, 1000) && np_dhcp_client_poll(&c, 1000, &out) == NP_DHCP_EVENT_SEND);
+    size = server_reply(NP_DHCP_NAK, c.xid, (const uint8_t[]){0, 0, 0, 0}, 0, reply);
+    CHECK(np_dhcp_client_receive(&c, 1001, reply, size, &out) == NP_DHCP_EVENT_NAK && c.state == NP_DHCP_INIT);
+
+    c = bound;
+    CHECK(!np_dhcp_client_confirm(&c, 1000));
+    uint64_t now = 1000;
+    enum np_dhcp_event event;
+    unsigned sent = 0;
+    while ((event = np_dhcp_client_poll(&c, now, &out)) != NP_DHCP_EVENT_FAILED && now < 90000)
+    {
+        sent += event == NP_DHCP_EVENT_SEND;
+        now += np_dhcp_client_wait_ms(&c, now);
+    }
+    CHECK(event == NP_DHCP_EVENT_FAILED && sent == 3);
+    c = bound;
+    CHECK(!np_dhcp_client_confirm(&c, 99999) && np_dhcp_client_poll(&c, 100000, &out) == NP_DHCP_EVENT_EXPIRED);
 }
 
 /* ---- NTP ------------------------------------------------------------------- */
@@ -800,6 +926,7 @@ int main(void)
     test_dns();
     test_dhcp_codec();
     test_dhcp_client();
+    test_dhcp_confirm();
     test_ntp();
     test_http();
     test_sha256();

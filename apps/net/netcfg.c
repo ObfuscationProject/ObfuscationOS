@@ -84,6 +84,7 @@ int netcfg_read(const char* name, struct netcfg_view* view)
         goto done;
     }
     view->up = (request.ifr_flags & IFF_UP) != 0;
+    view->running = (request.ifr_flags & IFF_RUNNING) != 0;
     name_request(&request, name);
     if (ioctl(fd, SIOCGIFINDEX, &request) < 0)
     {
@@ -139,6 +140,14 @@ done:;
     close(fd);
     errno = saved;
     return result;
+}
+
+int netcfg_probe_lease(const char* name, const uint8_t address[4])
+{
+    struct ifreq request;
+    name_request(&request, name);
+    put_ipv4(&request.ifr_addr, address);
+    return request_on(0x89f0, &request);
 }
 
 int netcfg_set_address(const char* name, const uint8_t address[4], unsigned prefix, const char** step)

@@ -25,7 +25,7 @@ Start
 3. A window opens. The first start asks for a name and a password, twice. The
    name takes 1 to 31 characters. Start with a-z or _ and continue with
    a-z, 0-9, _ or -.
-   The names root, display and greeter are reserved.
+   The names root, display, greeter and audio are reserved.
    The desktop uses a US keyboard layout. Passwords use 1 to 128 ASCII
    characters without pinyin input. Check punctuation if
    your keyboard has another layout. Ctrl+U clears the password field.
@@ -42,8 +42,10 @@ are discarded on exit. Unpack a fresh copy to start over.
 Use
 ---
 
-- "Desktop" at the left of the panel opens the programs: Terminal, Files, Text
-  Editor, Settings, Task Manager, Logs and Picture Viewer.
+- Click Desktop on the left of the panel. Open Help for the handbook.
+  Page Up and Page Down move through the launcher. It includes Terminal,
+  Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
+  Picture Viewer, Disks, Package Manager and About.
 - Ctrl+Space switches pinyin input on and off.
 - Ctrl+C and Ctrl+V copy and paste; in the terminal, with Shift as well.
 - The button at the right of the panel locks, logs out, restarts and shuts down.
@@ -82,8 +84,9 @@ Known limits
   give it. Other devices, and real computers, are not supported yet.
 - A program you start can do all that you can: read your files, and read what
   you type in a terminal, the administrator's password included.
-- There is no web browser, no sound, no printing and no graphics acceleration.
-- The screen has one size, 1024x768.
+- The launchers start without a sound device. Expect no web browser,
+  printing or graphics acceleration.
+- The display starts at 1024x768. See Display in Settings for available sizes.
 - The network is IPv4 and IPv6 over QEMU's own network. Programs cannot reach
   servers on the machine itself (localhost) yet. Without QEMU user
   networking the machine starts offline.

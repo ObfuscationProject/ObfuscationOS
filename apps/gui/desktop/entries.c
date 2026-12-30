@@ -1,6 +1,11 @@
 /* Desktop entries and the network state (desktop.h, docs/plans/DESKTOP_CONTRACT.md). */
 #include "desktop.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,9 +127,10 @@ int dk_entry_order(const void* a, const void* b)
     return left->order != right->order ? left->order - right->order : strcmp(left->id, right->id);
 }
 
-int dk_entries_load(
+static int load(
     const char* directory,
-    dk_entry* entries,
+    dk_entry** list,
+    int grow,
     int capacity,
     int* skipped,
     void (*report)(const char* file)
@@ -145,12 +151,31 @@ int dk_entries_load(
         {
             continue;
         }
+        if (grow && count == capacity && count < DK_MAX_ENTRIES)
+        {
+            int next = capacity ? capacity * 2 : 16;
+            if (next > DK_MAX_ENTRIES)
+            {
+                next = DK_MAX_ENTRIES;
+            }
+            dk_entry* larger = realloc(*list, (size_t)next * sizeof(**list));
+            if (!larger)
+            {
+                closedir(dir);
+                free(*list);
+                *list = NULL;
+                return -1;
+            }
+            *list = larger;
+            capacity = next;
+        }
         char path[512], stem[256], *text = NULL;
         size_t size;
         snprintf(stem, sizeof(stem), "%.*s", (int)(length - 8), item->d_name);
-        int bad = snprintf(path, sizeof(path), "%s/%s", directory, item->d_name) >= (int)sizeof(path)
-                  || gui_read_file(path, 4096, &text, &size) != 0 || count >= capacity || strlen(text) != size
-                  || dk_entry_parse(stem, text, &entries[count]) != 0;
+        int bad = count >= capacity
+                  || snprintf(path, sizeof(path), "%s/%s", directory, item->d_name) >= (int)sizeof(path)
+                  || gui_read_file(path, 4096, &text, &size) != 0 || strlen(text) != size
+                  || dk_entry_parse(stem, text, &(*list)[count]) != 0;
         free(text);
         if (!bad)
         {
@@ -164,8 +189,22 @@ int dk_entries_load(
         }
     }
     closedir(dir);
-    qsort(entries, (size_t)count, sizeof(*entries), dk_entry_order);
+    if (count > 1)
+    {
+        qsort(*list, (size_t)count, sizeof(**list), dk_entry_order);
+    }
     return count;
+}
+
+int dk_entries_read(const char* directory, dk_entry** entries, int* skipped, void (*report)(const char*))
+{
+    *entries = NULL;
+    return load(directory, entries, 1, 0, skipped, report);
+}
+
+int dk_entries_load(const char* directory, dk_entry* entries, int capacity, int* skipped, void (*report)(const char*))
+{
+    return load(directory, &entries, 0, capacity, skipped, report);
 }
 
 int dk_entry_argv(const dk_entry* entry, char* buffer, size_t size, char** argv, int capacity)
@@ -194,33 +233,97 @@ int dk_entry_argv(const dk_entry* entry, char* buffer, size_t size, char** argv,
 }
 
 /* The first "KEY VALUE" line of netd's state. */
-static void net_value(const char* text, const char* key, char* out, size_t capacity)
+static void net_field(const char* line, size_t size, const char* key, char* out, size_t capacity)
 {
     size_t length = strlen(key);
-    out[0] = 0;
-    for (const char* line = text; *line;)
+    if (!*out && size > length + 1 && !memcmp(line, key, length) && line[length] == ' ' && size - length - 1 < capacity)
     {
-        size_t size = strcspn(line, "\n");
-        if (size > length + 1 && !memcmp(line, key, length) && line[length] == ' ' && size - length - 1 < capacity)
-        {
-            memcpy(out, line + length + 1, size - length - 1);
-            out[size - length - 1] = 0;
-            return;
-        }
-        line += size + (line[size] == '\n');
+        memcpy(out, line + length + 1, size - length - 1);
+        out[size - length - 1] = 0;
     }
+}
+
+static void net_line(dk_net* net, const char* line, size_t length)
+{
+    net_field(line, length, "interface", net->interface, sizeof(net->interface));
+    net_field(line, length, "address", net->address, sizeof(net->address));
+    net_field(line, length, "gateway", net->gateway, sizeof(net->gateway));
+    net_field(line, length, "method", net->method, sizeof(net->method));
+    net_field(line, length, "address6", net->address6, sizeof(net->address6));
+    net_field(line, length, "gateway6", net->gateway6, sizeof(net->gateway6));
+    net_field(line, length, "link", net->link, sizeof(net->link));
+    net_field(line, length, "applied", net->applied, sizeof(net->applied));
+    if (!strncmp(net->address, "0.0.0.0/", 8) || !strcmp(net->applied, "no"))
+    {
+        net->address[0] = 0;
+    }
+    net->state = !strcmp(net->link, "down") || !strcmp(net->link, "unplugged") ? DK_NET_OFF
+                 : *net->address || *net->address6                             ? DK_NET_UP
+                                                                               : DK_NET_WAIT;
 }
 
 void dk_net_parse(const char* text, dk_net* out)
 {
-    memset(out, 0, sizeof(*out));
-    if (!text)
+    *out = (dk_net){0};
+    if (text)
     {
-        return;
+        do
+        {
+            size_t size = strcspn(text, "\n");
+            net_line(out, text, size);
+            text += size;
+        } while (*text && *++text);
     }
-    net_value(text, "interface", out->interface, sizeof(out->interface));
-    net_value(text, "address", out->address, sizeof(out->address));
-    net_value(text, "gateway", out->gateway, sizeof(out->gateway));
-    net_value(text, "method", out->method, sizeof(out->method));
-    out->state = out->address[0] ? DK_NET_UP : DK_NET_WAIT;
+}
+
+int dk_net_read(const char* path, dk_net* net)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+    struct stat status;
+    *net = (dk_net){0};
+    if (fd < 0)
+    {
+        return -1;
+    }
+    if (fstat(fd, &status) || !S_ISREG(status.st_mode) || status.st_size > 8192)
+    {
+        close(fd);
+        return -1;
+    }
+    /* All panel fields fit one short line each, before the resolver details. */
+    char block[256], line[64];
+    size_t used = 0, total = 0;
+    for (;;)
+    {
+        ssize_t n = read(fd, block, sizeof(block));
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n < 0 || (total += (size_t)n) > 8192)
+        {
+            close(fd);
+            *net = (dk_net){0};
+            return -1;
+        }
+        for (ssize_t i = 0; i < n && block[i]; ++i)
+        {
+            if (block[i] == '\n')
+            {
+                net_line(net, line, used);
+                used = 0;
+            }
+            else if (used < sizeof(line))
+            {
+                line[used++] = block[i];
+            }
+        }
+        if (!n || memchr(block, 0, (size_t)n))
+        {
+            net_line(net, line, used);
+            break;
+        }
+    }
+    close(fd);
+    return 0;
 }

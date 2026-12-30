@@ -14,7 +14,7 @@ from static_elf import inspect_static_elf
 PORT = ports.PORTS / "vim"
 TERMINFO = "/usr/share/terminfo"
 RUNTIME = "/usr/share/vim"
-LINKS = ("vi", "view", "vimdiff")
+LINKS = ("view", "vimdiff")
 CONFIGURE = (
     "--with-modified-by=ObfuscationOS", "--with-features=normal", "--with-tlib=ncursesw", "--enable-multibyte",
     "--disable-gui", "--without-x", "--without-wayland", "--disable-xsmp",
@@ -43,7 +43,7 @@ def compile_vim(b, source, tools, cross, target, jobs):
 def build_inputs():
     descriptors = ports.load()
     names = ports.order(descriptors, ["vim"])
-    files = [PORT / "runtime.txt", PORT / "vimrc", Path(__file__).resolve(),
+    files = [build_store.WLTERM, PORT / "runtime.txt", PORT / "vimrc", Path(__file__).resolve(),
              *(ports.ROOT / "tools" / name for name in ("build_store.py", "build_python.py", "static_elf.py"))]
     return {**ports.target_inputs(ports.source_hashes(files, names)),
             "archives": {name: descriptors[name]["sha256"] for name in names}}

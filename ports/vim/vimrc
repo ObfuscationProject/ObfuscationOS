@@ -1,13 +1,7 @@
-" Keep the traditional vi interface for scripts and EXINIT.
-if v:progname ==# 'vi'
-  let skip_defaults_vim = 1
-else
-  set nocompatible
-endif
+set nocompatible
 set encoding=utf-8 background=dark
 set nobackup nowritebackup
 set directory=~/.vim/swap//
-set viminfofile=~/.viminfo
 if !isdirectory(expand('~/.vim/swap'))
   call mkdir(expand('~/.vim/swap'), 'p', 0700)
 endif

@@ -1,0 +1,7 @@
+ID=sdk-welcome
+EXEC=/usr/pkg/bin/sdk-welcome
+NAME_EN=Welcome
+NAME_ZH=欢迎
+ORDER=100
+APP_ID=org.example.welcome
+ICON=app

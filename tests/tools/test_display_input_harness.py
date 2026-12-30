@@ -117,6 +117,25 @@ class InterjectionTests(unittest.TestCase):
         serial = b"OK_SEAT_CLIENT displays=2\r\nOK_NATIVE scope=hardware timer=preempted\r\nOK_INPUT_CLIENT ready\r\n"
         self.assertEqual(harness.client_view(serial), b"OK_SEAT_CLIENT displays=2\nOK_INPUT_CLIENT ready\r\n")
 
+    def test_a_long_record_is_rejoined_before_the_kernels_reports(self):
+        report = b"\r\nOK_ENTRY_STACKS version=1 scope=actual-user cpu=0\r\nOK_IRQ_PLATFORM scope=hardware waits=1\r\n"
+        for start, end in ((b"OK_TERM pty offset=143 hex=", b"6"), (b"OK_DESKTOP frame=1 ", b"settin")):
+            head = start + b"6" * (256 - len(start) - len(end)) + end
+            for tail in (b"gs", b"57463", b" wide=0,2"):
+                with self.subTest(start=start, tail=tail):
+                    view = harness.client_view(b"OK_A\r\n" + head + report + tail + b"\r\nOK_B\r\n")
+                    self.assertEqual(view, b"OK_A\r\n" + head + tail + report + b"\r\nOK_B\r\n")
+            kernel = b"OK_SMP_LOCKS scope=" + b"6" * 237
+            self.assertEqual(harness.client_view(kernel + report + b"NATIVE_PID1\r\n"), kernel + report + b"NATIVE_PID1\r\n")
+            # A second cut of the same record.
+            serial = head + report + b"7" * 256 + report + b"8\r\nOK_B\r\n"
+            self.assertTrue(harness.client_view(serial).startswith(head + b"7" * 256 + b"8\r\n"))
+            self.assertEqual(len(harness.client_view(serial)), len(serial))
+            for serial in (head + report + b"OK_B\r\n", head + report, head + report + b"57", head + report + b"\r\nOK_B\r\n",
+                           head[:-1] + report + b"abc: done\r\n"):
+                with self.subTest(start=start, serial=serial[-12:]):
+                    self.assertEqual(harness.client_view(serial), serial)
+
     def test_a_report_behind_a_console_prompt_is_a_line(self):
         for prompt in (b"Login:", b"Account name:", b"Password:", b"New account name:", b"Repeat new password:", b"oksh>"):
             for report in (b"OK_GREETER ready output=640x480\r\n", b"netd: configured eth0 dhcp\r\n"):

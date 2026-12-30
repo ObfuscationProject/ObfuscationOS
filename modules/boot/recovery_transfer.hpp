@@ -9,7 +9,9 @@
 
 namespace os::boot::raw
 {
-// The device request gate covers neither the copies nor the edge reads.
+// This gate protects only this file's scratch space, read-modify-write
+// and dirty flag. No device owner or parked filesystem needs it to finish.
+// The supplied device waits per request, never restarting a completed chunk.
 template <class Gate, class Status>
 class Transfer final
 {
@@ -38,7 +40,13 @@ public:
         return status;
     }
 
-    Status read(auto& device, std::size_t offset, std::span<std::byte> data)
+    // The medium is gone, and what it had not stored went with it.
+    void forget()
+    {
+        dirty_ = false;
+    }
+
+    Status read(auto&& device, std::size_t offset, std::span<std::byte> data)
     {
         const typename Gate::Guard guard(gate_);
         if (!guard.status())
@@ -59,7 +67,7 @@ public:
         return {};
     }
 
-    Status write(auto& device, std::size_t offset, std::span<const std::byte> data)
+    Status write(auto&& device, std::size_t offset, std::span<const std::byte> data)
     {
         const typename Gate::Guard guard(gate_);
         if (!guard.status())

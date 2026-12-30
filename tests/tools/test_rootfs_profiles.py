@@ -85,6 +85,8 @@ class RootfsProfileTests(unittest.TestCase):
         (self.project / "config").mkdir(parents=True)
         (self.project / "config/services.conf").write_bytes(b"OK_SERVICE_MANIFEST 1\nservice console simple /bin/oksh -\n")
         (self.project / "config/hosts").write_bytes(b"127.0.0.1 localhost\n")
+        for name in ("services", "protocols"):
+            (self.project / "config" / name).write_bytes((ROOT / "config" / name).read_bytes())
         (self.project / "tests/userland").mkdir(parents=True)
         for script in stage.USERLAND_SCRIPTS:
             (self.project / "tests/userland" / script).write_text("echo " + script + "\n")
@@ -112,7 +114,8 @@ class RootfsProfileTests(unittest.TestCase):
             out = self.run_stage(profile, "--profile", profile)
             self.assertEqual(sorted(os.listdir(out / "bin")), sorted(app for app in stage.APPS if app != "init"))
             self.assertFalse((out / "rescue").exists())
-            self.assertFalse((out / "etc/passwd").exists())
+            for name in ("passwd", "services", "protocols"):
+                self.assertFalse((out / "etc" / name).exists())
             self.assertTrue((out / "bin/notes").is_file())
             self.assertFalse((out / "usr/share/vim").exists())
 
@@ -185,7 +188,14 @@ class RootfsProfileTests(unittest.TestCase):
                 self.run_stage("mixed", *args)
             desktop["mode"] = "debug"
             self.assertFalse((self.work / "mixed").exists())
-            self.assertTrue((self.run_stage("matched", *args) / "bin/sessiond").is_file())
+            matched = self.run_stage("matched", *args)
+            self.assertTrue((matched / "bin/sessiond").is_file())
+            self.assertFalse((matched / "bin/setupd").exists())
+            with self.assertRaisesRegex(SystemExit, "wlinstall"):
+                self.run_stage("old-desktop", *args, "--setup")
+            desktop["programs"].append("wlinstall")
+            (self.apps / "setupd.elf").write_bytes(b"native helper")
+            self.assertEqual((self.run_stage("setup", *args, "--setup") / "bin/setupd").read_bytes(), b"native helper")
 
     def test_a_tree_without_the_desktop_says_so_at_its_console_login(self):
         (self.project / "config/services-login.conf").write_bytes((ROOT / "config/services-login.conf").read_bytes())
@@ -217,8 +227,6 @@ class RootfsProfileTests(unittest.TestCase):
         vim, pin = vim_build(self.work)
         args = ("--arch", "x86_64", "--userland-build", str(build), "--userland-manifest-sha256", sha)
         with self.assertRaisesRegex(SystemExit, "together"):
-            self.run_stage("no-vim", *args, with_vim=False)
-        with self.assertRaisesRegex(SystemExit, "together"):
             self.run_stage("missing", *args, "--vim-build", str(vim))
         with self.assertRaisesRegex(SystemExit, "together"):
             self.run_stage("alone", "--vim-build", str(vim), "--vim-manifest-sha256", pin)
@@ -237,26 +245,61 @@ class RootfsProfileTests(unittest.TestCase):
         (vim / "stage/usr/share/vim/defaults.vim").write_text("replacement")
         with self.assertRaisesRegex(SystemExit, "artifact mismatch"):
             self.run_stage("changed", *args, "--vim-build", str(vim), "--vim-manifest-sha256", pin)
-        old, old_pin = userland_build(self.work / "old", applets=("sh", "vi"))
+        old, old_pin = userland_build(self.work / "old", applets=("sh", "view"))
         with self.assertRaisesRegex(SystemExit, "displace Vim"):
             self.run_stage("conflict", "--arch", "x86_64", "--userland-build", str(old),
                            "--userland-manifest-sha256", old_pin)
 
+    def test_vi_is_busybox_with_and_without_vim(self):
+        build, sha = userland_build(self.work, applets=("sh", "vi"))
+        args = ("--profile", "release", "--arch", "x86_64", "--userland-build", str(build),
+                "--userland-manifest-sha256", sha)
+        small = self.run_stage("small", *args, with_vim=False)
+        self.assertEqual(os.readlink(small / "bin/vi"), "busybox")
+        for name in ("bin/vim", "bin/view", "usr/share/vim"):
+            self.assertFalse((small / name).exists())
+        default = self.run_stage("default", *args)
+        self.check_vim(default)
+        self.assertEqual(os.readlink(default / "bin/vi"), "busybox")
+
     def check_vim(self, out):
         self.assertEqual((out / "bin/vim").read_bytes(), static_elf())
         self.assertEqual(stat.S_IMODE((out / "bin/vim").stat().st_mode), 0o755)
-        for link in ("vi", "view", "vimdiff"):
+        for link in ("view", "vimdiff"):
             self.assertEqual(os.readlink(out / "bin" / link), "vim")
         for name in ("vim/vimrc", "vim/doc/tags", "vim/defaults.vim", "vim/syntax/python.vim", "terminfo/v/vt100",
-                     "terminfo/x/xterm", "terminfo/x/xterm-256color", "licenses/vim/LICENSE", "licenses/ncurses/COPYING"):
+                     "terminfo/x/xterm", "terminfo/x/xterm-256color", "terminfo/w/wlterm-256color",
+                     "licenses/vim/LICENSE", "licenses/ncurses/COPYING"):
             self.assertEqual(stat.S_IMODE((out / "usr/share" / name).stat().st_mode), 0o644, name)
         self.assertFalse((out / "usr/share/vim/plugin/netrwPlugin.vim").exists())
+
+    def check_network_databases(self, out):
+        for name, expected in (
+            ("services", {"ssh": {"22/tcp"}, "www": {"80/tcp"}, "domain": {"53/tcp", "53/udp"},
+                          "ntp": {"123/udp"}, "https": {"443/tcp", "443/udp"}, "submission": {"587/tcp"}}),
+            ("protocols", {"icmp": {"1"}, "tcp": {"6"}, "udp": {"17"}, "ipv6": {"41"},
+                           "ipv6-icmp": {"58"}, "icmpv6": {"58"}, "sctp": {"132"}}),
+        ):
+            path = out / "etc" / name
+            self.assertEqual(path.stat().st_mode, stat.S_IFREG | 0o644)
+            self.assertEqual(path.read_bytes(), (ROOT / "config" / name).read_bytes())
+            entries = {}
+            for line in path.read_text(encoding="ascii").splitlines():
+                if not line or line.startswith("#"):
+                    continue
+                primary, value, *aliases = line.split()
+                self.assertRegex(value, r"^[0-9]+/(tcp|udp)$" if name == "services" else r"^[0-9]+$")
+                for key in (primary, *aliases):
+                    entries.setdefault(key, set()).add(value)
+            for key, values in expected.items():
+                self.assertEqual(entries[key], values)
 
     def test_full_profile_makes_musl_applets_the_default_bin(self):
         build, sha = userland_build(self.work)
         out = self.run_stage("full-userland", "--userland-build", str(build), "--userland-manifest-sha256", sha,
                              "--arch", "x86_64")
         self.check_vim(out)
+        self.check_network_databases(out)
         self.assertEqual((out / "bin/busybox").read_bytes(), static_elf())
         self.assertEqual(stat.S_IMODE((out / "bin/busybox").stat().st_mode), 0o755)
         for applet in ("cat", "ls", "sh", "["):
@@ -289,17 +332,44 @@ class RootfsProfileTests(unittest.TestCase):
 
     def test_product_boot_archive_only_carries_drivers(self):
         import mkarchive
-        module = self.work / "virtio-blk.okmod"
-        module.write_bytes(b"driver")
-        product = self.run_stage("boot", "--profile", "product-boot", "--driver-module", str(module))
-        self.assertEqual([p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()],
-                         ["lib/modules/virtio-blk.okmod"])
+        modules = []
+        targets = (ROOT / "xmake/targets.lua").read_text()
+        for name in ("virtio-blk", "nvme", "ahci"):
+            self.assertIn(f'["{name}"] = {{', targets)
+            self.assertIn(f'lib_modules_{name}.okmod', targets)
+            module = self.work / f"{name}.okmod"
+            module.write_bytes(b"driver")
+            modules.extend(("--driver-module", str(module)))
+        product = self.run_stage("boot", "--profile", "product-boot", *modules)
+        paths = [f"lib/modules/{name}.okmod" for name in ("ahci", "nvme", "virtio-blk")]
+        self.assertEqual(sorted(p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()), paths)
         packed = mkarchive.pack(product)
-        self.assertIn(b"/lib/modules/virtio-blk.okmod", packed)
-        rescue = mkarchive.pack(self.run_stage("rescue", "--profile", "rescue"))
+        rescue = mkarchive.pack(self.run_stage("rescue", "--profile", "rescue", *modules))
+        for path in paths:
+            self.assertIn(("/" + path).encode(), packed)
+            self.assertIn(("/" + path).encode(), rescue)
         for name in (*stage.ACCEPTANCE_APPS, "oksh"):
             self.assertNotIn(f"/bin/{name}".encode(), packed)
             self.assertIn(f"/bin/{name}".encode(), rescue)
+
+    def test_wired_modules_follow_boot_selection(self):
+        import mkarchive
+        import mksimplefs
+        modules = []
+        for name in ("e1000", "e1000e", "igb", "rtl8168"):
+            path = self.work / (name + ".okmod")
+            path.write_bytes(name.encode())
+            modules.extend(("--driver-module", str(path)))
+        for profile in ("rescue", "product-boot"):
+            root = self.run_stage(profile, "--profile", profile, *modules)
+            packed = mkarchive.pack(root)
+            for name in modules[1::2]:
+                self.assertIn(b"/lib/modules/" + Path(name).name.encode(), packed)
+            if profile == "product-boot":
+                omit = frozenset("lib_modules_" + Path(name).name for name in modules[1::2])
+                self.assertFalse(mksimplefs.collect_files(root, omit))
+        single = self.run_stage("single", "--profile", "product-boot", *modules[:2])
+        self.assertEqual([path.name for path in (single / "lib/modules").iterdir()], ["e1000.okmod"])
 
     def test_product_dependencies_and_root_policy(self):
         targets = (ROOT / "xmake/targets.lua").read_text()
@@ -357,6 +427,16 @@ void report(const char* text) { log_text += text; }
 void report_unsigned(unsigned value) { log_text += std::to_string(value); }
 void ok_platform_console_write_char(char c) { log_text += c; }
 ok::Status mount_boot_root(ok::fs::VirtualFileSystem& fs) { return fs.status; }
+bool durable_root = true;
+unsigned media_attached = 0;
+ok::Status ensure_runtime_mountpoint(ok::fs::VirtualFileSystem&, int, std::string_view path) {
+    assert(path == "/media");
+    return {};
+}
+namespace os::boot::media {
+bool available() { return true; }
+void attach(ok::fs::VirtualFileSystem&) { ++media_attached; }
+}
 ''' + boundary + r'''
 int main() {
     ok::fs::VirtualFileSystem fs{};
@@ -364,6 +444,7 @@ int main() {
         fs.status = {code, "disk reason"};
         log_text.clear();
         auto result = ok_boot_filesystem(fs);
+        assert(!media_attached);
 #ifdef OS_PRODUCT_ROOT
         assert(!result && result.code() != 7 && result.message() == "disk reason");
         assert(log_text.contains("disk reason") && log_text.contains("disk.img"));
@@ -379,7 +460,8 @@ int main() {
     assert(!ok_boot_filesystem(fs) && log_text.contains("executable"));
     fs.init.result->mode = 0755;
     log_text.clear();
-    assert(ok_boot_filesystem(fs) && log_text.empty());
+    media_attached = 0;
+    assert(ok_boot_filesystem(fs) && log_text.empty() && media_attached == 1);
 #endif
 }
 '''
@@ -398,6 +480,7 @@ int main() {
         self.assertEqual((out / "usr/share/licenses/busybox/NOTICES").read_bytes(),
                          (ROOT / "ports/busybox/NOTICES").read_bytes())
         self.check_vim(out)
+        self.check_network_databases(out)
         self.assertFalse((out / "usr/share/busybox").exists())
         self.assertFalse((out / "usr/share/userland-tests").exists())
 

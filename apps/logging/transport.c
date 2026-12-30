@@ -155,7 +155,7 @@ int lg_server_open(struct lg_server* s)
     {
         return -1;
     }
-    if (start > UINT64_MAX - LG_DEADLINE)
+    if (start > UINT64_MAX - LG_START_BUDGET)
     {
         errno = EOVERFLOW;
         return -1;
@@ -190,7 +190,7 @@ int lg_server_open(struct lg_server* s)
             errno = result >= 0 ? EADDRINUSE : error;
             goto fail;
         }
-        if (lg_clock(&end) < 0 || end < start || end - start >= LG_DEADLINE)
+        if (lg_clock(&end) < 0 || end < start || end - start >= LG_START_BUDGET)
         {
             errno = EAGAIN;
             goto fail;
@@ -240,7 +240,7 @@ int lg_server_open(struct lg_server* s)
     {
         goto fail;
     }
-    if (lg_clock(&end) < 0 || end < start || end - start >= LG_DEADLINE)
+    if (lg_clock(&end) < 0 || end < start || end - start >= LG_START_BUDGET)
     {
         errno = EAGAIN;
         goto fail;
@@ -523,7 +523,7 @@ int lg_exchange(const unsigned char* payload, size_t size, uint64_t* sequence)
         goto done;
     }
     fd = new_socket();
-    if (fd < 0 || connect_socket(fd) < 0)
+    if (fd < 0 || client_connect(fd, connect_socket, budget, deadline, &last) < 0)
     {
         goto done;
     }
@@ -600,23 +600,7 @@ int lg_exchange(const unsigned char* payload, size_t size, uint64_t* sequence)
                 {
                     goto done;
                 }
-                if (used != 25 || memcmp(response, "OKL1 OK ", 8) || response[24] != '\n')
-                {
-                    errno = EIO;
-                    goto done;
-                }
-                uint64_t value = 0;
-                for (unsigned i = 8; i < 24; ++i)
-                {
-                    unsigned char c = response[i];
-                    int n = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-                    if (n < 0)
-                    {
-                        errno = EIO;
-                        goto done;
-                    }
-                    value = (value << 4) | (unsigned)n;
-                }
+                uint64_t value = lg_ack(response, used);
                 if (!value)
                 {
                     errno = EIO;

@@ -19,7 +19,7 @@ from qemu_distro import command_for
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from build_musl_probe import admit_musl_build
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES, validate_sdk
 from musl_source import inspect_elf
 
 DETAILS = (b"acceptance=pass version=3 actual_native_alias=1 guest=1 physical_machine=0 english=1 "
@@ -138,8 +138,8 @@ def main() -> None:
     if not __debug__ or not sys.dont_write_bytecode or os.environ.get("PYTHONDONTWRITEBYTECODE") != "1":
         raise ValueError("run with PYTHONDONTWRITEBYTECODE=1 python3 -B")
     sdk = validate_sdk(args.kernel_sdk.resolve(), args.arch, args.mode)
-    if args.expected_abi != 65 or sdk["abi_version"] != args.expected_abi:
-        raise ValueError("exact ABI65 shared-file SDK is required")
+    if args.expected_abi != MODULE_ABI or sdk["abi_version"] != args.expected_abi:
+        raise ValueError(f"exact ABI{MODULE_ABI} shared-file SDK is required")
     musl = admit_musl_build(args.musl_build.resolve(), args.arch)
     if musl["mode"] != args.mode:
         raise ValueError("musl and SDK modes differ")

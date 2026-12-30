@@ -49,6 +49,13 @@ class ToolShards(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         # Store packages of the profiles without a ports bundle build their own musl.
         store = workflow.split("\n  store-packages:\n")[1].split("\n  musl-userland:\n")[0]
+        cross, guests = store.split("\n  store-guests:\n")
+        self.assertIn("needs: store-inputs", cross)
+        self.assertIn("arch: [i386, aarch64, rv64, rv32, loongarch64, mips, mips64, ppc]", cross)
+        self.assertIn("needs: [store-inputs, kernel-sdk, ports]", guests)
+        self.assertIn("arch: [x86_64, arm32]", guests)
+        self.assertIn("steps: &store-steps", cross)
+        self.assertIn("steps: *store-steps", guests)
         self.assertIn("if [[ $GUEST != true ]]; then\n            xmake port-build --name=musl ", store)
         shared = workflow.replace(store, "")
         for build in ("port-build --name=musl ", "port-build --name=busybox ", "build_net_services.py ",
@@ -58,10 +65,29 @@ class ToolShards(unittest.TestCase):
             steps = workflow.split(f"\n  {job}:\n")[1]
             pins = ["kernel-sdk.outputs[matrix.arch]", "ports.outputs[matrix.arch]"]
             if job.startswith("desktop"):
-                pins += ["desktop-assets.outputs.sha256",
-                         "desktop-reference.outputs." + ("native" if job == "desktop-native" else "wayland")]
+                pins += ["desktop-assets.outputs.sha256", "native-reference.outputs.native"
+                         if job == "desktop-native" else "desktop-reference.outputs.wayland"]
             for pin in pins:
                 self.assertIn("sha256: ${{ needs." + pin + " }}", steps.split("      - name: Upload")[0])
+
+    def test_parallel_checks_keep_each_failure_and_run_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            env = dict(os.environ, GITHUB_STEP_SUMMARY=str(summary), RUNNER_TEMP=directory)
+            for codes in ((7, 0, 0), (0, 9, 0), (0, 0, 0)):
+                summary.write_text("")
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", """
+                    source .github/checks.sh
+                    start_check first bash -c "echo one; exit $1"
+                    start_check second bash -c "echo two; exit $2"
+                    start_check third bash -c "echo three; exit $3"
+                    finish_checks
+                """, "checks", *map(str, codes)], cwd=ROOT, env=env, capture_output=True, text=True)
+                self.assertEqual(bool(result.returncode), any(codes), result.stderr)
+                for name, message, code in zip(("first", "second", "third"), ("one", "two", "three"), codes):
+                    self.assertEqual(result.stdout.splitlines().count(message), 1)
+                    status = f"failed (exit {code})" if code else "passed"
+                    self.assertIn(f"**{name}** — {status}", summary.read_text())
 
     def test_coverage_is_per_profile_and_counts_actual_completions(self):
         arches = ["x86_64", "ppc"]
@@ -109,7 +135,8 @@ class ToolShards(unittest.TestCase):
                                ("empty", ""), ("good", "pass")):
                 code = "import subprocess, unittest\nclass Model(unittest.TestCase):\n    def test_case(self): " + body
                 (work / f"tools/test_{name}.py").write_text(body if name in ("exit", "empty") else code)
-            env = dict(os.environ, OK_TEST_KERNEL_ARCH="ppc", OK_TEST_KERNEL_MODE="debug",
+            env = dict(os.environ, GITHUB_STEP_SUMMARY=str(work / "summary"),
+                       OK_TEST_KERNEL_ARCH="ppc", OK_TEST_KERNEL_MODE="debug",
                        OK_TEST_KERNEL_SDK=str(work))
             command = "import run; run.run_shard(run.modules(), 0, run.Path('results'))"
             result = subprocess.run([sys.executable, "-B", "-c", command], env=env, cwd=work,
@@ -120,6 +147,8 @@ class ToolShards(unittest.TestCase):
             report = json.loads((work / "results/ppc-debug-0.json").read_text())
             self.assertEqual(report["failed"], ["test_bad.py", "test_command.py", "test_empty.py", "test_exit.py"])
             self.assertEqual([row["module"] for row in report["results"]], ["test_good.py"])
+            self.assertIn("`test_good.py` passed (1 run", (work / "summary").read_text())
+            self.assertIn("`test_bad.py` **failed**", (work / "summary").read_text())
 
     def test_digest_precedes_extraction_and_modes_survive(self):
         restore = ROOT / ".github/actions/restore-build/restore.sh"

@@ -158,10 +158,11 @@ static int nc_exchange_once(
                 {
                     struct nc_cursor in = {reply->bytes, reply->size, 0};
                     struct nc_status row;
-                    if (parsed.operation == NC_RESTART)
+                    if (parsed.operation == NC_START || parsed.operation == NC_STOP || parsed.operation == NC_RESTART)
                     {
                         if (nc_take(&in, NC_PREFIX "ACCEPTED ") || nc_status_line(&in, &row, 0)
-                            || strcmp(row.service, parsed.service) || !row.generation)
+                            || strcmp(row.service, parsed.service)
+                            || (parsed.operation == NC_RESTART && !row.generation))
                         {
                             result = -1;
                         }

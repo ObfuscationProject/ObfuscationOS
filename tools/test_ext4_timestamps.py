@@ -16,6 +16,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'tools/jbd2')]
 from native_support import ARCH_TRIPLES, QEMU, machine, snapshot_sdk, validate_sdk
+from kernel_sdk import MODULE_ABI
 from ext4_timestamp_evidence import MARKER, validate_serial, inspect_image
 
 SOURCES = ('tests/native/ext4_timestamps.cpp', 'drivers/virtio/block.cpp', 'drivers/virtio/block.hpp',
@@ -93,11 +94,11 @@ def main():
         cxx, ar, objcopy = [Path(str(prefix) + suffix) for suffix in ('g++', 'ar', 'objcopy')]
         sdk = out / 'sdk'; manifest, sdk_sha = snapshot_sdk(original_sdk, sdk, args.arch, cxx, args.mode)
         required = {'include/ok/fs/ext4/layout.hpp', 'include/ok/arch/realtime.hpp'}
-        if sdk_sha != args.sdk_manifest_sha256 or manifest['abi_version'] != 31 or not required.issubset(manifest['files']):
-            raise ValueError('exact SDK31 maintained interfaces required')
+        if sdk_sha != args.sdk_manifest_sha256 or manifest['abi_version'] != MODULE_ABI or not required.issubset(manifest['files']):
+            raise ValueError(f'exact SDK{MODULE_ABI} maintained interfaces required')
         if '-frtti' not in manifest['cxxflags'] or '-fno-rtti' in manifest['cxxflags']:
             raise ValueError('SDK RTTI contract')
-        report.update(sdk_abi=31, sdk_manifest_sha256=sdk_sha, compiler=manifest['compiler'], sdk_input=str(original_sdk))
+        report.update(sdk_abi=MODULE_ABI, sdk_manifest_sha256=sdk_sha, compiler=manifest['compiler'], sdk_input=str(original_sdk))
         sources = {}
         for relative in SOURCES:
             target = out / 'sources' / relative; target.parent.mkdir(parents=True, exist_ok=True)

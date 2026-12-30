@@ -147,7 +147,7 @@ void shot_draw(void* user, gui_canvas* c)
     switch (v->page)
     {
         case CHOOSE:
-            message = gui_text("Save a PNG in ~/Pictures", "保存 PNG 到 ~/Pictures");
+            message = gui_text("Save a PNG in Pictures", "将 PNG 保存到图片文件夹");
             place(v->mode, 16, GUI_CONTENT_Y + 56, w - 32);
             place(v->delay, 16, GUI_CONTENT_Y + 104, w - 32);
             status = gui_text("Print • Alt+Print • Shift+Print", "Print 全屏 • Alt+Print 窗口 • Shift+Print 区域");
@@ -180,13 +180,7 @@ void shot_draw(void* user, gui_canvas* c)
                          : gui_text("Saved in Pictures", "已保存到 Pictures");
             break;
         case FAILED:
-            snprintf(
-                detail,
-                sizeof(detail),
-                gui_text("Could not save (error %d)", "无法保存（错误 %d）"),
-                v->image.error
-            );
-            message = detail;
+            message = gui_text("Cannot save. Check free space and retry.", "无法保存。请检查空间后重试。");
             status = gui_text("The image is still in memory", "图片仍在内存中");
             break;
         case UNAVAILABLE:
@@ -214,6 +208,12 @@ void shot_key(void* user, const gui_key* key)
     struct shot_view* v = user;
     if (!key->pressed || v->dragging)
     {
+        return;
+    }
+    if (v->page == DISCARD)
+    {
+        gui_widget* answers[] = {v->primary, v->secondary};
+        gui_answer_key(&v->ui, key, answers, 2);
         return;
     }
     if (v->page == SELECT_AREA)

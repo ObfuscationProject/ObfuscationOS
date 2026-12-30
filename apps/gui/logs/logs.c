@@ -47,6 +47,10 @@ static int hex_value(const char* text, size_t digits, unsigned long long* value)
 
 size_t logs_decode_line(const char* line, size_t length, char* out, size_t capacity)
 {
+    if (!capacity)
+    {
+        return 0;
+    }
     unsigned long long sequence, ms, pid;
     /* OKLR1 SEQ16 MS16 PID8 UID8 GID8 LEN PAYLOAD #SUM8: the sequence at 6,
      * milliseconds at 23, PID at 40, three decimal length digits at 67 and
@@ -81,7 +85,7 @@ size_t logs_decode_line(const char* line, size_t length, char* out, size_t capac
             gui_text("-- log continues after record #%llu --", "—— 日志从第 %llu 条之后继续 ——"),
             sequence
         );
-        return used > 0 ? (size_t)used : 0;
+        return used > 0 ? strlen(out) : 0;
     }
     size_t at = 0;
     for (size_t index = 0; index < length && at + 1 < capacity; ++index)
@@ -148,6 +152,10 @@ static void rebuild(logs_app* app, int follow)
         app->visible[app->shown++] = i;
     }
     gui_widget* text = app->text;
+    text->empty_text = app->shown ? NULL
+                       : app->line_count
+                           ? gui_text("No matching lines. Esc clears the filter.", "没有匹配行。按 Esc 清除筛选。")
+                           : gui_text("Log is empty. Ctrl+R to reload.", "日志为空。按 Ctrl+R 刷新。");
     text->content_height = app->shown * line_height(app) + 2 * PAD;
     gui_scroll_to(text, follow || !bar->count ? text->content_height : 0);
     if (bar->mode)
@@ -219,11 +227,21 @@ static void load(logs_app* app, const char* data, size_t length, int decode)
 {
     clear_lines(app);
     size_t start = 0;
-    /* A tail read may begin inside a line: drop that partial first line. */
-    if (length >= LOGS_TAIL_BYTES)
+    /* The extra byte is the previous newline or part of a line that started earlier. */
+    if (length > LOGS_TAIL_BYTES)
     {
-        const char* newline = memchr(data, '\n', length);
-        start = newline ? (size_t)(newline - data) + 1 : length;
+        start = length - LOGS_TAIL_BYTES - 1;
+        const char* newline = memchr(data + start, '\n', LOGS_TAIL_BYTES + 1);
+        if (!newline || newline == data + length - 1)
+        {
+            /* A single long line still has a tail. Never interpret a fragment as a record. */
+            start = length - (newline != NULL) - (LINE_BYTES - 1);
+            decode = 0;
+        }
+        else
+        {
+            start = (size_t)(newline - data) + 1;
+        }
     }
     char decoded[LINE_BYTES];
     for (size_t at = start; at < length;)
@@ -232,6 +250,18 @@ static void load(logs_app* app, const char* data, size_t length, int decode)
         size_t line_length = end ? (size_t)(end - (data + at)) : length - at;
         size_t used = decode ? logs_decode_line(data + at, line_length, decoded, sizeof(decoded))
                              : logs_plain_line(data + at, line_length, decoded, sizeof(decoded));
+        /* Keep binary bytes and split UTF-8 sequences out of labels and search. */
+        for (size_t pos = 0; pos < used;)
+        {
+            uint32_t cp;
+            size_t n = gui_utf8_next(decoded + pos, used - pos, &cp);
+            if ((cp >= 127 && cp < 160)
+                || (cp == GUI_REPLACEMENT && (n != 3 || memcmp(decoded + pos, "\xef\xbf\xbd", 3))))
+            {
+                memset(decoded + pos, '.', n);
+            }
+            pos += n;
+        }
         if (app->line_count == LOGS_MAX_LINES)
         {
             free(app->lines[0]);
@@ -273,12 +303,15 @@ static void read_source(void* context)
     for (; r->index < r->source.path_count; ++r->index)
     {
         const char* path = r->source.paths[r->index];
-        r->errors[r->index] = app->io.size(app->io.context, path, &r->size);
+        r->errors[r->index] = app->io.size(app->io.context, path, &r->size, &r->identity);
         if (r->errors[r->index])
         {
             continue;
         }
-        if (r->size == r->previous_size && !strcmp(r->previous, path))
+        const logs_identity *old = &r->previous_identity, *now = &r->identity;
+        if (r->size == r->previous_size && !strcmp(r->previous, path) && old->device == now->device
+            && old->inode == now->inode && old->generation == now->generation && old->seconds == now->seconds
+            && old->nanoseconds == now->nanoseconds)
         {
             return;
         }
@@ -347,8 +380,8 @@ static void refreshed(void* context, int start_error)
         snprintf(
             status,
             sizeof(status),
-            gui_text("Cannot read log (errno %d)", "无法读取日志（错误 %d）"),
-            start_error
+            "%s",
+            gui_text("Cannot read log. Ctrl+R to retry.", "无法读取日志。按 Ctrl+R 重试。")
         );
         set_label(app->status, status);
         unavailable(app, "read", start_error);
@@ -367,9 +400,8 @@ static void refreshed(void* context, int start_error)
             snprintf(
                 status,
                 sizeof(status),
-                gui_text("%s: read failed (errno %d)", "%s：读取失败（错误 %d）"),
-                source->paths[index],
-                error
+                gui_text("%s: read failed. Ctrl+R to retry.", "%s：读取失败。按 Ctrl+R 重试。"),
+                source->label
             );
             set_label(app->status, status);
             unavailable(app, "read", error);
@@ -380,12 +412,13 @@ static void refreshed(void* context, int start_error)
         free(r->data);
         snprintf(app->path, sizeof(app->path), "%s", source->paths[index]);
         app->size = size;
+        app->identity = r->identity;
         app->known_size = 1;
         snprintf(
             status,
             sizeof(status),
             gui_text("%s  %llu bytes  %d lines%s", "%s  %llu 字节  %d 行%s"),
-            app->path,
+            source->label,
             size,
             app->line_count,
             app->follow ? gui_text("  following", "  跟随中") : ""
@@ -405,8 +438,8 @@ static void refreshed(void* context, int start_error)
             sizeof(status),
             "%s",
             gui_text(
-                "Kernel log unavailable: no /dev/kmsg or /proc/kmsg, and /tmp/kernel.log is not readable here",
-                "没有内核日志：没有 /dev/kmsg 和 /proc/kmsg，/tmp/kernel.log 也读不了"
+                "Kernel log unavailable. Choose another source or press Ctrl+R.",
+                "内核日志不可用。请选择其他来源或按 Ctrl+R 重试。"
             )
         );
     }
@@ -415,9 +448,10 @@ static void refreshed(void* context, int start_error)
         snprintf(
             status,
             sizeof(status),
-            r->errors[0] == EACCES ? gui_text("Only the administrator may read %s", "只有管理员能读取 %s")
-                                   : gui_text("%s: not present", "%s：不存在"),
-            source->paths[0]
+            r->errors[0] == EACCES
+                ? gui_text("Only the administrator may read %s", "只有管理员能读取 %s")
+                : gui_text("%s: not present. Choose another source.", "%s：不存在。请选择其他来源。"),
+            source->label
         );
     }
     set_label(app->status, status);
@@ -438,6 +472,7 @@ static void refresh(logs_app* app, int force)
     {
         strcpy(r->previous, app->path);
         r->previous_size = app->size;
+        r->previous_identity = app->identity;
     }
     app->pending = 1;
     gui_io_submit(app->io.queue, (gui_io_work){read_source, refreshed, app});
@@ -476,6 +511,19 @@ static void draw_text(gui_widget* scroll, gui_canvas* canvas, int origin_x, int 
 {
     logs_app* app = user;
     int height = line_height(app), ascent = gui_fontset_ascent(app->fonts);
+    if (!app->shown && app->known_size && !app->error)
+    {
+        const char* hint = scroll->empty_text;
+        gui_draw_text(
+            canvas,
+            app->fonts,
+            origin_x + PAD,
+            origin_y + PAD + ascent,
+            hint,
+            strlen(hint),
+            GUI_TEXT_SECONDARY
+        );
+    }
     int first = (scroll->offset - PAD) / height - 1;
     for (int line = first < 0 ? 0 : first; line < app->shown; ++line)
     {
@@ -550,7 +598,7 @@ int logs_add_file(logs_app* app, const char* path)
 {
     const char* slash = strrchr(path, '/');
     const char* paths[] = {path};
-    if (app->source_count == LOGS_MAX_SOURCES)
+    if (app->source_count == LOGS_MAX_SOURCES || strlen(path) >= LOGS_PATH_MAX)
     {
         return -1;
     }

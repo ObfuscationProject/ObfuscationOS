@@ -1,9 +1,9 @@
 """Hosted tests of the WT3.4 package format and manager (scope=model: no
 guest, the host file system stands in for the durable root).
 
-- tools/okpkg.py: Ed25519 against RFC 8032 vectors (and the `cryptography`
+- tools/oap.py: Ed25519 against RFC 8032 vectors (and the `cryptography`
   module when present), package and index round trips, malformed inputs;
-- lib/okpkg in C (tests/packages/okpkg_cli.c, ASan and UBSan): SHA-512 and
+- lib/oap in C (tests/packages/oap_cli.c, ASan and UBSan): SHA-512 and
   Ed25519 against the Python reference, the same accept/refuse decisions on
   packages, manifests, indexes, versions and paths;
 - apps/pkg built for the host: install, upgrade, rollback, remove, verify,
@@ -26,13 +26,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-import okpkg  # noqa: E402
+import oap  # noqa: E402
 from test_fetch_output import PEER, URL, response  # noqa: E402
 
-LIBRARY = sorted(str(p) for p in (ROOT / "lib/okpkg/src").glob("*.c")) + [str(ROOT / "lib/netproto/src/sha256.c")]
+LIBRARY = sorted(str(p) for p in (ROOT / "lib/oap/src").glob("*.c")) + [str(ROOT / "lib/netproto/src/sha256.c")]
 FLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wconversion",
          "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
-         "-I" + str(ROOT / "lib/okpkg/include"), "-I" + str(ROOT / "lib/netproto/include")]
+         "-I" + str(ROOT / "lib/oap/include"), "-I" + str(ROOT / "lib/netproto/include")]
 ARCH = "x86_64"
 
 # RFC 8032 section 7.1, tests 1-3: secret, public, message, signature.
@@ -68,10 +68,10 @@ class PythonFormat(unittest.TestCase):
     def test_rfc8032_vectors(self):
         for secret, public, message, signature in RFC8032:
             secret, message = bytes.fromhex(secret), bytes.fromhex(message)
-            self.assertEqual(okpkg.public_key(secret).hex(), public)
-            self.assertEqual(okpkg.sign(secret, message).hex(), signature)
-            self.assertTrue(okpkg.verify(bytes.fromhex(public), message, bytes.fromhex(signature)))
-            self.assertFalse(okpkg.verify(bytes.fromhex(public), message + b"x", bytes.fromhex(signature)))
+            self.assertEqual(oap.public_key(secret).hex(), public)
+            self.assertEqual(oap.sign(secret, message).hex(), signature)
+            self.assertTrue(oap.verify(bytes.fromhex(public), message, bytes.fromhex(signature)))
+            self.assertFalse(oap.verify(bytes.fromhex(public), message + b"x", bytes.fromhex(signature)))
 
     def test_against_cryptography_module(self):
         try:
@@ -82,21 +82,21 @@ class PythonFormat(unittest.TestCase):
         for size in (0, 1, 63, 64, 200, 1000):
             secret = bytes(rng.randrange(256) for _ in range(32))
             message = bytes(rng.randrange(256) for _ in range(size))
-            self.assertEqual(okpkg.sign(secret, message), Ed25519PrivateKey.from_private_bytes(secret).sign(message))
+            self.assertEqual(oap.sign(secret, message), Ed25519PrivateKey.from_private_bytes(secret).sign(message))
 
     def test_non_canonical_s_is_refused(self):
         secret, public, message, signature = RFC8032[1]
         signature = bytes.fromhex(signature)
-        s = int.from_bytes(signature[32:], "little") + okpkg._L
+        s = int.from_bytes(signature[32:], "little") + oap._L
         forged = signature[:32] + s.to_bytes(32, "little")
-        self.assertFalse(okpkg.verify(bytes.fromhex(public), bytes.fromhex(message), forged))
+        self.assertFalse(oap.verify(bytes.fromhex(public), bytes.fromhex(message), forged))
 
     def test_package_round_trip(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = make_tree(Path(temp) / "t", {"bin/tool": "x", "share/tool/data": "y" * 5000},
                              {"bin/alias": "tool"})
-            blob = okpkg.pack("tool", "1.2.3-4", ARCH, "store", tree, ["bin/tool", "bin/alias"], "a tool")
-            info = okpkg.parse(blob)
+            blob = oap.pack("tool", "1.2.3-4", ARCH, "store", tree, ["bin/tool", "bin/alias"], "a tool")
+            info = oap.parse(blob)
             self.assertEqual((info["name"], info["version"], info["summary"]), ("tool", "1.2.3-4", "a tool"))
             self.assertEqual(info["exports"], ["bin/tool", "bin/alias"])
             self.assertEqual([e["path"] for e in info["entries"]],
@@ -119,9 +119,9 @@ class PythonFormat(unittest.TestCase):
             tree = make_tree(Path(temp) / "t", {"bin/draw": "x", path: text, "share/icons/paint.png": png(64)})
 
             def pack():
-                return okpkg.pack("paint", "1", ARCH, "store", tree, ["bin/draw"])
+                return oap.pack("paint", "1", ARCH, "store", tree, ["bin/draw"])
 
-            self.assertEqual(okpkg.parse(pack())["exports"], ["bin/draw"])
+            self.assertEqual(oap.parse(pack())["exports"], ["bin/draw"])
             for bad in (text.replace("paint", "files"), text.replace("/usr/pkg/bin/draw", "/bin/sh"),
                         text.replace("draw", "draw2"), text.replace("NAME_ZH=画图", "NAME_KEY=pkg"),
                         text.replace("Paint", ""), text.replace("9", "1000"), text + "NAME_KEY=files",
@@ -150,20 +150,20 @@ class PythonFormat(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             tree = make_tree(Path(temp) / "t", {"bin/tool": "x"}, {"bin/out": "../../etc"})
             with self.assertRaisesRegex(ValueError, "stay inside"):
-                okpkg.pack("tool", "1.0", ARCH, "store", tree, [])
+                oap.pack("tool", "1.0", ARCH, "store", tree, [])
             os.unlink(tree / "bin/out")
             (tree / "bin/tool").chmod(0o4755)
             with self.assertRaisesRegex(ValueError, "file mode"):
-                okpkg.pack("tool", "1.0", ARCH, "store", tree, [])
+                oap.pack("tool", "1.0", ARCH, "store", tree, [])
             (tree / "bin/tool").chmod(0o755)
             for name, version, export in (("Tool", "1.0", []), ("tool", "1.x", []), ("tool", "1.0", ["share/x"])):
                 with self.assertRaises(ValueError):
-                    okpkg.pack(name, version, ARCH, "store", tree, export)
+                    oap.pack(name, version, ARCH, "store", tree, export)
             with self.assertRaises(ValueError):
-                okpkg.pack("tool", "1.0", ARCH, "system", tree, ["bin/tool"])
+                oap.pack("tool", "1.0", ARCH, "system", tree, ["bin/tool"])
             (tree / ("x" * 32)).write_text("long")
             with self.assertRaisesRegex(ValueError, "component"):
-                okpkg.pack("tool", "1.0", ARCH, "store", tree, [])
+                oap.pack("tool", "1.0", ARCH, "store", tree, [])
 
     def test_guest_bounds_before_signing(self):
         from unittest.mock import patch
@@ -171,32 +171,32 @@ class PythonFormat(unittest.TestCase):
             repo = Path(temp)
             cmd = "bin/" + "x" * 25
             tree = make_tree(repo / "tree", {cmd: "x"})
-            for name, version, exports in (("a" * 24, "1", []), ("a", "1", [cmd]),
+            for name, version, exports in (("a" * 24, "1.0", []), ("a", "1", [cmd]),
                                             ("a", "12345.12345.12345.12345-1", [])):
                 with self.assertRaises(ValueError):
-                    okpkg.pack(name, version, ARCH, "store", tree, exports)
-            path = repo / "a-1.okpkg"
-            path.write_bytes(okpkg.pack("a", "1", ARCH, "store", tree, []))
-            with patch.object(okpkg, "admit_bytes", side_effect=ValueError("guest rejection")), \
-                    patch.object(okpkg, "sign") as sign:
+                    oap.pack(name, version, ARCH, "store", tree, exports)
+            path = repo / "a-1.oap"
+            path.write_bytes(oap.pack("a", "1", ARCH, "store", tree, []))
+            with patch.object(oap, "admit_bytes", side_effect=ValueError("guest rejection")), \
+                    patch.object(oap, "sign") as sign:
                 with self.assertRaisesRegex(ValueError, "guest rejection"):
-                    okpkg.write_index(repo, ARCH, 1, bytes(32))
+                    oap.write_index(repo, ARCH, 1, bytes(32))
                 sign.assert_not_called()
             with (tree / cmd).open("wb") as f:
-                f.truncate(okpkg.PAYLOAD_MAX + 1024 * 1024)
+                f.truncate(oap.PAYLOAD_MAX + 1024 * 1024)
             with self.assertRaisesRegex(ValueError, "payload"):
-                okpkg.pack("a", "1", ARCH, "store", tree, [])
+                oap.pack("a", "1", ARCH, "store", tree, [])
             for i in range(128):
-                (repo / f"p{i}-1.okpkg").touch()
+                (repo / f"p{i}-1.oap").touch()
             with self.assertRaisesRegex(ValueError, "rows"):
-                okpkg.write_index(repo, ARCH, 1, bytes(32))
+                oap.write_index(repo, ARCH, 1, bytes(32))
             self.assertFalse((repo / "INDEX.sig").exists())
 
     def test_version_order(self):
         ordered = ["0.9", "1.0", "1.0-1", "1.0.1", "1.2", "1.10", "2", "2.0.0.1", "10.0"]
         for a, b in zip(ordered, ordered[1:]):
-            self.assertLess(okpkg.version_key(a), okpkg.version_key(b), (a, b))
-        self.assertEqual(okpkg.version_key("1.0"), okpkg.version_key("1.0.0"))
+            self.assertLess(oap.version_key(a), oap.version_key(b), (a, b))
+        self.assertEqual(oap.version_key("1.0"), oap.version_key("1.0.0"))
 
 
 def build_repo(base: Path, secret: bytes, serial: int, versions: dict[str, dict], name: str = "greet",
@@ -205,9 +205,9 @@ def build_repo(base: Path, secret: bytes, serial: int, versions: dict[str, dict]
     repo.mkdir(parents=True)
     for version, spec in versions.items():
         tree = make_tree(base.parent / f"tree-{repo.name}-{name}-{version}", spec["files"], spec.get("links"))
-        blob = okpkg.pack(name, version, arch, spec.get("layout", "store"), tree, spec.get("exports", []))
-        (repo / okpkg.package_filename(name, version)).write_bytes(blob)
-    okpkg.write_index(repo, arch, serial, secret)
+        blob = oap.pack(name, version, arch, spec.get("layout", "store"), tree, spec.get("exports", []))
+        (repo / oap.package_filename(name, version)).write_bytes(blob)
+    oap.write_index(repo, arch, serial, secret)
     return repo
 
 
@@ -223,22 +223,22 @@ GREET = {
 class HostedPackages(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory(prefix="okpkg-")
+        cls.temp = tempfile.TemporaryDirectory(prefix="oap-")
         base = Path(cls.temp.name)
-        cls.cli_path = base / "okpkg_cli"
+        cls.cli_path = base / "oap_cli"
         cls.pkg = base / "pkg"
-        subprocess.run(["cc", *FLAGS, *LIBRARY, str(ROOT / "tests/packages/okpkg_cli.c"), "-o", str(cls.cli_path)],
+        subprocess.run(["cc", *FLAGS, *LIBRARY, str(ROOT / "tests/packages/oap_cli.c"), "-o", str(cls.cli_path)],
                        check=True)
         import build_packages
-        subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *build_packages.library_sources(), *PEER, "-U_FORTIFY_SOURCE", str(ROOT / "apps/pkg/pkg.c"),
+        subprocess.run(["cc", *FLAGS, f'-DOAP_ARCH="{ARCH}"', *build_packages.library_sources(), *PEER, "-U_FORTIFY_SOURCE", str(ROOT / "apps/pkg/pkg.c"),
                         str(ROOT / "tests/packages/io_faults.c"), str(ROOT / "tests/packages/cuts.c"),
                         "-Wl,--wrap=clock_gettime,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkdtemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=link,--wrap=rename",
                         "-Wl,--wrap=lstat,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
-        cls.public = okpkg.public_key(cls.secret)
+        cls.public = oap.public_key(cls.secret)
         cls.keys = base / "keys"
         cls.keys.mkdir()
-        (cls.keys / f"{okpkg.key_id(cls.public)}.pub").write_text(cls.public.hex() + "\n")
+        (cls.keys / f"{oap.key_id(cls.public)}.pub").write_text(cls.public.hex() + "\n")
         cls.repo1 = build_repo(base / "repo1", cls.secret, 1, {"1.0": GREET["1.0"]})
         cls.repo2 = build_repo(base / "repo2", cls.secret, 2, GREET)
         cls.repo3 = build_repo(base / "repo3", cls.secret, 3, {**GREET, "3.0": GREET["1.0"]})
@@ -285,13 +285,13 @@ class HostedPackages(unittest.TestCase):
 
     def pending(self):
         path = self.root / "var/pkg/txn"
-        return path.exists() and not path.read_bytes().startswith(b"OKPKGTXN 2\n-")
+        return path.exists() and not path.read_bytes().startswith(b"OAPTXN 2\n-")
 
     def assert_consistent(self):
         """No transaction left, no staging trees, verify passes, exports follow cur."""
         self.assertFalse(self.pending())
         cur, prev, exports, versions = self.state()
-        self.assertFalse([v for v in versions if not okpkg.VERSION.fullmatch(v)], versions)
+        self.assertFalse([v for v in versions if not oap.VERSION.fullmatch(v)], versions)
         self.assertEqual(sorted(v for v in (cur, prev) if v), versions)
         if cur:
             expected = sorted(e[4:] for e in GREET[cur]["exports"]) if cur in GREET else ["greet"]
@@ -301,7 +301,7 @@ class HostedPackages(unittest.TestCase):
                                  f"../../../var/pkg/store/greet/cur/files/bin/{name}")
             self.assertIn("result=ok", self.run_pkg("verify").stdout)
 
-    # lib/okpkg -------------------------------------------------------------------
+    # lib/oap -------------------------------------------------------------------
 
     def test_sha512_matches_hashlib(self):
         rng = random.Random(1)
@@ -320,7 +320,7 @@ class HostedPackages(unittest.TestCase):
         for size in (0, 5, 100, 4096):
             secret = bytes(rng.randrange(256) for _ in range(32))
             message = bytes(rng.randrange(256) for _ in range(size))
-            public, signature = okpkg.public_key(secret), okpkg.sign(secret, message)
+            public, signature = oap.public_key(secret), oap.sign(secret, message)
             path = self.work / "m"
             path.write_bytes(message)
             self.assertEqual(self.cli("verify", public.hex(), signature.hex(), path), "valid")
@@ -331,7 +331,7 @@ class HostedPackages(unittest.TestCase):
             if size:
                 path.write_bytes(message[:-1] + bytes([message[-1] ^ 1]))
                 self.assertEqual(self.cli("verify", public.hex(), signature.hex(), path), "invalid")
-            s = int.from_bytes(signature[32:], "little") + okpkg._L
+            s = int.from_bytes(signature[32:], "little") + oap._L
             if s < 2 ** 256:
                 path.write_bytes(message)
                 forged = signature[:32] + s.to_bytes(32, "little")
@@ -349,33 +349,33 @@ class HostedPackages(unittest.TestCase):
             tree = make_tree(self.work / str(i), {"bin/real": "#!/bin/sh\necho real\n"}, links)
             (tree / "bin/real").chmod(mode)
             args = ("tool", "1", ARCH, "store", tree)
-            raw = okpkg.pack(*args, [])
+            raw = oap.pack(*args, [])
             _, _, rest = raw.split(b"\n", 2)
             text, payload = rest.split(b"end\n", 1)
             text += b"export bin/alias\nend\n"
-            blob = okpkg.MAGIC + f"manifest {len(text)}\n".encode() + text + payload
-            path = self.work / "tool-1.okpkg"
+            blob = oap.MAGIC + f"manifest {len(text)}\n".encode() + text + payload
+            path = self.work / "tool-1.oap"
             path.write_bytes(blob)
             if valid:
-                self.assertEqual(okpkg.pack(*args, ["bin/alias"]), blob)
-                self.assertEqual(okpkg.parse(blob)["exports"], ["bin/alias"])
+                self.assertEqual(oap.pack(*args, ["bin/alias"]), blob)
+                self.assertEqual(oap.parse(blob)["exports"], ["bin/alias"])
             else:
                 with self.assertRaises(ValueError):
-                    okpkg.pack(*args, ["bin/alias"])
+                    oap.pack(*args, ["bin/alias"])
                 with self.assertRaises(ValueError):
-                    okpkg.parse(blob)
+                    oap.parse(blob)
             self.assertEqual(self.cli("package", path).startswith("ok "), valid, (target, mode))
 
     def test_parsers_agree_with_reference(self):
-        good = (self.repo2 / "greet-2.0.okpkg").read_bytes()
-        self.assertEqual(self.cli("package", self.repo2 / "greet-2.0.okpkg"), "ok greet 2.0 6 2")
+        good = (self.repo2 / "greet-2.0.oap").read_bytes()
+        self.assertEqual(self.cli("package", self.repo2 / "greet-2.0.oap"), "ok greet 2.0 6 2")
         manifest_end = good.index(b"end\n") + 4
-        header = good.index(b"\n", len(okpkg.MAGIC)) + 1
+        header = good.index(b"\n", len(oap.MAGIC)) + 1
         text = good[header:manifest_end].decode()
 
         def variant(new_text: str, payload: bytes = None) -> bytes:
             body = new_text.encode()
-            return okpkg.MAGIC + f"manifest {len(body)}\n".encode() + body + (good[manifest_end:] if payload is None else payload)
+            return oap.MAGIC + f"manifest {len(body)}\n".encode() + body + (good[manifest_end:] if payload is None else payload)
         cases = {
             "truncated payload": variant(text, good[manifest_end:-1]),
             "extra payload": variant(text, good[manifest_end:] + b"x"),
@@ -389,19 +389,19 @@ class HostedPackages(unittest.TestCase):
             "no end": variant(text.replace("end\n", "")),
             "duplicate": variant(text.replace("dir share 0755\n", "dir share 0755\ndir share 0755\n")),
             "missing parent": variant(text.replace("dir share/greet 0755\n", "")),
-            "bad magic": b"OKPKG 2\n" + good[len(okpkg.MAGIC):],
+            "bad magic": b"OAP 2\n" + good[len(oap.MAGIC):],
         }
         for label, blob in cases.items():
-            path = self.work / "bad.okpkg"
+            path = self.work / "bad.oap"
             path.write_bytes(blob)
             with self.assertRaises(ValueError, msg=label):
-                okpkg.parse(blob)
+                oap.parse(blob)
             self.assertTrue(self.cli("package", path).startswith("error "), label)
         index = (self.repo2 / "INDEX").read_text()
         (self.work / "INDEX").write_text(index)
         self.assertEqual(self.cli("index", self.work / "INDEX"), f"ok {ARCH} 2 2")
         for label, bad in {"serial 0": index.replace("serial 2", "serial 0"),
-                           "file name": index.replace("greet-2.0.okpkg", "other.okpkg"),
+                           "file name": index.replace("greet-2.0.oap", "other.oap"),
                            "duplicate": index.replace("end\n", index.splitlines()[3] + "\nend\n"),
                            "no end": index.replace("end\n", "")}.items():
             (self.work / "INDEX").write_text(bad)
@@ -415,16 +415,16 @@ class HostedPackages(unittest.TestCase):
         self.assertEqual(self.cli("vercmp", "1.0", "1.0.0"), "0")
         for version in ("1", "1.2.3.4-5", "99999.0"):
             self.assertEqual(self.cli("check-version", version), "valid")
-            self.assertTrue(okpkg.VERSION.fullmatch(version))
+            self.assertTrue(oap.VERSION.fullmatch(version))
         for version in ("", "1.", ".1", "1.2.3.4.5", "1-", "a", "123456", "1-12345"):
             self.assertEqual(self.cli("check-version", version), "invalid", version)
-            self.assertFalse(okpkg.VERSION.fullmatch(version))
+            self.assertFalse(oap.VERSION.fullmatch(version))
         for path in ("a", "a/b.c", "x" * 31):
             self.assertEqual(self.cli("check-path", path), "valid")
         for path in ("/a", "a/", "a//b", "a/./b", "../a", "x" * 32, "a b", "a\\b"):
             self.assertEqual(self.cli("check-path", path), "invalid", path)
             with self.assertRaises(ValueError):
-                okpkg.check_path(path)
+                oap.check_path(path)
         self.assertEqual(self.cli("check-name", "lib-c++_2"), "valid")
         for name in ("", "Upper", "-x", "x" * 25):
             self.assertEqual(self.cli("check-name", name), "invalid")
@@ -481,7 +481,7 @@ class HostedPackages(unittest.TestCase):
             self.run_pkg("upgrade", repo=self.repo2)
             store = self.root / "var/pkg/store/greet"
             txn = self.root / "var/pkg/txn"
-            record = ("OKPKGTXN 1\nop remove\nname greet\nfrom 2.0\nto -\n"
+            record = ("OAPTXN 1\nop remove\nname greet\nfrom 2.0\nto -\n"
                       "prev-before -\nprev-after -\nfresh 0\nend\n")
             txn.write_bytes(record.replace("TXN 1\n", "TXN 2\n+").encode().ljust(256, b"\0"))
             self.run_pkg("recover", ok=False)
@@ -501,8 +501,8 @@ class HostedPackages(unittest.TestCase):
         (tree / "private").chmod(0o600)
         repo = self.work / "repo"
         repo.mkdir()
-        (repo / "tool-1.okpkg").write_bytes(okpkg.pack("tool", "1", ARCH, "store", tree, []))
-        okpkg.write_index(repo, ARCH, 1, self.secret)
+        (repo / "tool-1.oap").write_bytes(oap.pack("tool", "1", ARCH, "store", tree, []))
+        oap.write_index(repo, ARCH, 1, self.secret)
         self.run_pkg("install", "tool", repo=repo)
         self.run_pkg("verify", "tool")
         for args, records in ((("tool",), False), ((), True)):
@@ -515,6 +515,12 @@ class HostedPackages(unittest.TestCase):
             self.assertNotIn("differ", result.stderr)
             if records:
                 self.assertIn("checked=1 result=unreadable", result.stdout)
+        # An ordinary user reads without the lock of the package state.
+        for records in (False, True):
+            result = self.run_pkg("verify", ok=False, records=records, PKG_UNREADABLE="/files/private",
+                                  PKG_UNPRIVILEGED="1")
+            self.assertEqual(result.returncode, 3)
+            self.assertIn("unreadable", result.stdout)
         (self.root / "var/pkg/store/tool/1/files/visible").write_text("no")
         result = self.run_pkg("verify", ok=False, PKG_UNREADABLE="/files/private")
         self.assertEqual(result.returncode, 1)
@@ -543,16 +549,16 @@ class HostedPackages(unittest.TestCase):
         tree = make_tree(self.work / "tree", {"tools/cmd": "cmd"}, {"bin": "tools"})
         (tree / "tools/cmd").chmod(0o755)
         args = ("tool", "1", ARCH, "store", tree)
-        raw = okpkg.pack(*args, [])
+        raw = oap.pack(*args, [])
         _, _, rest = raw.split(b"\n", 2)
         text, payload = rest.split(b"end\n", 1)
         text += b"export bin/cmd\nend\n"
-        blob = okpkg.MAGIC + f"manifest {len(text)}\n".encode() + text + payload
+        blob = oap.MAGIC + f"manifest {len(text)}\n".encode() + text + payload
         with self.assertRaises(ValueError):
-            okpkg.pack(*args, ["bin/cmd"])
+            oap.pack(*args, ["bin/cmd"])
         with self.assertRaises(ValueError):
-            okpkg.parse(blob)
-        path = self.work / "tool-1.okpkg"
+            oap.parse(blob)
+        path = self.work / "tool-1.oap"
         path.write_bytes(blob)
         self.assertIn("error", self.cli("package", path))
 
@@ -1085,15 +1091,15 @@ class HostedPackages(unittest.TestCase):
     def test_sticky_and_exact_modes(self):
         tree = make_tree(self.work / "tree", {"bin/mode": "test"})
         (tree / "bin").chmod(0o1777)
-        system = okpkg.pack("mode", "1", ARCH, "system", tree, [])
-        self.assertEqual(okpkg.parse(system)["entries"][0]["mode"], 0o1777)
+        system = oap.pack("mode", "1", ARCH, "system", tree, [])
+        self.assertEqual(oap.parse(system)["entries"][0]["mode"], 0o1777)
         with self.assertRaises(ValueError):
-            okpkg.pack("mode", "1", ARCH, "store", tree, [])
+            oap.pack("mode", "1", ARCH, "store", tree, [])
         (tree / "bin").chmod(0o755)
-        bad = okpkg.pack("mode", "1", ARCH, "store", tree, []).replace(b"dir bin 0755", b"dir bin 1777")
+        bad = oap.pack("mode", "1", ARCH, "store", tree, []).replace(b"dir bin 0755", b"dir bin 1777")
         with self.assertRaises(ValueError):
-            okpkg.parse(bad)
-        archive = self.work / "mode-1.okpkg"
+            oap.parse(bad)
+        archive = self.work / "mode-1.oap"
         archive.write_bytes(bad)
         self.assertIn("error", self.cli("package", archive))
 
@@ -1129,7 +1135,7 @@ class HostedPackages(unittest.TestCase):
         changed = build_repo(self.work / "changed", self.secret, 4, {"1.0": GREET["2.0"]})
         for repo in (self.repo2, changed):
             for path in repo.iterdir():
-                if repo == changed or path.suffix != ".okpkg":
+                if repo == changed or path.suffix != ".oap":
                     (peer / path.name).write_bytes(response(path.read_bytes()))
             self.run_pkg("install", "greet=1.0", repo=URL, HTTP_PEER=str(peer), ok=False)
             self.assertEqual((self.root / "var/pkg/serial").read_bytes(), b"1\n")
@@ -1194,7 +1200,7 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("remove", "greet")
         self.run_pkg("install", "greet")
         serve(self.repo2)
-        archive = peer / "greet-2.0.okpkg"
+        archive = peer / "greet-2.0.oap"
         for payload in (b"short", b"x" * 5000, bytes((self.repo2 / archive.name).stat().st_size)):
             archive.write_bytes(response(payload))
             self.run_pkg("upgrade", repo=URL, HTTP_PEER=str(peer), ok=False)
@@ -1246,16 +1252,16 @@ class HostedPackages(unittest.TestCase):
             if repo == self.repo1:
                 self.run_pkg("install", "greet", HTTP_PEER=str(peer))
                 self.run_pkg("remove", "greet")
-                legacy = self.root / "var/pkg/cache/1/greet-1.0.okpkg"
+                legacy = self.root / "var/pkg/cache/1/greet-1.0.oap"
                 copy = legacy.stat().st_ino
                 legacy.chmod(0o600)
         self.run_pkg("install", "greet=1.0")
         self.assertEqual(self.greet(), "1.0")
         from package_cuts import image, restore
         cache = self.root / "var/pkg/cache"
-        self.assertEqual((cache / "2/greet-1.0.okpkg").stat().st_ino, copy)  # No room for two copies needed.
+        self.assertEqual((cache / "2/greet-1.0.oap").stat().st_ino, copy)  # No room for two copies needed.
         self.assertFalse((cache / "1").exists())
-        archive = cache / "2/greet-1.0.okpkg"
+        archive = cache / "2/greet-1.0.oap"
         self.assertEqual(archive.stat().st_mode & 0o777, 0o644)
         # Stat can fail on fragmented files. A damaged download is only a lost copy.
         for damage in (None, "data", "directory"):
@@ -1280,11 +1286,11 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
         mirror = URL.replace("192.0.2.1", "192.0.2.2")
         rotated = bytes(range(1, 33))
-        public = okpkg.public_key(rotated)
-        (keys / f"{okpkg.key_id(public)}.pub").write_text(public.hex() + "\n")
+        public = oap.public_key(rotated)
+        (keys / f"{oap.key_id(public)}.pub").write_text(public.hex() + "\n")
         other = self.work / "other"
         shutil.copytree(self.repo1, other)
-        okpkg.write_index(other, ARCH, 1, rotated)
+        oap.write_index(other, ARCH, 1, rotated)
         signature = (other / "INDEX.sig").read_bytes()
         (peer / "INDEX.sig").write_bytes(response(signature))
         self.run_pkg("update", repo=mirror, keys=keys, HTTP_PEER=str(peer), PKG_SYNC="io", ok=False)
@@ -1292,7 +1298,7 @@ class HostedPackages(unittest.TestCase):
         snapshot = self.root / "var/pkg/cache/1"
         self.assertEqual((snapshot / "origin").read_text(), mirror)
         self.assertEqual((snapshot / "INDEX.sig").read_bytes(), signature)
-        (keys / f"{okpkg.key_id(self.public)}.pub").unlink()
+        (keys / f"{oap.key_id(self.public)}.pub").unlink()
         self.run_pkg("install", "greet", keys=keys, HTTP_PEER=str(peer))
 
     def test_local_to_http_identity(self):
@@ -1328,7 +1334,7 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("update", HTTP_PEER=str(peer))
         self.run_pkg("install", "greet", HTTP_PEER=str(peer))
         self.run_pkg("remove", "greet")
-        cached = self.root / "var/pkg/cache/2/greet-2.0.okpkg"
+        cached = self.root / "var/pkg/cache/2/greet-2.0.oap"
         cached.write_bytes(b"damaged")
         self.run_pkg("install", "greet", HTTP_PEER=str(peer))
         self.assertEqual(cached.read_bytes(), (self.repo2 / cached.name).read_bytes())
@@ -1399,14 +1405,14 @@ class HostedPackages(unittest.TestCase):
             args = (name, version, ARCH, "store", tree, [f"bin/{name}"])
             if legacy:
                 with self.assertRaisesRegex(ValueError, "launcher"):
-                    okpkg.pack(*args)
+                    oap.pack(*args)
                 # Model an archive from before the packer's launcher checks.
-                with patch.object(okpkg, "admit_bytes"):
-                    blob = okpkg.pack(*args)
+                with patch.object(oap, "admit_bytes"):
+                    blob = oap.pack(*args)
             else:
-                blob = okpkg.pack(*args)
-            (repo / okpkg.package_filename(name, version)).write_bytes(blob)
-        okpkg.write_index(repo, ARCH, 1, self.secret)
+                blob = oap.pack(*args)
+            (repo / oap.package_filename(name, version)).write_bytes(blob)
+        oap.write_index(repo, ARCH, 1, self.secret)
         return repo
 
     def test_upstream_desktop_files(self):
@@ -1549,7 +1555,7 @@ class HostedPackages(unittest.TestCase):
             line, = [line for line in listing.splitlines() if line.startswith(f"OK_PKG_ITEM kind={kind} ")]
             return dict(field.split("=", 1) for field in line.split()[1:])
 
-        archive = (self.repo1 / "greet-1.0.okpkg").read_bytes()
+        archive = (self.repo1 / "greet-1.0.oap").read_bytes()
         _, header, rest = archive.split(b"\n", 2)
         digest = hashlib.sha256(rest[:int(header.split()[1])]).hexdigest()
         labels = self.root / "etc/pkg/licenses"
@@ -1588,9 +1594,9 @@ class HostedPackages(unittest.TestCase):
         for name in ("edit", "viewer", "tools"):
             for version in ("1", "2"):
                 tree = make_tree(self.work / (name + version), {"bin/" + name: version, "share/licenses/NOTICE": "text"})
-                blob = okpkg.pack(name, version, ARCH, "store", tree, ["bin/" + name], "Tool = " + name)
-                (repo / okpkg.package_filename(name, version)).write_bytes(blob)
-        okpkg.write_index(repo, ARCH, 1, self.secret)
+                blob = oap.pack(name, version, ARCH, "store", tree, ["bin/" + name], "Tool = " + name)
+                (repo / oap.package_filename(name, version)).write_bytes(blob)
+        oap.write_index(repo, ARCH, 1, self.secret)
         for name in ("edit", "viewer"):
             self.run_pkg("install", name + "=1", repo=repo)
         catalog = self.run_pkg("catalog", repo=repo).stdout
@@ -1613,7 +1619,7 @@ class HostedPackages(unittest.TestCase):
         self.assertIn("OK_PKG_SOURCE download=33280 space=66560", listing)
         refreshed = self.run_pkg("apply", "update", "index", HTTP_PEER=str(peer))
         self.assertIn("OK_PKG op=update serial=1", refreshed.stdout)
-        self.assertIn(f"download={(self.repo1 / 'greet-1.0.okpkg').stat().st_size}", listing)
+        self.assertIn(f"download={(self.repo1 / 'greet-1.0.oap').stat().st_size}", listing)
         token = listing.split("token=")[1].split()[0]
         failed = self.run_pkg("apply", "install", token, HTTP_PEER=str(peer), HTTP_DELAY="60", ok=False)
         self.assertIn("reason=network", failed.stdout)
@@ -1622,7 +1628,7 @@ class HostedPackages(unittest.TestCase):
         cached = self.run_pkg("catalog", PKG_UNPRIVILEGED="1").stdout
         self.assertIn("download=0", cached)
         self.assertIn("OK_PKG_ADD command=greet", cached)
-        archive = self.root / "var/pkg/cache/1/greet-1.0.okpkg"
+        archive = self.root / "var/pkg/cache/1/greet-1.0.oap"
         archive.chmod(0o600)
         self.run_pkg("catalog")
         self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
@@ -1648,7 +1654,7 @@ class HostedPackages(unittest.TestCase):
         cached = self.run_pkg("catalog", PKG_UNPRIVILEGED="1").stdout
         self.assertIn("download=0", cached)
         self.assertIn("OK_PKG_ADD command=greet", cached)
-        (self.root / "var/pkg/cache/2/greet-1.0.okpkg").unlink()
+        (self.root / "var/pkg/cache/2/greet-1.0.oap").unlink()
         refused = self.run_pkg("apply", "install", cached.split("token=")[1].split()[0], HTTP_PEER=str(peer), ok=False)
         self.assertIn("reason=changed", refused.stdout)
 
@@ -1690,9 +1696,9 @@ class HostedPackages(unittest.TestCase):
         refused("install", "greet", repo=bad_sig, message="index signature does not verify")
         bad_hash = self.work / "badhash"
         shutil.copytree(self.repo2, bad_hash)
-        blob = bytearray((bad_hash / "greet-2.0.okpkg").read_bytes())
+        blob = bytearray((bad_hash / "greet-2.0.oap").read_bytes())
         blob[-1] ^= 1
-        (bad_hash / "greet-2.0.okpkg").write_bytes(bytes(blob))
+        (bad_hash / "greet-2.0.oap").write_bytes(bytes(blob))
         refused("install", "greet=2.0", repo=bad_hash, message="differs from the signed index")
         other = self.work / "otherkeys"
         other.mkdir()
@@ -1776,7 +1782,7 @@ class HostedPackages(unittest.TestCase):
         self.assertEqual((self.root / "tmp").stat().st_mode & 0o7777, 0o1777)
         self.assertEqual((self.root / "etc/accounts.db").stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.root / "bin/pkg").read_bytes(), (build / "stage/bin/pkg").read_bytes())
-        self.assertTrue((self.root / f"etc/pkg/keys/{okpkg.key_id(okpkg.public_key(secret))}.pub").is_file())
+        self.assertTrue((self.root / f"etc/pkg/keys/{oap.key_id(oap.public_key(secret))}.pub").is_file())
         self.assertFalse((self.root / "srv").exists())
         listing = self.run_pkg("list").stdout
         self.assertIn("name=base version=0.1.0 previous=- layout=system", listing)
@@ -1790,8 +1796,8 @@ class HostedPackages(unittest.TestCase):
         (tree / "tmp").chmod(0o1777)
         repo = self.work / "system"
         repo.mkdir()
-        (repo / "base-1.okpkg").write_bytes(okpkg.pack("base", "1", ARCH, "system", tree, []))
-        okpkg.write_index(repo, ARCH, 1, self.secret)
+        (repo / "base-1.oap").write_bytes(oap.pack("base", "1", ARCH, "system", tree, []))
+        oap.write_index(repo, ARCH, 1, self.secret)
         for entry in ("unrelated", "init", "tmp", "link", "nonempty", "mode", "read"):
             restore(self.root, ())
             lost = self.root / "lost+found"
@@ -1816,9 +1822,9 @@ class HostedPackages(unittest.TestCase):
         tree = {"init": "init", "bin/sh": "shell", "etc/os-release": "NAME=test\n"}
         system = build_repo(self.work / "system", self.secret, 4,
                             {"0.1.0": {"files": tree, "layout": "system"}}, name="base")
-        greet = system / "greet-1.0.okpkg"
-        shutil.copyfile(self.repo1 / "greet-1.0.okpkg", greet)
-        okpkg.write_index(system, ARCH, 4, self.secret)
+        greet = system / "greet-1.0.oap"
+        shutil.copyfile(self.repo1 / "greet-1.0.oap", greet)
+        oap.write_index(system, ARCH, 4, self.secret)
         self.run_pkg("install", "greet", repo=system, ok=True)  # store packages still install normally
         shutil.rmtree(self.root)
         self.root.mkdir()
@@ -1853,15 +1859,15 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     (build / "packages").mkdir()
     (build / "key").mkdir()
     (build / "key/signing.key").write_text(secret.hex() + "\n")
-    public = okpkg.public_key(secret)
+    public = oap.public_key(secret)
     from musl_source import inspect_elf
     (build / "stage/bin/pkg").write_bytes(minimal_exec())
-    (build / f"stage/etc/pkg/keys/{okpkg.key_id(public)}.pub").write_text(public.hex() + "\n")
+    (build / f"stage/etc/pkg/keys/{oap.key_id(public)}.pub").write_text(public.hex() + "\n")
     packages = {}
     for version, spec in GREET.items():
         tree = make_tree(base / f"greet-{version}", spec["files"], spec.get("links"))
-        path = build / "packages" / okpkg.package_filename("greet", version)
-        path.write_bytes(okpkg.pack("greet", version, ARCH, "store", tree, spec["exports"]))
+        path = build / "packages" / oap.package_filename("greet", version)
+        path.write_bytes(oap.pack("greet", version, ARCH, "store", tree, spec["exports"]))
         packages[f"greet-{version}"] = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                                         "exports": spec["exports"]}
     files = {p.relative_to(build).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -1869,7 +1875,7 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     manifest = {**build_packages.build_inputs(), "schema_version": 1, "name": "packages", "architecture": ARCH, "mode": "debug",
                 "elf": {"pkg": inspect_elf(build / "stage/bin/pkg", ARCH)},
                 "status": "built-not-executed", "personality": {"elf_osabi": 3, "name": "linux"},
-                "key": {"id": okpkg.key_id(public), "public": public.hex(), "source": "generated"},
+                "key": {"id": oap.key_id(public), "public": public.hex(), "source": "generated"},
                 "repositories": [], "packages": packages, "files": files}
     (build / "manifest.json").write_text(json.dumps(manifest))
     return build, hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()
@@ -1919,7 +1925,7 @@ class RecoveryTree(unittest.TestCase):
     """tools/recovery_repo.py and tools/build_packages.admit on a stand-in build."""
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="okpkg-recovery-")
+        self.temp = tempfile.TemporaryDirectory(prefix="oap-recovery-")
         self.base = Path(self.temp.name)
         self.secret = bytes(range(1, 33))
         self.build, self.pin = fake_packages_build(self.base, self.secret)
@@ -1953,14 +1959,14 @@ class RecoveryTree(unittest.TestCase):
         out = self.base / "recovery"
         result = recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out, mode="debug")
         self.assertGreater(result["base_bytes"], 0)
-        for relative in ("init", "bin/oksh", "bin/pkg", f"etc/pkg/keys/{okpkg.key_id(okpkg.public_key(self.secret))}.pub"):
+        for relative in ("init", "bin/oksh", "bin/pkg", f"etc/pkg/keys/{oap.key_id(oap.public_key(self.secret))}.pub"):
             self.assertTrue((out / relative).is_file(), relative)
         self.assertTrue((out / "target").is_dir())
         self.assertEqual((out / "tmp").stat().st_mode & 0o7777, 0o1777)
-        rows = okpkg.verify_repo(out / "srv/recovery", okpkg.public_key(self.secret))
+        rows = oap.verify_repo(out / "srv/recovery", oap.public_key(self.secret))
         self.assertEqual(sorted((r["name"], r["version"], r["layout"]) for r in rows),
                          [("base", "0.1.0", "system"), ("greet", "1.0", "store"), ("greet", "2.0", "store")])
-        base = okpkg.parse((out / "srv/recovery/base-0.1.0.okpkg").read_bytes())
+        base = oap.parse((out / "srv/recovery/base-0.1.0.oap").read_bytes())
         paths = {e["path"]: e for e in base["entries"]}
         self.assertEqual(paths["tmp"]["mode"], 0o1777)
         self.assertEqual(paths["root"]["mode"], 0o700)
@@ -1981,13 +1987,26 @@ class RecoveryTree(unittest.TestCase):
         for relative in ("bin/mke2fs", "bin/e2fsck", "share/licenses/e2fsprogs/NOTICE"):
             self.assertTrue((out / relative).is_file(), relative)
         self.assertTrue((out / "disk").is_dir())
-        base = okpkg.parse((out / "srv/recovery/base-0.1.0.okpkg").read_bytes())
+        base = oap.parse((out / "srv/recovery/base-0.1.0.oap").read_bytes())
         self.assertNotIn("bin/mke2fs", {e["path"] for e in base["entries"]})
         with self.assertRaisesRegex(ValueError, "together"):
             recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None, mode="debug")
         (e2fs / "stage/bin/mke2fs").write_bytes(minimal_exec(osabi=0))
         with self.assertRaisesRegex(ValueError, "mismatch"):
             ports.admit_programs(e2fs, e2fs_pin, ARCH, "e2fsprogs")
+
+    def test_recovery_uses_package_extension(self):
+        from unittest.mock import patch
+        import recovery_repo
+        with patch.object(oap, "EXTENSION", ".pkg"):
+            build, pin = fake_packages_build(self.base / "other", self.secret)
+            out = self.base / "recovery"
+            # Only exercise staging. The compiled index parser requires the real suffix.
+            with patch.object(oap, "write_index", return_value={"index_sha256": "", "key_id": ""}), \
+                    patch.object(oap, "verify_repo"):
+                recovery_repo.stage(ARCH, build, pin, self.rescue, out, mode="debug")
+            self.assertEqual({p.name for p in (out / "srv/recovery").glob("*.pkg")},
+                             {"base-0.1.0.pkg", *(f"greet-{v}.pkg" for v in GREET)})
 
     def test_live_programs_carry_no_debug_information(self):
         import recovery_repo
@@ -2035,22 +2054,22 @@ class RecoveryTree(unittest.TestCase):
         repo = self.build / "packages"
         catalogue = self.base / "catalogue.json"
         catalogue.write_text(json.dumps({"packages": {p.name: producer(p)
-                                                       for p in repo.glob("*.okpkg")}}))
-        okpkg.unsigned_index(repo, ARCH, 1)
+                                                       for p in repo.glob("*.oap")}}))
+        oap.unsigned_index(repo, ARCH, 1)
         self.assertFalse((repo / "INDEX.sig").exists())
         key = self.build / "key/signing.key"
         with self.assertRaisesRegex(ValueError, "outside"):
-            okpkg.sign_index(repo, repo / "secret", catalogue)
-        okpkg.sign_index(repo, key, catalogue)
-        self.assertEqual(len(okpkg.verify_repo(repo, okpkg.public_key(self.secret))), 2)
+            oap.sign_index(repo, repo / "secret", catalogue)
+        oap.sign_index(repo, key, catalogue)
+        self.assertEqual(len(oap.verify_repo(repo, oap.public_key(self.secret))), 2)
         out = self.base / "product"
         directory = out / "stage/etc/pkg/keys"
         directory.mkdir(parents=True)
         public = self.base / "public"
-        public.write_text(okpkg.public_text(okpkg.public_key(self.secret)))
+        public.write_text(oap.public_text(oap.public_key(self.secret)))
         other = self.base / "rotation"
-        other.write_text(okpkg.public_text(okpkg.public_key(bytes(32))))
-        with patch.object(okpkg, "read_secret", side_effect=AssertionError):
+        other.write_text(oap.public_text(oap.public_key(bytes(32))))
+        with patch.object(oap, "read_secret", side_effect=AssertionError):
             trust, secret = build_packages.trust(out, public, other)
             build_packages.stage_keys(out, trust["trusted"])
         self.assertIsNone(secret)

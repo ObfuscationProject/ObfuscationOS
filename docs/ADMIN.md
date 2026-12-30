@@ -1,21 +1,43 @@
 # Running a command as the administrator
 
-The first start makes two accounts: the administrator `root` (UID 0) and the
-ordinary account of the person at the machine. The desktop runs as the
-ordinary account. `admin` runs one command as the administrator for whoever
-knows the administrator's password:
+On a fresh desktop image, creating the first ordinary account also sets
+the initial password for `root` (UID 0). The desktop runs as the ordinary
+user. Anyone who knows the administrator password can use `admin`.
+The installation example assumes a catalogue that contains Python.
 
 ```sh
 admin pkg install python      # one command
 admin                         # a shell; `exit` leaves it
 ```
 
+## Disk requests
+
+The ordinary user's Disks and `diskctl` connect to `/run/admin.sock` and
+check for a root peer. The exact line `OKADMIN1 DISKS` selects a fixed
+`/bin/disk-worker` process with the accepted socket as descriptor zero.
+It takes no command arguments from the client. The worker verifies its
+own effective UID and the socket peer. Ordinary users can list disks.
+For changes the worker asks `sessiond` for `OKSESS1 LIST` and requires
+the peer UID to own the active seat. It checks again after confirmation.
+These operations need no administrator password. Any process running as
+that user can request them. Confirmation in the client guards against
+mistakes.
+
+The local `OKD1` protocol in `apps/disks/protocol.h` uses native byte order,
+a 48-byte request and 208-byte replies. After Ready, send one operation,
+disk name, partition number and review generation. List leaves all target
+fields empty. The worker alone chooses the device, extent, mount path and
+owner. Each row or progress event precedes the final result. Only Confirm
+expects an extra byte. A missing reply or anything other than `Y` within
+ten seconds cancels before writing. A dropped connection during a write
+does not guarantee cancellation. Refresh to check the outcome.
+
 ## Changing passwords
 
 At first both accounts have the same password. Change yours in **Settings →
 Password** or run `passwd` in Terminal. Enter your current password, then
-the new password twice. Use 1–128 printable ASCII characters on the US
-keyboard. The change applies to your next unlock or login. The administrator
+the new password twice. Use 1–128 printable ASCII characters. Check the selected
+keyboard layout. The change applies to your next unlock or login. The administrator
 keeps the original password until changed separately.
 
 Run `admin passwd NAME` to reset a named account, including `admin passwd root`
@@ -98,6 +120,32 @@ the current password. Only a UID 0 peer may use `RESET` with a name. In
 request grants command execution. Both return just `OK` or an error code.
 [Account transactions](native-users.md) describe the lock, verification and
 recovery rules.
+
+## Desktop controls
+
+The **Network** button on the Settings home page saves policy through
+an authenticated RUN of `/bin/netd --configure`. See [the network arguments](qualification/astra-net6os.md).
+Task Manager and the **System** pages of Settings send one OKADMIN1 CONTROL line with secret=HEX
+and a single request. A root peer uses secret=-. Other users must give
+the administrator password, with the same verification, store recheck and
+denial delay as AUTH. The worker clears the secret before forwarding.
+It accepts PID1 START or STOP, netd address selection, timed ZONE or SYNC
+and resolved DNS. It connects to fixed root services and waits for
+acceptance. This path has no terminal, command line or reusable grant.
+The GUI clears secrets on focus loss and submission and excludes password
+keystrokes and frame digests from replay.
+
+The worker checks that the requesting window is still connected after
+authentication. For STOP, admind returns `ERROR code=required` before
+contacting PID 1 for the administrator broker (`admind`), the desktop
+chain (`devd`, `seatd`, `sessiond`, `compositor`) and the recovery console
+(`console`). It also reserves `init` and `pid1`. PID 1 itself has no row in
+the desktop service graph. This keeps a way to restart services available.
+START and the root console's direct `service-ctl` interface are unchanged.
+
+Keep the connection open for the reply. An explicit refusal reports
+failure. A lost or invalid reply after submission can leave the outcome
+unknown (`ERROR code=uncertain`). Check the current state before retrying.
 
 ## Limits
 

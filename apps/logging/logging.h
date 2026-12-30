@@ -22,6 +22,7 @@
 /* Return 1 complete, 0 incomplete, -1 malformed, including extra frames. */
 int lg_request(const unsigned char* bytes, size_t size, size_t* payload);
 int lg_frame(const unsigned char* payload, size_t size, unsigned char* out);
+uint64_t lg_ack(const unsigned char* bytes, size_t size);
 size_t lg_base(uint64_t sequence, unsigned char* out);
 size_t lg_record(
     uint64_t sequence,

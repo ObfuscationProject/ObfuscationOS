@@ -1,4 +1,5 @@
-"""SDK31 robust-list probe admission; synthetic parsers do not execute owner death."""
+"""SDK robust-list probe admission; synthetic parsers do not execute owner death."""
+from kernel_sdk import MODULE_ABI
 import re
 from object_pressure_evidence import decode_frames, failure_line as general_failure, admit_sdk as admit_common_sdk
 from entry_stack_evidence import decode_stacks, COUNTERS
@@ -97,8 +98,8 @@ def validate_probe(serial, baseline_begin, probe_begin, probe_mid, probe_end, na
 
 def admit_sdk(sdk, expected, arch, mode, compiler, compiler_hash):
     manifest = admit_common_sdk(sdk, expected, arch, mode, compiler, compiler_hash)
-    if manifest.get("abi_version") != 31 or manifest.get("compiler", {}).get("family") != "gcc":
-        raise ValueError("robust-list probe requires SDK31 GCC ABI")
+    if manifest.get("abi_version") != MODULE_ABI or manifest.get("compiler", {}).get("family") != "gcc":
+        raise ValueError(f"robust-list probe requires SDK{MODULE_ABI} GCC ABI")
     return manifest
 
 

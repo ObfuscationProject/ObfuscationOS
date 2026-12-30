@@ -84,6 +84,13 @@ int run_window(gui_window* window)
     finish(a);
     draw(a, &canvas);
     assert(v->picture.width == 16 && v->picture.height == 12 && v->fit && v->zoom > VIEWER_ONE);
+    assert(gui_focused(&v->ui) == &v->ui.widgets[FIT]);
+    press(a, 15, GUI_MOD_SHIFT);
+    assert(gui_focused(&v->ui) == &v->ui.widgets[NEXT]);
+    press(a, 15, 0);
+    key(a, &(gui_key){.pressed = 2, .sym = GUI_KEY_CHAR, .utf8 = "r"});
+    press(a, 19, GUI_MOD_CTRL);
+    assert(!v->turns);
     int fit_zoom = v->zoom;
     uint32_t digest = gui_canvas_digest(&canvas);
     press(a, 19, 0);
@@ -116,7 +123,11 @@ int run_window(gui_window* window)
     press(a, 33, 0);
     draw(a, &canvas);
     assert(v->zoom < fit_zoom && v->width == 360 && v->top > GUI_CONTENT_Y + 42);
+    /* A new direction supersedes even a completed but undispatched scan. */
+    click(a, PREVIOUS);
     click(a, NEXT);
+    finish(a);
+    assert(strstr(v->path, "a.txt") && v->picture.width == 16 && a->job.work.run);
     finish(a);
     assert(strstr(v->path, "c.data") && v->picture.width == 2 && v->picture.height == 1);
     press(a, 2, 0);
@@ -135,6 +146,17 @@ int run_window(gui_window* window)
     press(a, 109, 0);
     finish(a);
     assert(interval == 50 && v->picture.pixels[0] == 0xffff0000);
+#ifdef OK_GUI_NATIVE
+    assert(!setenv("OKGUI_SETTINGS", "viewer.conf", 1));
+    assert(!gui_durable_write("viewer.conf", "access = 1\n", 11));
+    focus(a, 1);
+    assert(a->reduced && !interval && !a->timed);
+    assert(!gui_durable_write("viewer.conf", "access = 0\n", 11));
+    focus(a, 1);
+    assert(!a->reduced && interval == 50 && a->timed);
+    struct gui_recent recent;
+    assert(gui_recent_list("viewer", &recent, NULL) > 0 && strstr(recent.path[0], "d.gif"));
+#endif
     timer(a);
     assert(v->picture.pixels[0] == 0xffff0000);
     finish(a);
@@ -142,6 +164,8 @@ int run_window(gui_window* window)
     press(a, 109, 0);
     finish(a);
     assert(!v->picture.pixels && v->message);
+    press(a, 2, 0);
+    assert(v->message); /* Still explain why there is no picture. */
     press(a, 109, 0);
     finish(a);
     assert(v->picture.width == 16);
@@ -153,13 +177,16 @@ int run_window(gui_window* window)
     start(a, 0, 0);
     finish(a);
     click(a, NEXT);
+    press(a, 2, 0);
+    assert(v->message); /* Still loading. */
     finish(a);
-    assert(v->message && interval == 50);
+    assert(v->message && strstr(v->message, "Files") && interval == 50);
     timer(a);
     finish(a);
     assert(v->picture.pixels[0] == 0xff00ff00);
     /* A smaller window pulls a moved picture back into view. */
     press(a, 2, 0);
+    assert(!v->message); /* 1:1 must uncover the picture after Next found no other pictures. */
     int middle = (v->top + v->bottom) / 2;
     button(a, 180, middle, 0x110, 1);
     motion(a, 5000, middle);
@@ -195,6 +222,10 @@ int run_window(gui_window* window)
 int main(int argc, char** argv)
 {
     assert(argc == 3);
+#ifdef OK_GUI_NATIVE
+    char cwd[512];
+    assert(getcwd(cwd, sizeof(cwd)) && !setenv("XDG_RUNTIME_DIR", cwd, 1));
+#endif
     char* bytes = NULL;
     size_t n;
     assert(!gui_read_regular(argv[2], IMAGE_FILE_LIMIT, &bytes, &n));

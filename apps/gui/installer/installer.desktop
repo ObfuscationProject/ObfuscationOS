@@ -1,0 +1,5 @@
+ID=installer
+EXEC=/bin/wlinstall
+NAME_KEY=installer
+ICON=pkg
+ORDER=1

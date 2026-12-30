@@ -85,16 +85,15 @@ maximized, and rounds the top corners of its own frames only.
   along its top edge. Unfocused, the bar is #D9CFB8 with #4A443A text.
 - **Title:** "<display name> — <document>" in the title face. The document
   is the file name in the editor, the folder in Files, the source in Logs
-  and the program's own title in the terminal. The xdg toplevel title stays
-  the display name alone.
-- **Minimise:** a paper square with an ink border. The compositor hides the
-  window until the task list activates it.
-- **Close:** a 24 px cinnabar square with a paper "×". It acts like Ctrl+Q,
-  so the editor still asks about unsaved changes.
+  and the program's own title in the terminal. Terminal can also update
+  the window title when the program changes it.
+- **Minimise** hides the window. Use its panel button to restore it.
+- **Close** sends a close request. Text Editor warns about unsaved edits.
+  Terminal may ask for Ctrl+Shift+Q before closing a busy tab.
 - **Status bar:** aged with a 12 px text line.
-- **Focus:** clients learn it from the keyboard focus (wl_keyboard
-  enter/leave). Each presented frame reports it (`focus=F`), and the
-  reference renderer draws the same state.
+- **Focus** follows keyboard focus. Wayland reports it through
+  `wl_keyboard` enter and leave. The native service sends focus events.
+  The hosted renderer uses the recorded focus state.
 
 ## Controls
 
@@ -169,17 +168,11 @@ Drawn by `wldesktop` and `wlgreeter` (docs/DESKTOP_SHELL.md):
 - **Wallpaper** (desktop and greeter): flat layered mountains in #1C2130
   and #222A3C over ink, a gamboge crescent moon, and a faint #2E374C seal
   watermark at bottom-right.
-- **Copy placeholders:**
-
-  | Where | Text |
-  | --- | --- |
-  | Search placeholder | 搜索（不保证找得到） |
-  | pkg notification | vim 已痊愈，建议多喝热水。 |
-  | Greeter | 欢迎回来。先别急着相信我们。 / 宜装忙，忌较真 |
-
-  The editor's save message is "Saved (probably)" (zh: 已保存（大概）). The
-  apps' UI strings are English until localisation lands; the names follow
-  the locale.
+- The desktop has English and Simplified Chinese text. Plain names are
+  the default. The greeter uses “Welcome back.” in plain mode and
+  “Welcome back. Don't trust us just yet.” in fun mode. The editor's
+  “Saved (probably).” message includes the byte count.
+  See [names and language](../NAMING.md).
 
 ## Verification
 

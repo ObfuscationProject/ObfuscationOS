@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from qemu_distro import command_for
 from build_musl_probe import admit_musl_build
-from kernel_sdk import ARCH_TRIPLES
+from kernel_sdk import ARCH_TRIPLES, MODULE_ABI
 from musl_source import FLAGS, inspect_elf, ppc_frontend
 from object_pressure_evidence import (admit_sdk, admit_sources, failure_line,
     relative_file, require_hash, sha, source_files, validate_execution)
@@ -136,7 +136,7 @@ def run(args):
     save()
     try:
         sources = admit_sources(source_root, args.source_inventory, args.source_inventory_sha256,
-                                scope='object-pressure-sdk34-os-sources')
+                                scope=f'object-pressure-sdk{MODULE_ABI}-os-sources')
         pin(args.source_inventory, args.source_inventory_sha256)
         copy_inventory(source_root, consumer, sources['files'])
         shutil.copy2(args.source_inventory, out / 'source-inventory.json')
@@ -319,7 +319,7 @@ def run(args):
         for name, expected in record['inputs'].items():
             require_hash(Path(name), expected, 'final input ' + name)
         admit_sources(source_root, args.source_inventory, args.source_inventory_sha256,
-                      scope='object-pressure-sdk34-os-sources')
+                      scope=f'object-pressure-sdk{MODULE_ABI}-os-sources')
         record.update(status='passed', final_disk_sha256=sha(disk), inputs_rechecked=True)
         record['outputs'] = {str(path.relative_to(out)): sha(path) for path in sorted(out.rglob('*'))
                              if path.is_file() and not path.is_symlink() and path != out / 'result.json'}
@@ -348,7 +348,7 @@ def main():
     args = parser.parse_args()
     if args.command == 'freeze':
         with args.output.open('x') as stream:
-            json.dump(dict(schema=1, scope='object-pressure-sdk34-os-sources', files=source_files(ROOT)), stream, indent=2, sort_keys=True)
+            json.dump(dict(schema=1, scope=f'object-pressure-sdk{MODULE_ABI}-os-sources', files=source_files(ROOT)), stream, indent=2, sort_keys=True)
             stream.write('\n')
         print(sha(args.output))
     else:

@@ -6,10 +6,12 @@
 #include "../module_interfaces.hpp"
 #include "../module_lifecycle.hpp"
 #include "block.hpp"
+#include "traffic_node.hpp"
 
 namespace
 {
 using namespace ok;
+os::drivers::TrafficNode<os::drivers::disk_bytes> traffic;
 
 class Block final : public os::drivers::BlockDriver
 {
@@ -17,6 +19,11 @@ public:
     driver::BlockDevice& device() override
     {
         return *device_;
+    }
+
+    Result<driver::BlockDevice*> installation_peer() override
+    {
+        return os::drivers::probe_installation_peer();
     }
 
     Status shutdown_capability() const override
@@ -60,11 +67,11 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    return os::drivers::DriverModule<shutdown>::load<os::drivers::StartupCharge::provisional>(
+    auto loaded = os::drivers::DriverModule<shutdown>::load<os::drivers::StartupCharge::provisional>(
         context,
         [&]() -> Status
         {
-            auto device = os::drivers::probe_virtio_block();
+            auto device = os::drivers::probe_virtio_block(&context);
             if (!device)
             {
                 return device.status();
@@ -80,6 +87,11 @@ Status init(NativeModuleContext& context)
         },
         os::drivers::abort_virtio_block_probe
     );
+    if (loaded)
+    {
+        traffic.publish(context, "blk-traffic");
+    }
+    return loaded;
 }
 } // namespace
 

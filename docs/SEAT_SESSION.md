@@ -8,6 +8,14 @@ agreed interfaces of the graphical session are in
 [DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md); this page says how the two
 services implement them.
 
+The [installation image](INSTALLING.md) creates a temporary, passwordless
+live session with UID 1000. Only the greeter can request this identity,
+and sessiond requires the installation kernel's root-owned RAM marker.
+When that desktop is shown, sessiond starts the unprivileged installer in
+the same job. A valid setup checkpoint selects `OK_KEYBOARD=gb` for UK
+keys. Sessiond leaves `TZ` unset so graphical programs and their children
+follow the [system time zone](time-service.md#system-time-zone).
+
 ## What the kernel gives and what it does not
 
 The kernel lease (`/dev/seat0`, `OK_SEAT_IOC_ACQUIRE`/`RELEASE`) belongs to
@@ -16,8 +24,9 @@ who holds it or revoke it from outside: only the holder's RELEASE, its exit
 or the kernel rescue chord (Ctrl+Alt+Backspace) end it. The kernel creates
 the seat nodes (`/dev/seat0`, `/dev/display*`, `/dev/input/event*`)
 `root:root` 0600 and lets root change their owner and mode; whoever can open
-`/dev/seat0` may ACQUIRE a free lease, and whoever can open an event node may
-read it. Access is therefore decided when the node is opened.
+`/dev/seat0` may ACQUIRE a free lease. Device permissions govern opens.
+On native windows the kernel routes input to windows. The compositor
+does not need to read the raw keyboard to paint the scene.
 
 ## Who may use the seat
 
@@ -30,9 +39,9 @@ read it. Access is therefore decided when the node is opened.
   (`ERROR code=permission` for any other `OPEN`), so nobody else can queue
   for the seat or make the holder give it up.
 
-A user's program can so neither take the screen nor read the keyboard, even
-while the lease is free. Everything it shows or reads goes through the
-compositor.
+An ordinary application cannot use those nodes to take the screen or read
+the keyboard. Native clients exchange buffers and input events with the
+window service. Wayland clients talk to their compositor.
 
 The broker therefore arbitrates by protocol and enforces by process
 lifetime: it ENABLEs one client at a time, which then acquires the lease
@@ -155,6 +164,22 @@ still succeeds. After 3 s seatd hands the seat on anyway and logs
 `exit-unconfirmed`; the kernel already ended the lease at exit, so the next
 ACQUIRE succeeds (and would report EBUSY if it had not).
 
+### Seat preferences
+
+The first message on an ordinary connection can be OKSEAT1 KEYBOARD,
+MOUSE or DEFAULTS followed by first=A second=B. Both fields are required.
+A is 0 or 1. B is 0 through 2 for keyboard repeat or wheel speed, and
+0 or 1 for log files. The two defaults independently choose Editor or
+Logs for text and log files. seatd takes the UID from SO_PEERCRED and
+publishes the two digits under /run/seat-UID.keyboard, .mouse or .defaults.
+Keep the connection open and send no additional bytes. A disconnected
+caller or a buffered suffix cancels the preference write before dispatch.
+One OK or ERROR ends the connection. Registration and switch authority
+are unchanged. Clients reload input on focus and Files checks on open.
+The keyboard preference swaps Y and Z independently of punctuation.
+Sessiond takes the US or UK punctuation choice from the setup checkpoint
+and passes it to clients through `OK_KEYBOARD` for UK keys.
+
 ## sessiond
 
 Before anything else starts, sessiond opens a native child event descriptor
@@ -242,7 +267,7 @@ Further registrations return `busy`. One slot stays available for the desktop.
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
 | `LOGOUT id=N` | graphical leader, root | `OK`; the end is an event |
-| `FAULT app=ID signal=N` | Wayland graphical leader with the session uid | `OK` on submission to logd |
+| `FAULT app=ID signal=N` | Wayland graphical leader with the session uid | `OK` when queued by sessiond |
 | `SHUTDOWN`, `REBOOT` | root, login greeter with no graphical session, graphical leader | `OK`, then the orderly path |
 | `WATCH` | any | `OK`, then `OKSESS1 EVENT ...` lines |
 
@@ -389,8 +414,14 @@ screenshot. Unlock registers the user again.
 Both backends use sessiond to submit a short record to logd, for example
 `desktop fault app=files signal=11`. On Wayland the shell reaps its own
 children and reports faults via `FAULT`. The service checks the leader's
-credentials, launcher ID syntax and signal. Submission is nonblocking
-and best effort. A missing or busy logger cannot hold up the desktop.
+credentials, launcher ID syntax and signal. The poll loop drains a shared
+16-record FIFO without waiting for disk. It retries failed connections and
+incomplete sends after 100 ms. Only a valid OKL1 sequence acknowledges
+storage. After a full send, a missing or invalid reply allows one replay
+and thus at most one duplicate. A second failure counts as unconfirmed.
+The next record carries `dropped=N` for overflow and unconfirmed records,
+cleared on acknowledgement. Shutdown allows up to 1.5 seconds for logging
+within the existing drain period before asking PID 1 to stop services.
 
 ### Wayland lifecycle
 
@@ -634,9 +665,14 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 ## The graphical image
 
-`config/services-desktop.conf` is the service graph: console (getty and
-login), devd, logd, timed, resolved, netd, seatd after devd, sessiond after
-seatd, and the compositor (71) after sessiond. On native windows,
+In [the startup graph](STARTUP.md), the console (getty and login), devd,
+seatd, logd, timed, resolved, optional netd and admind start independently.
+Sessiond waits for both the device policy and the seat listener. Restarting
+devd retires sessiond and its dependents while seatd keeps listening.
+The compositor (71) follows sessiond. The stager
+selects `/bin/window-compositor` for native windows. It signals PID 1
+when the seat broker acknowledges registration. The Wayland program
+`/bin/compositor` signals after first presentation. On native windows,
 PID1 also starts [audiod](qualification/DESKTOP_AUDIO.md) as audio (73)
 after sessiond. Sessiond grants playback only after showing a user desktop,
 revokes it at the start of locking and on logout, and keeps the inherited
@@ -651,7 +687,7 @@ network programs are configured; without one of the three builds the image has
 Compositor and desktop admission checks current source, driver and linker
 inputs as well as the pinned manifests and artifacts. For the graphical
 graph, staging requires matching build modes and protocol capabilities.
-The compositor provides first-map status and reports seat revocation.
+The Wayland compositor provides first-map status and reports seat revocation.
 The greeter uses combined enrollment and the desktop acknowledges startup.
 The native daemons identify the corresponding protocols in their ready
 records. Rebuild mismatched components together. There is no run-time

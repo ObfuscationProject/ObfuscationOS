@@ -1,6 +1,6 @@
 #include "calc.h"
 
-#include "theme.h"
+#include "controls.h"
 
 #include <errno.h>
 
@@ -194,7 +194,7 @@ static void recall(calculator* c, int index)
     replace(c, row->line);
     show(c, row->value);
     c->recalled = c->list->selected = index;
-    int visible = (c->list->height - 4) / gui_row_height(&c->ui);
+    int visible = kit_visible_rows(c->list);
     if (index < c->list->top || index >= c->list->top + visible)
     {
         c->list->top = index < c->list->top ? index : index - visible + 1;
@@ -320,12 +320,12 @@ static void insert(calculator* c, const char* text)
 static void action(gui_widget* w, int index, void* user)
 {
     calculator* c = user;
-    gui_focus(&c->ui, c->entry);
     if (c->warning && (w == c->copy || w == c->paste))
     {
         if (w == c->copy)
         {
             dismiss(c);
+            gui_focus(&c->ui, c->entry);
         }
         else if (c->shown == c->warning)
         {
@@ -333,6 +333,7 @@ static void action(gui_widget* w, int index, void* user)
         }
         return;
     }
+    gui_focus(&c->ui, c->entry);
     dismiss(c);
     if (w == c->entry)
     {
@@ -436,6 +437,7 @@ void calc_close(void* state)
     else if (!c->warning)
     {
         c->warning = ++c->serial;
+        gui_focus(&c->ui, c->copy);
         gui_ui_pointer_cancel(&c->ui);
         gui_set_text(c->copy, c->zh ? "保留" : "Keep");
         gui_set_text(c->paste, c->zh ? "放弃" : "Discard");
@@ -446,6 +448,20 @@ void calc_close(void* state)
 void calc_key(void* state, const gui_key* key)
 {
     calculator* c = state;
+    if (c->warning && key->pressed && !(key->sym == GUI_KEY_CHAR && key->code == 16 && (key->mods & GUI_MOD_CTRL)))
+    {
+        if (key->sym == GUI_KEY_ESCAPE && key->pressed == 1)
+        {
+            dismiss(c);
+            gui_focus(&c->ui, c->entry);
+        }
+        else
+        {
+            gui_widget* answers[] = {c->copy, c->paste};
+            gui_answer_key(&c->ui, key, answers, 2);
+        }
+        return;
+    }
     if (key->pressed && key->sym == GUI_KEY_NONE && !(key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT))
         && ((key->code >= 71 && key->code <= 83) || key->code == 98))
     {
@@ -478,6 +494,10 @@ void calc_key(void* state, const gui_key* key)
     if (key->sym == GUI_KEY_ESCAPE)
     {
         gui_focus(&c->ui, c->entry);
+        return;
+    }
+    if (key->pressed != 1 && (key->sym >= GUI_KEY_F1 || (key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT))))
+    {
         return;
     }
     if (key->sym == GUI_KEY_F2)
@@ -568,9 +588,9 @@ void calc_button(void* state, int x, int y, unsigned button, int pressed)
         {
             c->solved = 0;
         }
-        if (w == c->list && x >= w->x && x < w->x + w->width && y >= w->y + 2 && y < w->y + w->height - 2)
+        if (w == c->list)
         {
-            recall(c, w->top + (y - w->y - 2) / gui_row_height(&c->ui));
+            recall(c, kit_row_at(w, x, y));
         }
     }
 }
@@ -605,26 +625,24 @@ int calc_init(calculator* c, gui_fontset* fonts, gui_chrome* chrome, int width, 
     ui->bold = chrome->title;
     int top = GUI_CONTENT_Y + 10, pad = width * 2 / 3, right = width - pad - 22;
     int bottom = height - OK_THEME_STATUS_HEIGHT - 12;
-    c->entry = gui_entry(ui, 12, top, width - 24, 32, "", action, c);
-    c->mode = gui_segmented(ui, 12, top + 88, pad - 12, 32, action, c);
-    c->more = gui_button(ui, pad + 10, top + 88, right / 2 - 4, 32, "", action, c);
-    c->angle = gui_button(ui, pad + 10 + right / 2 + 4, top + 88, right - right / 2 - 4, 32, "", action, c);
-    c->copy = gui_button(ui, pad + 10, bottom - 32, right / 2 - 4, 32, c->zh ? "复制" : "Copy", action, c);
-    c->paste = gui_button(
-        ui,
-        pad + 10 + right / 2 + 4,
-        bottom - 32,
-        right - right / 2 - 4,
-        32,
-        c->zh ? "粘贴" : "Paste",
-        action,
-        c
-    );
-    c->list = gui_list(ui, pad + 10, top + 155, right, bottom - top - 197, action, c);
+    c->entry = kit_control(ui, AK_FIELD, (ak_rect){12, top, width - 24, 32}, "", action, c);
+    c->mode = kit_control(ui, AK_TABS, (ak_rect){12, top + 88, pad - 12, 32}, "", action, c);
+    ak_rect tools = {pad + 10, top + 88, right, 32}, left_cell, right_cell;
+    if (ak_cell(tools, 2, 1, 8, 0, 0, &left_cell) || ak_cell(tools, 2, 1, 8, 1, 0, &right_cell))
+    {
+        return -1;
+    }
+    c->more = kit_control(ui, AK_BUTTON, left_cell, "", action, c);
+    c->angle = kit_control(ui, AK_BUTTON, right_cell, "", action, c);
+    left_cell.y = right_cell.y = bottom - 32;
+    c->copy = kit_control(ui, AK_BUTTON, left_cell, c->zh ? "复制" : "Copy", action, c);
+    c->paste = kit_control(ui, AK_BUTTON, right_cell, c->zh ? "粘贴" : "Paste", action, c);
+    c->list = kit_control(ui, AK_LIST, (ak_rect){pad + 10, top + 155, right, bottom - top - 197}, "", action, c);
     if (!c->entry || !c->mode || !c->more || !c->angle || !c->copy || !c->paste || !c->list)
     {
         return -1;
     }
+    c->list->empty_text = gui_text("Enter a sum first", "请先计算");
     /* Loading a complete history line must never keep part of the old expression. */
     char* buffer = realloc(c->entry->text, GUI_ENTRY_LIMIT + 1);
     if (!buffer)
@@ -643,10 +661,12 @@ int calc_init(calculator* c, gui_fontset* fonts, gui_chrome* chrome, int width, 
     int y = top + 132;
     for (int i = 0; i < CALC_KEYS; ++i)
     {
-        int col = i % 5, row = i / 5;
-        int x0 = col * (pad - 4) / 5, x1 = (col + 1) * (pad - 4) / 5;
-        int y0 = row * (bottom - y + 8) / 5, y1 = (row + 1) * (bottom - y + 8) / 5;
-        c->keys[i] = gui_button(ui, 12 + x0, y + y0, x1 - x0 - 8, y1 - y0 - 8, "", action, c);
+        ak_rect cell;
+        if (ak_cell((ak_rect){12, y, pad - 12, bottom - y}, 5, 5, 8, i, 0, &cell))
+        {
+            return -1;
+        }
+        c->keys[i] = kit_control(ui, AK_BUTTON, cell, "", action, c);
         if (!c->keys[i])
         {
             return -1;
@@ -660,7 +680,7 @@ int calc_init(calculator* c, gui_fontset* fonts, gui_chrome* chrome, int width, 
 void calc_draw(void* state, gui_canvas* canvas)
 {
     calculator* c = state;
-    gui_fill(canvas, 0, 0, c->width, c->height, OK_THEME_PAPER);
+    kit_background(&c->ui, canvas, c->width, c->height);
     gui_ui_draw(&c->ui, canvas);
     int y = c->entry->y + 36;
     gui_box(canvas, 12, y, c->width - 24, 44, OK_THEME_RADIUS_CONTROL, OK_THEME_DAI, OK_THEME_INK, 1);
@@ -693,6 +713,5 @@ void calc_draw(void* state, gui_canvas* canvas)
                                              : "Unsigned 64-bit    F2 Bits    F4 Base    Up/Down History")
                                     : (c->zh ? "F2 函数    F3 角度或弧度    F4 进制    上下键查看历史记录"
                                              : "F2 Functions    F3 DEG/RAD    F4 Base    Up/Down History");
-    gui_chrome_status(c->chrome, canvas, c->width, c->height, status);
-    gui_chrome_draw(c->chrome, canvas, c->width, c->height, NULL);
+    kit_frame(c->chrome, canvas, c->width, c->height, status);
 }

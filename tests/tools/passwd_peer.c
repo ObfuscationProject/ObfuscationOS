@@ -38,6 +38,35 @@ int __wrap_getsockopt(int fd, int level, int option, void* value, socklen_t* siz
 
 ssize_t __wrap_send(int fd, const void* data, size_t size, int flags)
 {
+    if (getenv("TEST_NETWORK"))
+    {
+        static int auth;
+        if (!auth++)
+        {
+            assert(
+                size == strlen("OKADMIN1 AUTH secret=6f6c64\n") && !memcmp(data, "OKADMIN1 AUTH secret=6f6c64\n", size)
+            );
+            assert(write(writer, "OKADMIN1 OK\n", 12) == 12);
+        }
+        else
+        {
+            const char expected[] = "/\0\0/bin/netd\0--configure\0on\0yes\0"
+                                    "192.0.2.8/24\0"
+                                    "192.0.2.1\0"
+                                    "192.0.2.53\0"
+                                    "2001:db8::8/64\0fe80::1\0"
+                                    "2001:db8::53";
+            const char* line = memchr(data, '\n', size);
+            assert(line && size > sizeof(expected) && !memcmp(data, "OKADMIN1 RUN tty=", 17));
+            assert(
+                (size_t)(line + 1 - (const char*)data) + sizeof(expected) == size
+                && !memcmp(line + 1, expected, sizeof(expected))
+            );
+            assert(write(writer, "OKADMIN1 EXIT status=0\n", 23) == 23);
+            close(writer);
+        }
+        return (ssize_t)size;
+    }
     if (getenv("TEST_RELAY"))
     {
         static int part;

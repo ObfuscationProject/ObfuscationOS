@@ -1,3 +1,5 @@
+#include "content.h"
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -5,9 +7,10 @@
 
 int main(void)
 {
-    puts("ObfuscationOS / 0.1 development");
-    puts("A C++ kernel with a small POSIX user space.");
-    puts("Desktop and applications are provided by ObfuscationOS.");
+    for (size_t i = 0; i < sizeof(about_lines) / sizeof(about_lines[0]); ++i)
+    {
+        puts(about_lines[i]);
+    }
     int fd = open("/etc/os-release", O_RDONLY);
     if (fd < 0)
     {

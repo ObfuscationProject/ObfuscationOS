@@ -10,8 +10,10 @@ import tempfile
 
 import app_sdk
 import musl_cc
-import okpkg
+import oap
 from static_elf import inspect_static_elf
+
+SOURCE_DATE_EPOCH = 1708128000
 
 
 def check(program: Path, arch: str, *, c_only: bool = False) -> dict:
@@ -49,7 +51,10 @@ def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path, 
     triple = toolchain["triple"]
     prefix = str(tools / "bin" / triple) + "-"
     for tool in app_sdk.TOOLS:
-        if app_sdk.digest(Path(prefix + tool)) != toolchain["sha256"][tool]:
+        path = Path(prefix + tool)
+        if not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f"missing or non-executable cross tool: {path}")
+        if app_sdk.digest(path) != toolchain["sha256"][tool]:
             raise ValueError(f"cross tool SHA-256 mismatch: {tool}")
 
     def query(*args):
@@ -63,7 +68,8 @@ def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path, 
     builtin = Path(query(compiler, *flags["abi_flags"], "-print-file-name=include"))
     frontend = flags["frontend"]
     if frontend:
-        if not clang or app_sdk.digest(clang) != frontend["sha256"]:
+        if (not clang or not clang.is_file() or not os.access(clang, os.X_OK)
+                or app_sdk.digest(clang) != frontend["sha256"]):
             raise ValueError("ppc requires the pinned Clang frontend")
         if (query(clang, *frontend["flags"], "-dumpmachine") != frontend["target"] or
                 query(compiler, *flags["abi_flags"], "-print-multi-directory") != "nof"):
@@ -87,49 +93,64 @@ def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path, 
             "supplements": [str(usr / "lib" / name) for name in app_sdk.supplements(sdk["arch"])]}
 
 
-def build(sdk: dict, driver: dict, sources: list[Path], gui: bool, work: Path, output: Path) -> None:
+def cxx_flags(driver: dict, cxx: dict | None) -> list[str]:
+    flags = ["-std=c++20", "-D_GNU_SOURCE", "-nostdinc++"]
+    if not cxx:
+        return [*flags, "-fno-exceptions", "-fno-rtti"]
+    headers = Path(driver["include"]) / "c++" / cxx["version"]
+    # The C++ wrappers use include_next to reach musl.
+    return ["-isystem", str(headers), "-isystem", str(headers / cxx["host"]), *flags]
+
+
+def build(sdk: dict, driver: dict, sources: list[Path], gui: bool, work: Path, output: Path,
+          *, minimal_cxx=False, commands=None, symbols=None) -> None:
     lib = Path(driver["lib"])
     objects = []
     cxx = None
     for index, source in enumerate(sources):
         flags = ["-O2"] + (["-g"] if sdk["mode"] == "debug" else [])
-        if source.suffix in (".cc", ".cpp", ".cxx"):
-            cxx = sdk["cxx"]
-            if not cxx:
+        if source.suffix in musl_cc.CXX_SOURCES:
+            cxx = None if minimal_cxx else sdk["cxx"]
+            if not cxx and not minimal_cxx:
                 raise ValueError("this SDK has no hosted libstdc++")
-            headers = Path(driver["include"]) / "c++" / cxx["version"]
-            flags += ["-std=c++20", "-D_GNU_SOURCE", "-nostdinc++"]
-            # The C++ wrappers use include_next to reach musl.
-            flags = ["-isystem", str(headers), "-isystem", str(headers / cxx["host"]), *flags]
+            flags += cxx_flags(driver, cxx)
         elif source.suffix != ".c":
             raise ValueError(f"expected a C or C++ source file: {source}")
         elif gui:
             flags += ["-std=c11", "-D_POSIX_C_SOURCE=200809L"]
         obj = str(work / f"{index}.o")
         compile_driver = {**driver, "defines": [*driver["defines"], *flags]}
-        subprocess.run(musl_cc.compile_command(compile_driver, ["-c", str(source), "-o", obj]), check=True)
+        command = musl_cc.compile_command(compile_driver, ["-c", str(source), "-o", obj])
+        if commands is not None:
+            commands.append(dict(directory=str(Path.cwd()), file=str(source), arguments=command))
+        subprocess.run(command, check=True)
         objects.append(obj)
     libraries = [*app_sdk.GUI_LIBS] if gui else []
     libraries.append("libimage.a")
     if cxx:
-        objects.insert(0, str(lib / "crtbegin.o"))
         libraries += ["libstdc++.a", *cxx["runtimes"]]
-    link = {**driver, "supplements": [*(str(lib / name) for name in libraries), *driver["supplements"]]}
+    link = {**driver, "hosted_cxx": bool(cxx),
+            "supplements": [*(str(lib / name) for name in libraries), *driver["supplements"]]}
     command = musl_cc.link_command(link, [*objects, "-o", str(output)])
-    if cxx:
-        command.insert(-1, str(lib / "crtend.o"))
     subprocess.run(command, check=True)
+    if symbols:
+        musl_cc.mark_linux(output, driver)
+        symbols.write_bytes(output.read_bytes())
     subprocess.run([driver["compiler"].removesuffix("gcc") + "strip", output], check=True)
     musl_cc.mark_linux(output, driver)
     check(output, sdk["arch"], c_only=not cxx)
     output.chmod(0o755)
 
 
-def run(root: Path, sdk: dict, args) -> None:
+def clean_environment() -> None:
     for key in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "LIBRARY_PATH",
                 "GCC_EXEC_PREFIX", "COMPILER_PATH"):
         os.environ.pop(key, None)
-    os.environ.update(LC_ALL="C", SOURCE_DATE_EPOCH="1708128000")
+    os.environ.update(LC_ALL="C", TZ="UTC0", SOURCE_DATE_EPOCH=str(SOURCE_DATE_EPOCH))
+
+
+def run(root: Path, sdk: dict, args) -> None:
+    clean_environment()
     out, tools = args.out.resolve(), args.toolchain.resolve()
     if out.is_relative_to(root):
         raise ValueError("keep application outputs outside the SDK")
@@ -138,36 +159,74 @@ def run(root: Path, sdk: dict, args) -> None:
     driver = profile(root, sdk, tools, args.ppc_clang, out, source_dirs)
     out.mkdir(parents=True, exist_ok=True)
     if args.command == "configure":
-        (out / "driver.json").write_bytes(app_sdk.encoded(driver))
+        (out / "driver.json").write_bytes(app_sdk.encoded({**driver, "cxx": sdk["cxx"]}))
         return
     name, version = args.name, args.version
-    okpkg.check_identity(name, version, sdk["arch"], "store")
-    filename = okpkg.package_filename(name, version)
-    repo, records = out / "repo", out / "records"
-    repo.mkdir(exist_ok=True)
-    records.mkdir(exist_ok=True)
+    oap.check_identity(name, version, sdk["arch"], "store")
+    filename = oap.package_filename(name, version)
     with tempfile.TemporaryDirectory(dir=out) as temp:
         work = Path(temp)
         stage = work / "stage"
         (stage / "bin").mkdir(parents=True)
         (stage / "bin").chmod(0o755)
         build(sdk, driver, sources, args.gui, work, stage / "bin" / name)
-        blob = okpkg.pack(name, version, sdk["arch"], "store", stage, ["bin/" + name])
-        okpkg.admit_bytes("package", blob)
-        record = okpkg.producer_record(blob, [root, tools, Path.cwd(), out, *source_dirs])
-        okpkg.check_producer(filename, blob, record)
-        (out / "bin").mkdir(exist_ok=True)
-        package = repo / filename
+        launcher = getattr(args, "launcher", None)
+        if launcher is not None:
+            if not args.gui or launcher.suffix != ".desktop" or not launcher.is_file() or launcher.stat().st_size > 4096:
+                raise ValueError("expected a GUI launcher declaration of at most 4096 bytes")
+            directory = stage / "share" / "applications"
+            directory.mkdir(parents=True)
+            directory.parent.chmod(0o755)
+            directory.chmod(0o755)
+            entry = directory / launcher.name
+            entry.write_bytes(launcher.read_bytes())
+            entry.chmod(0o644)
+        blob = oap.pack(name, version, sdk["arch"], "store", stage, ["bin/" + name])
+        oap.admit_bytes("package", blob)
+        record = oap.producer_record(blob, [root, tools, Path.cwd(), out, *source_dirs])
+        record["app_sdk"] = app_sdk.package_target(sdk)
+        oap.check_producer(filename, blob, record)
+        publish(out, filename, blob, record, {stage / "bin" / name: out / "bin" / name})
+    print(f"{filename} {record['sha256']}")
+
+
+def publish(out: Path, filename: str, blob: bytes, record: dict, products: dict[Path, Path]) -> None:
+    repo, records = out / "repo", out / "records"
+    repo.mkdir(exist_ok=True)
+    records.mkdir(exist_ok=True)
+    package = repo / filename
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        work = Path(temp)
         (work / "record").write_bytes(app_sdk.encoded(record))
         (work / "package").write_bytes(blob)
-        with okpkg.repository_lock(repo):
+        with oap.repository_lock(repo):
             if (repo / "INDEX").exists() or (repo / "INDEX.sig").exists():
                 raise ValueError("cannot publish into an indexed repository")
             if package.exists():
-                old = okpkg.parse(package.read_bytes())
-                if (old["name"], old["version"], old["arch"], old["layout"]) != (name, version, sdk["arch"], "store"):
+                old, new = oap.parse(package.read_bytes()), oap.parse(blob)
+                if any(old[k] != new[k] for k in ("name", "version", "arch", "layout")):
                     raise ValueError(f"package identity collision: {filename}")
-            (stage / "bin" / name).replace(out / "bin" / name)
-            (work / "record").replace(records / (filename + ".json"))
-            (work / "package").replace(package)
-    print(f"{filename} {record['sha256']}")
+            changes = [*products.items(), (work / "record", records / (filename + ".json")),
+                       (work / "package", package)]
+            # Keep old inodes available until the whole publication succeeds.
+            backups = {}
+            for index, (_, target) in enumerate(changes):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                backup = work / str(index)
+                try:
+                    os.link(target, backup, follow_symlinks=False)
+                    backups[target] = backup
+                except FileNotFoundError:
+                    pass
+            replaced = []
+            try:
+                for source, target in changes:
+                    source.replace(target)
+                    replaced.append(target)
+            except BaseException:
+                for target in reversed(replaced):
+                    if target in backups:
+                        backups[target].replace(target)
+                    else:
+                        target.unlink()
+                raise
