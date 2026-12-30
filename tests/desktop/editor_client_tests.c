@@ -776,6 +776,63 @@ static void test_slices(gui_fontset* fonts, int mode)
     editor_free(ed);
 }
 
+static gui_io_work held;
+
+static int hold(void* context, gui_io_work work)
+{
+    held = work;
+    return 0;
+}
+
+static int guide_load(void* context, const char* path, char** data, size_t* length)
+{
+    const char* answer = context;
+    if (!answer)
+    {
+        return ENOENT;
+    }
+    *data = strdup(answer);
+    *length = strlen(answer);
+    return !strcmp(answer, "partial") ? EIO : 0;
+}
+
+static void guides(gui_fontset* fonts)
+{
+    static editor ed;
+    for (int zh = 0; zh < 2; zh++)
+    {
+        gui_names_configure(GUI_NAMES_PLAIN, zh ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+        const char* path = zh ? "/usr/share/desktop-apps/guide-zh.txt" : "/usr/share/desktop-apps/guide-en.txt";
+        const char* answers[] = {NULL, "", "partial", "bad\xff", zh ? "帮助" : "Help"};
+        for (int i = 0; i < 5; i++)
+        {
+            editor_io io = {.load = guide_load, .context = (void*)answers[i], .queue.submit = hold};
+            assert(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+            char long_path[1024];
+            memset(long_path, 'x', sizeof(long_path) - 1);
+            long_path[sizeof(long_path) - 1] = 0;
+            editor_open(&ed, long_path);
+            assert(!ed.pending && !ed.path[0]);
+            editor_open(&ed, path);
+            assert(ed.pending && !ed.length);
+            held.run(held.data);
+            assert(ed.pending);
+            gui_io_complete(io.queue, held);
+            assert(!ed.pending);
+            if (i < 4)
+            {
+                assert(!ed.path[0] && strstr(ed.message, zh ? "帮助" : "Help"));
+            }
+            else
+            {
+                assert(!strcmp(ed.data, answers[i]) && !strcmp(ed.path, path));
+            }
+            editor_free(&ed);
+        }
+    }
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
@@ -805,13 +862,22 @@ int main(int argc, char** argv)
     }
 #endif
     gui_fontset* fonts = gui_open_ui_fonts(argv[1], 15);
+    assert(fonts);
+    guides(fonts);
     static struct app app;
     app.watch.fd = -1;
     editor_io io = {0};
     assert(fonts && !editor_init(&app.ed, fonts, NULL, &io, 560, 432));
     char path[] = "./editor-XXXXXX";
     int fd = mkstemp(path);
-    assert(fd >= 0 && !ftruncate(fd, EDITOR_MAX_DOCUMENT));
+    assert(fd >= 0);
+    /* A sparse file contains NUL bytes, which the editor rejects as binary. */
+    char block[4096];
+    memset(block, 'a', sizeof(block));
+    for (size_t at = 0; at < EDITOR_MAX_DOCUMENT; at += sizeof(block))
+    {
+        assert(write(fd, block, sizeof(block)) == sizeof(block));
+    }
     app.ed.io.context = &app.ed;
     app.ed.io.load = real_load;
     editor_open(&app.ed, path);

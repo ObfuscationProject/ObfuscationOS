@@ -49,7 +49,7 @@ parser.add_argument('--clock-set-probes', type=Path, help='Explicit ten-profile 
 parser.add_argument('--clock-set-diagnostic', action='store_true', help='Require privileged software clock provenance, separate from public adapters')
 parser.add_argument('--maintained-ext4', action='store_true', help='Require SDK-only maintained timestamp diagnostics across all six ext4 layouts')
 parser.add_argument('--maintained-time-probes', type=Path, help='Explicit ten-profile musl maintained timestamp probe bundle with dependency and source inventories')
-parser.add_argument('--linux-stat-musl-builds', type=Path, help='Explicit musl root with ARCH/debug-optimized-v1 builds; require six SDK31 stat policy/epoch guests per row')
+parser.add_argument('--linux-stat-musl-builds', type=Path, help='Explicit musl root with ARCH/debug-optimized-v1 builds; require six SDK stat policy/epoch guests per row')
 parser.add_argument('--linux-stat-ppc-clang', type=Path, help='Explicit clang for the retained PPC musl build')
 a = parser.parse_args()
 a.musl_realtime = a.musl_realtime or a.musl_mkdir

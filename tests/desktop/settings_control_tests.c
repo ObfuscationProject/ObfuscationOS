@@ -10,12 +10,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static char disks[1024] = "vda 512 4096 0 0\nusb0 512 4096 1 2\n";
 static char resolver[80] = "nameserver 2001:db8:1111:2222:3333:4444:5555:6666\n";
 
 static FILE* sync_file(const char* path, const char* mode)
 {
     static char value[] = "interrupted";
-    static char disks[] = "vda 512 4096 0 0\nusb0 512 4096 1 2\n";
     if (!strcmp(path, "/run/disks"))
     {
         return fmemopen(disks, strlen(disks), mode);
@@ -87,6 +87,14 @@ int main(void)
 {
     assert(response("OKSEAT1 OK\n") == PW_CHANGED);
     assert(response("OKSEAT1 ERROR code=failed\n") == PW_FAILED);
+    assert(response("OKSEAT1 O") == PW_UNCERTAIN && response("bad\n") == PW_UNCERTAIN);
+    seat = -1;
+    assert(system_control(NULL, "OKSEAT1 MOUSE first=0 second=0", NULL) == PW_FAILED);
+    int slow[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, slow));
+    seat = slow[0];
+    assert(system_control(NULL, "OKSEAT1 MOUSE first=0 second=0", NULL) == PW_UNCERTAIN);
+    close(slow[1]);
     int lost = response("") == PW_UNCERTAIN;
     prefs_info info = {0};
     assert(!setenv("TZ", "JST-9", 1));
@@ -94,6 +102,19 @@ int main(void)
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
     inventory(&info, 1);
     assert(info.count == 2 && !strcmp(info.lines[0], "Disk   vda") && !strcmp(info.lines[1], "System disk   usb0"));
+    for (int zh = 0; zh < 2; zh++)
+    {
+        gui_names_configure(GUI_NAMES_PLAIN, zh ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+        prefs_info list = {0};
+        disks[0] = 0;
+        inventory(&list, 1);
+        assert(!list.count);
+        memset(disks, 'x', 255);
+        strcpy(disks + 255, "bogus 512 4096 0 0\nbad wrong values 3 1\nvda 512 4096 1 0\n");
+        inventory(&list, 1);
+        assert(list.count == 1 && !strcmp(list.lines[0], zh ? "系统磁盘   vda" : "System disk   vda"));
+    }
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
     inspect_system(PREFS_NETWORK, &info);
     assert(strstr(info.summary, "Connected") && strstr(info.summary, "2001:db8::1/64") && !*info.address);
     assert(strstr(info.summary, "DNS 2001:db8:1111:2222:3333:4444:5555:6666") && !*info.dns);

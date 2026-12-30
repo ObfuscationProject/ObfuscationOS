@@ -6,6 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from kernel_sdk import MODULE_ABI
 import native_signal_production_evidence as evidence
 import qualify_native_signal_production as qualifier
 from native_child_exit_guest import ARCHES
@@ -17,7 +18,7 @@ COUNTS = dict(positive=0, negative=0, observer=0)
 
 
 def profile(arch, mode):
-    return dict(abi_version=31, arch=arch, mode=mode, native_signal_profile='bounded-bootcpu-v1',
+    return dict(abi_version=MODULE_ABI, arch=arch, mode=mode, native_signal_profile='bounded-bootcpu-v1',
                 defines=['OK_NATIVE_SIGNAL_RUNTIME'], cxxflags=[],
                 asflags=['-DOK_NATIVE_SIGNAL_RUNTIME'] if arch == 'mips64' else [],
                 triple=evidence.ARCH_TRIPLES[arch], compiler=dict(version='14.2.0'))

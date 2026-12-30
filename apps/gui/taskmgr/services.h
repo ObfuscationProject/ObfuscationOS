@@ -36,6 +36,7 @@ void tasks_refresh_services(tasks_app* app)
         strcpy(selected, app->service[list->selected].service);
     }
     int top = list->top, previous = list->selected;
+    int empty = !app->service_count;
     app->service_count = app->io.services ? app->io.services(app->io.context, app->service) : -1;
     gui_list_clear(list);
     list->selected = previous;
@@ -72,6 +73,10 @@ void tasks_refresh_services(tasks_app* app)
     if (app->service_count <= 0)
     {
         gui_set_text(app->status, gui_text("Service status unavailable.", "无法获取服务状态。"));
+    }
+    else if (empty)
+    {
+        gui_set_text(app->status, gui_text("Choose a service, then Start or Stop.", "选择服务后启动或停止。"));
     }
     app->ui.dirty = 1;
 }

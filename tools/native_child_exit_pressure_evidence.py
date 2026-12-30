@@ -1,4 +1,5 @@
 """SDK-only natural fork exhaustion, child policy and exact reclaim qualification."""
+from kernel_sdk import MODULE_ABI
 import re
 from native_signal_sleep_evidence import admit_sdk
 from object_pressure_evidence import failure_line as general_failure, decode_frames
@@ -126,7 +127,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
             raise ValueError('pressure command lacks fresh owned entries or has rejected/faulting capture')
         commands.append(delta)
         previous_frame,previous_stack=frame,stack
-    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=31,minimum_leases_per_run=[row['minimum_entry_leases'] for row in observations],
+    return dict(runs=2,kind=kind,architecture=arch,sdk_abi=MODULE_ABI,minimum_leases_per_run=[row['minimum_entry_leases'] for row in observations],
                 image_publications_per_run=1,scope='actual-user-private-child-exit-pressure',
                 observations=observations,natural_fork_exhaustion=True,failed_forks_per_run=9,
                 actual_blocked_pressure_reads=True,complete_automatic_reap_accounting=True,

@@ -7,6 +7,7 @@ oracle, and a completed Virtio call is not evidence of physical power loss.
 from __future__ import annotations
 
 import re
+from native_support import MODULE_ABI
 
 
 ARCHES = ("x86_64", "i386", "mips")
@@ -14,10 +15,10 @@ MAX_SERIAL_BYTES = 256 * 1024
 UINT32_MAX = (1 << 32) - 1
 UINT64_MAX = (1 << 64) - 1
 NUMBER = rb"(0|[1-9][0-9]{0,19})"
-FIXTURE = b"JDMODE_FIXTURE_BEGIN scope=actual-musl-user-mode sdk=31 sdk-only=1 uid=1000 clock=in-range"
+FIXTURE = f"JDMODE_FIXTURE_BEGIN scope=actual-musl-user-mode sdk={MODULE_ABI} sdk-only=1 uid=1000 clock=in-range".encode()
 STORAGE = b"JDMODE_STORAGE virtio=1 policy=maintained-noatime aliases=2 root=archive clock=administrator-software"
 CREDENTIALS = b"JDMODE_CREDENTIALS uid=1000 euid=1000 gid=1000 egid=1000 before-entry=1 personality=linux"
-USER = b"JDMODE_USER_BEGIN uid=1000 sdk=31 scope=actual-musl-syscalls"
+USER = b"JDMODE_USER_BEGIN uid=1000 scope=actual-musl-syscalls"
 OPERATION = b"JDMODE_OP_BEGIN ordinal=1 name=chmod"
 HARDWARE = b"OK_NATIVE scope=hardware init=loaded"
 IO = re.compile(rb"JDMODE_IO ordinal=" + NUMBER + rb" kind=(write|flush) sector=" + NUMBER +

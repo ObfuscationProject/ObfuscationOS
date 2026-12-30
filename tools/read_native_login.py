@@ -19,7 +19,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES, validate_sdk
 from qemu_distro import command_for
 from native_login_evidence import SEED, CUT, SESSION, account, serial, need
 from native_login_build import sha, inspect as inspect_build
@@ -197,7 +197,7 @@ class Reader:
                  'explicit reader compiler/QEMU differs from original executed tools')
             self.pin(sdk / 'manifest.json', result['sdk_manifest_sha256'])
             manifest = validate_sdk(sdk, 'x86_64', self.args.mode, self.args.compiler.resolve())
-            need(manifest['abi_version'] == 69 and manifest['native_persistent_sync_profile'] ==
+            need(manifest['abi_version'] == MODULE_ABI and manifest['native_persistent_sync_profile'] ==
                  'retained-linked-mounted-ordered-journal-device-flush-v1', 'strict persistent SDK absent')
             for name, digest in manifest['files'].items():
                 self.pin(sdk / name, digest)

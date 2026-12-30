@@ -2,6 +2,7 @@
 """Execute two SDK-only journalled-root boots and check the entire disk and I/O trace."""
 from __future__ import annotations
 
+from kernel_sdk import MODULE_ABI
 import argparse
 import hashlib
 import json
@@ -124,14 +125,14 @@ def main() -> None:
     build, out = args.build.resolve(), args.output.resolve()
     require(sha(build / 'result.json') == args.build_result_sha256, 'explicit build receipt changed')
     built = json.loads((build / 'result.json').read_text())
-    require(built.get('status') == 'prepared-not-executed' and built.get('sdk_abi') == 34 and
-            built.get('kernel_source_compiled') is False, 'build is not an SDK34 artifact consumer')
+    require(built.get('status') == 'prepared-not-executed' and built.get('sdk_abi') == MODULE_ABI and
+            built.get('kernel_source_compiled') is False, f'build is not an SDK{MODULE_ABI} artifact consumer')
     for name, key in [('initial-guarded.img', 'initial_disk_sha256'),
                       ('fixture.bin', 'kernel_image_sha256'), ('rootfs.okar', 'archive_sha256')]:
         require(sha(build / name) == built[key], 'build artifact changed: ' + name)
     require((build / 'rootfs.okar').stat().st_size == 16, 'archive must contain no /init')
     out.mkdir(parents=True, exist_ok=False)
-    report = {'status': 'running', 'scope': 'SDK34 QEMU guest, actual completed Virtio calls and independent full-image oracle',
+    report = {'status': 'running', 'scope': f'SDK{MODULE_ABI} QEMU guest, actual completed Virtio calls and independent full-image oracle',
               'build_result_sha256': args.build_result_sha256, 'runner_sha256': sha(Path(__file__)),
               'architecture': built['architecture'], 'mode': built['mode'], 'sdk_manifest_sha256': built['sdk_manifest_sha256'],
               'kernel_image_sha256': built['kernel_image_sha256'], 'user_elf_sha256': built['user_elf_sha256'],
@@ -204,7 +205,7 @@ def main() -> None:
         save()
         raise
     save()
-    print('PASS SDK34 disk-root two-boot guest and full-image oracle:', built['architecture'], built['mode'])
+    print(f'PASS SDK{MODULE_ABI} disk-root two-boot guest and full-image oracle:', built['architecture'], built['mode'])
 
 
 if __name__ == '__main__':

@@ -53,7 +53,7 @@ typedef struct vt
     int cols, rows;
     vt_cell *screen, *primary, *alternate, *storage;
     int alternate_active;
-    int x, y, wrap_pending;
+    int x, y, wrap_pending, carriage_return;
     int saved_x, saved_y;
     uint32_t saved_fg, saved_bg, fg, bg;
     uint8_t saved_attrs, saved_underline, attrs, underline;

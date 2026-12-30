@@ -2,6 +2,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/arch/realtime.hpp>
 #include <ok/core/entry.hpp>
+#include <ok/core/module.hpp>
 #include <ok/fs/ext4/mount.hpp>
 #include <ok/user/runtime.hpp>
 #include "../../drivers/virtio/block.hpp"
@@ -365,7 +366,9 @@ extern "C" Status ok_boot_filesystem(fs::VirtualFileSystem& vfs)
 extern "C" [[noreturn]] void kernel_main()
 {
     ok_platform_console_init();
-    emit("JMODE_FIXTURE_BEGIN scope=actual-musl-user-mode sdk=31 sdk-only=1");
+    emit("JMODE_FIXTURE_BEGIN scope=actual-musl-user-mode");
+    field("sdk", kernel_module_abi_version);
+    emit(" sdk-only=1");
     field("uid", JMODE_UID);
     emit(JMODE_NEGATIVE_CLOCK ? " clock=negative\n" : " clock=in-range\n");
     check(user::native::prepare_memory().ok(), "native memory preparation");

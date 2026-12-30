@@ -155,7 +155,9 @@ void disks_select(struct disks* d, int index)
 
 int disks_append(struct disks* d, const struct disk_row* row)
 {
-    if (d->count >= 4096 || !row->name[0] || !row->bytes || row->part > PART_MAX)
+    if (d->count >= 4096 || !row->name[0] || !row->bytes || row->part > PART_MAX || row->name[sizeof(row->name) - 1]
+        || row->model[sizeof(row->model) - 1] || row->mount[sizeof(row->mount) - 1] || row->fs > FS_ISO
+        || row->start > row->bytes || (row->length != DISK_UNKNOWN && row->length > row->bytes - row->start))
     {
         return 0;
     }
@@ -394,6 +396,14 @@ void disks_tick(ak_app* app, int id, void* user)
         if (code < DISK_READY)
         {
             finish(d, code);
+            break;
+        }
+        /* A list cannot ask us to commit a change. Only an erase that
+         * passed review may ask once, before writing begins. */
+        if ((d->busy < 0 && code != DISK_READY && code != DISK_ROW) || (d->busy > 0 && code == DISK_ROW)
+            || (code == DISK_CONFIRM && (d->busy < DISK_TABLE || d->commit_at || d->committed)))
+        {
+            finish(d, DISK_INVALID);
             break;
         }
         if (code == DISK_ROW)

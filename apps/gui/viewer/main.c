@@ -17,6 +17,7 @@ typedef struct request
     image picture;
     gui_file_watch watch;
     int direction, advance, result;
+    atomic_int* cancelled;
 } request;
 
 typedef struct app
@@ -25,7 +26,8 @@ typedef struct app
     viewer view;
     gui_file_job job;
     gui_io_queue queue;
-    request work;
+    request work, candidate;
+    atomic_int cancelled;
     unsigned events, drawn, cols, rows;
     int focus, turns, zoom;
     gui_file_watch watch;
@@ -40,7 +42,7 @@ static void decode(void* context)
         r->result = image_next(&r->picture);
         return;
     }
-    if (r->direction && !viewer_neighbor(r->path, r->direction))
+    if (r->direction && !viewer_neighbor(r->path, r->direction, r->cancelled))
     {
         r->result = 0;
         return;
@@ -50,8 +52,10 @@ static void decode(void* context)
     free(r->bytes);
     r->bytes = NULL;
     size_t n = 0;
-    r->result =
-        gui_read_file(r->path, IMAGE_FILE_LIMIT, &r->bytes, &n) || image_decode(&r->picture, r->bytes, n) ? -1 : 1;
+    r->result = gui_read_file(r->path, IMAGE_FILE_LIMIT, &r->bytes, &n) || (r->direction && atomic_load(r->cancelled))
+                        || image_decode(&r->picture, r->bytes, n)
+                    ? -1
+                    : 1;
     if (!r->picture.animation)
     {
         free(r->bytes);
@@ -62,6 +66,14 @@ static void decode(void* context)
 static void start(app* a, int advance, int direction)
 {
     request* r = &a->work;
+    if (direction)
+    {
+        /* Leave the current animation and its input alive until the scan wins. */
+        atomic_store(&a->cancelled, 0);
+        r = &a->candidate;
+        *r = (request){.cancelled = &a->cancelled, .watch.fd = -1};
+        strcpy(r->path, a->view.path);
+    }
     r->advance = advance;
     r->direction = direction;
     a->timed = 0;
@@ -84,6 +96,10 @@ static void start(app* a, int advance, int direction)
 static void update(app* a)
 {
     viewer* v = &a->view;
+    if (v->quit || v->navigate)
+    {
+        atomic_store(&a->cancelled, 1);
+    }
     if (v->quit)
     {
         gui_window_quit(a->chrome.window, 0);
@@ -119,6 +135,30 @@ static void completed(app* a)
 {
     viewer* v = &a->view;
     request* r = &a->work;
+    if (a->job.work.data == &a->candidate)
+    {
+        request* candidate = &a->candidate;
+        if (atomic_load(&a->cancelled))
+        {
+            if (candidate->watch.fd >= 0)
+            {
+                close(candidate->watch.fd);
+            }
+            image_free(&candidate->picture);
+            free(candidate->bytes);
+            return;
+        }
+        if (candidate->result)
+        {
+            image_free(&r->picture);
+            free(r->bytes);
+            *r = *candidate;
+        }
+        else
+        {
+            r->advance = r->result = 0;
+        }
+    }
     if (!r->advance)
     {
         if (r->result)
@@ -184,6 +224,7 @@ static void completed(app* a)
 static void close_request(void* user)
 {
     app* a = user;
+    atomic_store(&a->cancelled, 1);
     gui_window_quit(a->chrome.window, 0);
 }
 
@@ -234,7 +275,7 @@ static void timer(void* user)
  * Keep the loading message and any error that is all we have to show. */
 static void uncover(app* a)
 {
-    if (a->view.picture.pixels && (!a->job.work.run || a->work.advance))
+    if (a->view.picture.pixels && (!a->job.work.run || (a->job.work.data == &a->work && a->work.advance)))
     {
         a->view.message = NULL;
     }
@@ -436,6 +477,7 @@ int main(int argc, char** argv)
     /* A disposable read can outlive the window. Its storage is static. */
     if (a.job.work.run)
     {
+        atomic_store(&a.cancelled, 1);
         gui_file_stop(&a.job);
     }
     else

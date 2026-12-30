@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a private native stat runner against an exact exported SDK31."""
+"""Build a private native stat runner against an exact exported SDK."""
 from pathlib import Path
 import argparse
 import json
@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from test_linux_stat_user import ARCH_TRIPLES, POLICIES, EPOCHS, inventory, sha, executable_identity
-from kernel_sdk import validate_sdk
+from kernel_sdk import MODULE_ABI, validate_sdk
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -59,8 +59,8 @@ def main():
         triple = ARCH_TRIPLES[args.arch]
         cxx = args.toolchain.resolve() / 'bin' / (triple + '-g++')
         manifest = validate_sdk(sdk, args.arch, args.mode, cxx)
-        if manifest['abi_version'] != 31:
-            raise ValueError('native runner requires SDK31')
+        if manifest['abi_version'] != MODULE_ABI:
+            raise ValueError(f'native runner requires SDK{MODULE_ABI}')
         selected = [name for name in source_inventory['files'] if
                     name.startswith(('sdk/include/', 'lib/okcrt/')) or name in
                     ('xmake/linux_stat_runner.lua', 'xmake/arch.lua', 'tools/kernel_sdk.py', 'tests/stat_fixture.h',

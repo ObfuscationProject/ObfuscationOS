@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SDK-only journalled native login, restart, staged recovery and entropy refusal.
 
-Requires a new explicit qualified ABI69/UAPI0.9 handoff. Historical workflow
+Requires a new explicit qualified SDK/UAPI0.9 handoff. Historical workflow
 receipt profiles are never admitted. Failed originals remain preserved. QEMU
 is retired by the host; this campaign does not establish clean guest shutdown.
 """
@@ -21,7 +21,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from kernel_sdk import ARCH_TRIPLES, validate_sdk
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES, validate_sdk
 from object_pressure_evidence import source_files
 from qemu_distro import command_for
 from native_login_evidence import SEED, CUT, SESSION, account, serial as inspect_serial, need
@@ -368,8 +368,8 @@ class Campaign:
         sdk_input = self.args.kernel_sdk.resolve()
         need(sha(sdk_input / 'manifest.json') == self.args.sdk_manifest_sha256, 'explicit SDK pin differs')
         manifest = validate_sdk(sdk_input, 'x86_64', self.args.mode, self.args.compiler.resolve())
-        need(manifest['abi_version'] == 69 and manifest['native_persistent_sync_profile'] ==
-             'retained-linked-mounted-ordered-journal-device-flush-v1', 'new ABI69 persistent provider SDK required')
+        need(manifest['abi_version'] == MODULE_ABI and manifest['native_persistent_sync_profile'] ==
+             'retained-linked-mounted-ordered-journal-device-flush-v1', f'new ABI{MODULE_ABI} persistent provider SDK required')
         contract, values = admit_handoff(self.args.qualification_inputs.resolve(), self.args.qualification_inputs_sha256,
                                         sdk_input, self.args.sdk_manifest_sha256, self.args.mode)
         files = login_source_files(ROOT)

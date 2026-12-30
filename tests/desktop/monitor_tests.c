@@ -139,6 +139,23 @@ static int control_messages(void)
     tasks_io io = {.services = services};
     assert(!tasks_init(&tasks, NULL, NULL, &io, 700, 480));
     assert(!prefs_init(&prefs, NULL, NULL, &(prefs_io){0}, 440, 420));
+    /* Shared asynchronous control path. Keep waiting across a fragment,
+     * and clear the busy state without claiming success on disconnection. */
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    struct pw_call call = {.fd = pair[0]};
+    assert(pw_read(&call) == PW_WAITING);
+    assert(write(pair[1], "OKADM", 5) == 5 && pw_read(&call) == PW_WAITING);
+    tasks_control_result(&tasks, PW_WAITING);
+    prefs_system_result(&prefs, PW_WAITING);
+    assert(tasks.waiting && prefs.waiting && tasks.back->disabled && prefs.submit->disabled);
+    close(pair[1]);
+    enum pw_result eof = pw_read(&call);
+    close(pair[0]);
+    assert(eof == PW_UNCERTAIN && control_reply("malformed\n") == PW_UNCERTAIN);
+    tasks_control_result(&tasks, eof);
+    prefs_system_result(&prefs, eof);
+    assert(!tasks.waiting && !prefs.waiting && !tasks.back->disabled && !prefs.submit->disabled);
     tasks_control_result(&tasks, control_reply("OKADMIN1 ERROR code=required\n"));
     int required = !strcmp(
         tasks.status->text,
@@ -150,6 +167,22 @@ static int control_messages(void)
     const char* check = gui_text("No confirmation. Check the current state.", "未收到确认，请检查当前状态。");
     int service = !strcmp(tasks.status->text, check);
     int setting = !strcmp(prefs.status->text, check);
+    service_count = -1;
+    tasks_refresh_services(&tasks);
+    assert(!tasks.service_count && tasks.start->disabled && tasks.stop->disabled);
+    service_count = 0;
+    tasks_refresh_services(&tasks);
+    assert(!tasks.service_count && tasks.service_list->empty_text);
+    service_count = 2;
+    tasks_refresh_services(&tasks);
+    assert(tasks.service_count == 2 && !tasks.start->disabled);
+    assert(!strcmp(tasks.status->text, gui_text("Choose a service, then Start or Stop.", "选择服务后启动或停止。")));
+    const char* name = "中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文";
+    char sample[256];
+    snprintf(sample, sizeof(sample), "42 (%s) S 7 42 42 0 -1 0 0 0 0 0 120 3 0 0 20 0 3 0 500 102400 25\n", name);
+    tasks_row row;
+    assert(!tasks_parse_stat(sample, strlen(sample), 4, &row));
+    assert(strlen(row.name) == 45 && !memcmp(row.name, name, 45));
     tasks_free(&tasks);
     prefs_free(&prefs);
     if (!required || !service || !setting)

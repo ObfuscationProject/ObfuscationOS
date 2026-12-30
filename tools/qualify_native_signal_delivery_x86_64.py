@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from qemu_distro import command_for
 from build_musl_probe import admit_musl_build
-from kernel_sdk import ARCH_TRIPLES
+from kernel_sdk import MODULE_ABI, ARCH_TRIPLES
 from musl_source import FLAGS, inspect_elf, ppc_frontend
 from mips64_softfp import admit as admit_softfp
 from object_pressure_evidence import (admit_sources,
@@ -127,7 +127,7 @@ def run(args):
         raise ValueError('qualification output must be outside the mutable OS source tree')
     out.mkdir(parents=True, exist_ok=False)
     record = dict(schema=1, status='preparing', architecture=args.arch, mode=args.mode,
-                  sdk_abi=31, probe_kind=args.probe, sdk_only=True, kernel_source_compiled=False, cpus=1,
+                  sdk_abi=MODULE_ABI, probe_kind=args.probe, sdk_only=True, kernel_source_compiled=False, cpus=1,
                   physical=False, smp=False, executed=False, commands=[], inputs={},
                   scope='Private i386/x86_64/AArch64/ARM32/RV32/RV64/LoongArch64/MIPS o32/MIPS64 n64/PPC32 e500v2 Debug signal execution: raw frame or ordinary libc/pthread probe as explicitly selected. No production action interface, other ISA frames, blocking restart, cancellation, SMP or physical claim')
     if args.arch == 'ppc':

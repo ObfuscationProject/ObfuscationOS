@@ -1,6 +1,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/arch/realtime.hpp>
 #include <ok/core/entry.hpp>
+#include <ok/core/module.hpp>
 #include <ok/fs/ext4/mount.hpp>
 #include <ok/fs/ext4/txn.hpp>
 #include <ok/user/runtime.hpp>
@@ -363,7 +364,9 @@ extern "C" Status ok_boot_filesystem(fs::VirtualFileSystem& vfs)
 extern "C" [[noreturn]] void kernel_main()
 {
     ok_platform_console_init();
-    emit("JREC_FIXTURE_BEGIN scope=actual-musl-user-mode sdk=31 sdk-only=1");
+    emit("JREC_FIXTURE_BEGIN scope=actual-musl-user-mode");
+    field("sdk", kernel_module_abi_version);
+    emit(" sdk-only=1");
     field("uid", JREC_UID);
     emit("\n");
     check(user::native::prepare_memory().ok(), "native memory preparation");

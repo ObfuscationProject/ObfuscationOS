@@ -257,10 +257,12 @@ int vt_resize(vt* term, int cols, int rows)
         free(next);
         return -1;
     }
-    int old_cols = term->cols;
     int cx = term->alternate_active ? term->primary_x : term->x;
     int cy = term->alternate_active ? term->primary_y : term->y;
     int pending = term->alternate_active ? term->primary_wrap : term->wrap_pending;
+    /* A resize can split CR LF across PTY reads. Anchor the returned cursor
+     * to the end of its row during reflow, then restore column zero. */
+    int returned = !term->alternate_active && term->carriage_return;
     int last = term->rows - 1;
     while (last > cy && !used_columns(term->primary + last * term->cols, term->cols))
     {
@@ -272,7 +274,7 @@ int vt_resize(vt* term, int cols, int rows)
         const vt_cell* line =
             row < 0 ? vt_line(term, (long long)term->history_total + row) : term->primary + row * term->cols;
         int used = used_columns(line, term->cols);
-        int anchor = row == cy ? cx + pending : -1;
+        int anchor = row == cy ? (returned ? used : cx + pending) : -1;
         if (anchor > used)
         {
             used = anchor;
@@ -339,6 +341,10 @@ cropped:
     term->rows = rows;
     term->top = 0;
     term->bottom = rows - 1;
+    if (returned)
+    {
+        column = 0;
+    }
     term->primary_x = column == cols ? cols - 1 : column;
     term->primary_y = cursor < (int)next->history_total ? 0 : cursor - (int)next->history_total;
     term->primary_wrap = column == cols && term->autowrap;
@@ -350,15 +356,11 @@ cropped:
     }
     else
     {
-        /* A pending wrap points at the last cell, but the next write belongs after it. */
-        if (term->wrap_pending && cols > old_cols && term->y < rows)
-        {
-            ++term->x;
-        }
-        if (cols != old_cols || term->y >= rows)
-        {
-            term->wrap_pending = 0;
-        }
+        /* Preserve the insertion point after the last retained glyph even
+         * when a formerly interior column becomes the new right edge. */
+        int insertion = term->x + term->wrap_pending;
+        term->wrap_pending = term->y < rows && insertion == cols && term->autowrap;
+        term->x = insertion;
         if (term->x >= cols)
         {
             term->x = cols - 1;
@@ -1380,6 +1382,7 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
     {
         uint8_t byte = data[index];
         ++term->bytes;
+        term->carriage_return = term->state == GROUND && byte == '\r';
         switch (term->state)
         {
             case GROUND:

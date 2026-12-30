@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run privileged software realtime provenance checks against one exact SDK31."""
+"""Run privileged software realtime provenance checks against one exact SDK."""
 from __future__ import annotations
 import argparse
 import datetime
@@ -14,6 +14,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent/'jbd2'))
 from native_support import ARCH_TRIPLES, QEMU, snapshot_sdk, machine, boot, validate_sdk
+from kernel_sdk import MODULE_ABI
 
 ROOT = Path(__file__).resolve().parents[1]
 POSITIVE = {'arm32', 'aarch64', 'rv32', 'rv64'}
@@ -181,11 +182,11 @@ def main():
         sdk = out/'sdk'; manifest, sdk_sha = snapshot_sdk(args.kernel_sdk,sdk,args.arch,cxx,args.mode)
         required = {'include/ok/arch/clock.hpp','include/ok/arch/realtime.hpp','include/ok/time/realtime_clock.hpp',
                     'include/ok/user/clock_set.hpp','include/ok/user/user.hpp'}
-        if manifest['abi_version'] != 31 or not required.issubset(manifest['files']):
-            raise ValueError('exact SDK31 clock setter interfaces required')
+        if manifest['abi_version'] != MODULE_ABI or not required.issubset(manifest['files']):
+            raise ValueError(f'exact SDK{MODULE_ABI} clock setter interfaces required')
         if '-frtti' not in manifest['cxxflags'] or '-fno-rtti' in manifest['cxxflags']:
             raise ValueError('RTTI contract')
-        report.update(sdk_abi=31,sdk_manifest_sha256=sdk_sha,compiler=manifest['compiler'],
+        report.update(sdk_abi=MODULE_ABI,sdk_manifest_sha256=sdk_sha,compiler=manifest['compiler'],
                       sdk_input_manifest=str(args.kernel_sdk.resolve()/'manifest.json'))
         sources = {}
         for relative in SOURCES:

@@ -13,6 +13,10 @@
 
 #include <stddef.h>
 
+#define EDITOR_GUIDE_EN "/usr/share/desktop-apps/guide-en.txt"
+#define EDITOR_GUIDE_ZH "/usr/share/desktop-apps/guide-zh.txt"
+int editor_is_guide(const char* path);
+
 #define EDITOR_MAX_DOCUMENT (10u << 20)
 #define EDITOR_TABS 6
 #define EDITOR_RECENT 6

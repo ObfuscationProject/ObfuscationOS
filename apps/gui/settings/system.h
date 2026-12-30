@@ -48,8 +48,28 @@ static void inventory(prefs_info* info, int storage)
     {
         while (fgets(line, sizeof(line), disks) && info->count < 76)
         {
-            unsigned system;
-            if (sscanf(line, "%47s %*s %*s %u", name, &system) == 2)
+            /* A fragment of an overlong device name is not a new record. */
+            if (!strchr(line, '\n'))
+            {
+                int c;
+                while ((c = fgetc(disks)) != EOF && c != '\n')
+                {
+                }
+                continue;
+            }
+            unsigned logical, system, part;
+            int end = 0;
+            if (sscanf(
+                    line,
+                    "%27[a-zA-Z0-9_-]%*1[ ]%4u%*1[ ]%*20[0-9]%*1[ ]%1u%*1[ ]%3u%n",
+                    name,
+                    &logical,
+                    &system,
+                    &part,
+                    &end
+                ) == 4
+                && line[end] == '\n' && (logical == 512 || logical == 4096) && system <= 1 && part <= 128
+                && (system || !part))
             {
                 const char* label = system ? gui_text("System disk", "系统磁盘") : gui_text("Disk", "磁盘");
                 snprintf(info->lines[info->count++], 112, "%s   %s", label, name);

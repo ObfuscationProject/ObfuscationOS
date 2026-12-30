@@ -166,9 +166,7 @@ static int real_load(void* context, const char* path, char** data, size_t* lengt
     editor* ed = context;
     int result = gui_document_open(&ed->request.target, path, EDITOR_MAX_DOCUMENT, data, length);
 #ifdef OK_GUI_NATIVE
-    if (!result
-        && (!strcmp(path, "/usr/share/desktop-apps/guide-en.txt")
-            || !strcmp(path, "/usr/share/desktop-apps/guide-zh.txt")))
+    if (!result && *length && editor_is_guide(path))
     {
         guide_shortcuts(strstr(path, "-zh.") != NULL, data, length);
     }
@@ -327,8 +325,7 @@ static void report_completion(void* user)
     struct app* app = user;
 #ifdef OK_GUI_NATIVE
     const editor_request* request = &app->ed.request;
-    if (!request->error
-        && strncmp(request->path, "/usr/share/desktop-apps/guide-", strlen("/usr/share/desktop-apps/guide-")))
+    if (!request->error && !editor_is_guide(request->path))
     {
         struct gui_recent list;
         gui_recent_list("editor", &list, request->path);
@@ -589,7 +586,7 @@ int main(int argc, char** argv)
         }
         else if (!strcmp(argv[index], "--guide") && !path)
         {
-            path = gui_text("/usr/share/desktop-apps/guide-en.txt", "/usr/share/desktop-apps/guide-zh.txt");
+            path = gui_text(EDITOR_GUIDE_EN, EDITOR_GUIDE_ZH);
         }
         else if (argv[index][0] != '-' && !path)
         {

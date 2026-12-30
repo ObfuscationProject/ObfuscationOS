@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an SDK41-only mounted-dirty disk-root fixture; execution belongs to the outer campaign.
+"""Build an SDK-only mounted-dirty disk-root fixture; execution belongs to the outer campaign.
 
 The generated result binds an invocation snapshot, never a production milestone.
 The outer qualification campaign must pin this source and preserve each result.
@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools/jbd2'), str(ROOT / 'tools'), str(ROOT / 'scripts')]
 from native_support import ARCH_TRIPLES, QEMU, snapshot_sdk, validate_sdk
+from kernel_sdk import MODULE_ABI
 from qemu_distro import command_for
 from mkarchive import pack
 
@@ -77,7 +78,7 @@ def main():
         raise ValueError('native recovery probe requires UID1000 and in-range clock')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    report = dict(status='running', scope='SDK41 mounted-dirty disk-root fixture build only', architecture=args.arch,
+    report = dict(status='running', scope=f'SDK{MODULE_ABI} mounted-dirty disk-root fixture build only', architecture=args.arch,
                   mode=args.mode, uid=args.uid, negative_clock=args.negative_clock, sdk_only=True, kernel_source_compiled=False,
                   native_execution=False, musl_execution=False, physical=False, smp=False, cpus=1, commands=[])
 
@@ -125,9 +126,9 @@ def main():
             raise ValueError('explicit SDK manifest pin mismatch')
         sdk = out / 'sdk'
         manifest, sdk_hash = snapshot_sdk(args.kernel_sdk, sdk, args.arch, cxx, args.mode)
-        if manifest['abi_version'] != 41 or sdk_hash != args.sdk_manifest_sha256:
-            raise ValueError('exact architecture/mode/compiler SDK41 required')
-        report.update(sdk_manifest_sha256=sdk_hash, sdk_abi=41, compiler=manifest['compiler'])
+        if manifest['abi_version'] != MODULE_ABI or sdk_hash != args.sdk_manifest_sha256:
+            raise ValueError(f'exact architecture/mode/compiler SDK{MODULE_ABI} required')
+        report.update(sdk_manifest_sha256=sdk_hash, sdk_abi=MODULE_ABI, compiler=manifest['compiler'])
         musl = args.musl_probe.resolve()
         pinned_copy(musl / 'manifest.json', out / 'musl-manifest.json', args.musl_manifest_sha256)
         mm = json.loads((out / 'musl-manifest.json').read_text())

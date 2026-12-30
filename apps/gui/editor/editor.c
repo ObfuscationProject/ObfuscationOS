@@ -1839,6 +1839,11 @@ static void disk_prompt(editor* ed)
     ed->quit_shown = ed->quit_warning++;
 }
 
+int editor_is_guide(const char* path)
+{
+    return !strcmp(path, EDITOR_GUIDE_EN) || !strcmp(path, EDITOR_GUIDE_ZH);
+}
+
 static void loaded(void* context, int start_error)
 {
     editor* ed = context;
@@ -1876,7 +1881,12 @@ static void loaded(void* context, int start_error)
         apply_input(ed);
         return;
     }
-    int missing = error == ENOENT && (!*copy || strcmp(copy, ed->path));
+    int guide = editor_is_guide(copy);
+    if (guide && !error && !length)
+    {
+        error = EINVAL;
+    }
+    int missing = !guide && error == ENOENT && (!*copy || strcmp(copy, ed->path));
     if (missing)
     {
         error = 0;
@@ -1930,8 +1940,9 @@ static void loaded(void* context, int start_error)
             message,
             sizeof(message),
             "%s",
-            error == EILSEQ ? gui_text("Cannot open. Choose a UTF-8 text file.", "无法打开。请选择 UTF-8 文本文件。")
-                            : gui_text("Open failed. Check the name and access.", "打开失败。请检查名称和权限。")
+            guide             ? gui_text("Cannot open Help. Try again later.", "无法打开帮助。请稍后重试。")
+            : error == EILSEQ ? gui_text("Cannot open. Choose a UTF-8 text file.", "无法打开。请选择 UTF-8 文本文件。")
+                              : gui_text("Open failed. Check the name and access.", "打开失败。请检查名称和权限。")
         );
         set_message(ed, message);
         update_status(ed);

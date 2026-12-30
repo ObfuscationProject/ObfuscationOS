@@ -5,6 +5,8 @@
 #define gui_operation_error record_error
 #include "../../apps/gui/logs/main.c"
 #undef main
+#include <time.h>
+
 #include <assert.h>
 
 static int redraws, messages, interval, changes;
@@ -84,6 +86,59 @@ int main(int argc, char** argv)
     assert(!gui_durable_create(long_name, "line", 4));
     logs_select(&app.logs, logs_add_file(&app.logs, long_name));
     assert(!app.logs.error && app.logs.size == 4 && !strcmp(app.logs.path, long_name));
+    /* Rotate with an identical timestamp, then overwrite the same inode. */
+    struct stat old;
+    assert(!stat(long_name, &old));
+    const struct timespec dates[] = {old.st_atim, old.st_mtim};
+    assert(!gui_durable_create("replacement", "next", 4));
+    assert(!utimensat(AT_FDCWD, "replacement", dates, 0) && !rename("replacement", long_name));
+    logs_tick(&app.logs);
+    assert(app.logs.line_count == 1 && !strcmp(app.logs.lines[0], "next"));
+    int logfd = open(long_name, O_WRONLY);
+    assert(logfd >= 0 && write(logfd, "last", 4) == 4);
+    struct timespec changed[] = {old.st_atim, old.st_mtim};
+    changed[1].tv_nsec ^= 1;
+    assert(!futimens(logfd, changed));
+    logs_tick(&app.logs);
+    assert(!strcmp(app.logs.lines[0], "last"));
+    app.logs.ui.dirty = 0;
+    logs_tick(&app.logs);
+    assert(!app.logs.ui.dirty);
+    char block[8192];
+    memset(block, 'x', sizeof(block));
+    assert(lseek(logfd, 0, SEEK_SET) == 0);
+    for (int i = 0; i < 2048; i++)
+    {
+        assert(write(logfd, block, sizeof(block)) == (ssize_t)sizeof(block));
+    }
+    assert(!futimens(logfd, changed));
+    clock_t start = clock();
+    logs_tick(&app.logs);
+    assert(app.logs.request.length == LOGS_TAIL_BYTES + 1);
+    assert(app.logs.line_count == 1 && strlen(app.logs.lines[0]) == 1023 && app.logs.lines[0][0] == 'x');
+    printf(
+        "logs 16 MiB line: %lu bytes read, %.6f CPU seconds\n",
+        (unsigned long)app.logs.request.length,
+        (double)(clock() - start) / CLOCKS_PER_SEC
+    );
+    assert(!ftruncate(logfd, 0));
+    /* A sparse, newline-free binary line must still have a visible, bounded tail. */
+    assert(!ftruncate(logfd, 16 * 1024 * 1024) && !futimens(logfd, dates) && !close(logfd));
+    start = clock();
+    logs_tick(&app.logs);
+    assert(app.logs.request.length == LOGS_TAIL_BYTES + 1);
+    assert(app.logs.line_count == 1 && strlen(app.logs.lines[0]) < 1024 && app.logs.lines[0][0] == '.');
+    printf(
+        "logs 16 MiB binary: %lu bytes read, %.6f CPU seconds\n",
+        (unsigned long)app.logs.request.length,
+        (double)(clock() - start) / CLOCKS_PER_SEC
+    );
+    assert(!gui_durable_write(long_name, "\xff\0\x7f中", 6));
+    logs_tick(&app.logs);
+    assert(app.logs.line_count == 1 && !strcmp(app.logs.lines[0], "...中"));
+    char tiny[4];
+    assert(logs_decode_line("OKLB1 0000000000000007", 22, tiny, sizeof(tiny)) == 3);
+    assert(!logs_decode_line("x", 1, NULL, 0));
     /* A full tail can start on a line boundary or in the middle of a record. */
     char tail[LOGS_TAIL_BYTES + 1];
     memset(tail, 'a', sizeof(tail));
