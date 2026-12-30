@@ -49,6 +49,9 @@ def unpack(port: dict, archives: Path, out: Path) -> Path:
     return out / "source" / top
 
 
+POPCOUNT = ROOT / "tools/desktop/runtime/popcount.c"
+
+
 class Build:
     def __init__(self, out, profile, prefix, cc, log):
         self.out, self.profile, self.prefix, self.cc, self.log = out, profile, prefix, cc, log
@@ -486,6 +489,11 @@ def prepare(args):
     log = Log(out / "build.log", [], env)
     b = Build(out, profile, prefix, [sys.executable, "-B", musl_cc.__file__, driver], log)
     b.linux_target = tools["linux_target"]
+    if args.arch == "mips64":
+        # libgcc has no popcount for this ABI; GCC calls it for __builtin_popcount.
+        helper = b.compile(POPCOUNT, ["-fno-builtin", "-Wall", "-Werror"])
+        supplements.append(str(b.library("libpopcount.a", [helper])))
+        driver.write_text(json.dumps(profile, indent=2) + "\n")
 
     b.musl_files = sysroot.get("files", {})
     b.compiler_runtime = sysroot.get("compiler_runtime")
@@ -508,6 +516,8 @@ def build(args):
     inputs = [ROOT / "tools" / name for name in ("build_store.py", "build_python.py", "oap.py", "package_seed.py",
                                                 "release_paths.py", "static_elf.py")]
     inputs.extend(recipe.inputs)
+    if args.arch == "mips64":
+        inputs.append(POPCOUNT)
     inputs.extend(path for path in recipe.notices.values() if isinstance(path, Path))
     names = ports.order(descriptors, [args.name])
     manifest.update(name=args.name + "-package", version=port["version"],
