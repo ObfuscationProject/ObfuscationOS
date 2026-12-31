@@ -561,6 +561,11 @@ class DomainDevices(unittest.TestCase):
                           "-device", "virtio-rng-pci-non-transitional,rng=entropy0,addr=0x5"])
         self.assertEqual(gate.domain_devices("aarch64", ["-device", "virtio-net-device"]),
                          ["-device", "virtio-net-device", "-global", "virtio-mmio.force-legacy=false"])
+        for arch, nic in (("x86_64", "virtio-net-pci,netdev=net0,mac=02:11:22:33:44:55,disable-legacy=on"),
+                          ("aarch64", "virtio-net-device,netdev=net0,mac=02:11:22:33:44:55")):
+            self.assertEqual(gate.domain_devices(arch, ["-device", "virtio-rng-pci", "-device", nic], "e1000e"),
+                             ["-device", "virtio-rng-pci", "-device",
+                              "e1000e,netdev=net0,mac=02:11:22:33:44:55,romfile="])
 
 
 if __name__ == "__main__":
