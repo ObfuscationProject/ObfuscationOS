@@ -11,6 +11,7 @@
 // skipped, so a module only takes devices nobody has claimed.
 
 #include <ok/arch/clock.hpp>
+#include <ok/arch/direct.hpp>
 #include <ok/core/types.hpp>
 #include <ok/interrupt/platform.hpp>
 #include "../pci/config.hpp"
@@ -31,11 +32,10 @@ using ok::usize;
 
 inline u64 physical(const void* pointer)
 {
-    const auto address = reinterpret_cast<uptr>(pointer);
 #if defined(__mips__)
-    return address & 0x1fffffff;
+    return reinterpret_cast<uptr>(pointer) & 0x1fffffff;
 #else
-    return address;
+    return ok::arch::physical_address(pointer);
 #endif
 }
 

@@ -323,7 +323,7 @@ repeats a write. A failed stop keeps the DMA allocation charged.
   PRPs and private PRP lists. The INTx bottom half drains the completion
   queues on vector 0 and checks phase, queue and command ID. Command status
   belongs to one tag. A malformed completion or timeout fences all pairs.
-  ABI 109 can allocate, route and release MSI-X vectors (`ok/driver/pci.hpp`).
+  ABI 110 can allocate, route and release MSI-X vectors (`ok/driver/pci.hpp`).
   These drivers do not claim their functions through it yet and share INTx.
   Synchronous writes keep their original FUA policy. Tagged writes set FUA
   only when requested. FLUSH is explicit.

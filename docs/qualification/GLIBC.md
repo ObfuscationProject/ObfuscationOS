@@ -1,9 +1,9 @@
 # GNU libc 2.44 on x86_64
 
-**18 of 19 checks pass, so the gate is still red.** With the debug SDK of
-kernel a7174dd1 (module ABI 109) stock glibc 2.44 starts
-programs, threads, locales, name lookup and C++ exceptions. The check `low`
-fails: a program linked at 0x400000 lies below the user range. See the
+**All 19 checks pass.** With the debug SDK of the kernel with module
+ABI 110 stock glibc 2.44 starts programs, threads, locales, name lookup
+and C++ exceptions. The check `low` is a program linked at 0x400000. It
+needs that kernel, whose x86_64 user range starts at 64 KiB. See the
 [design](../design/GLIBC.md) for package scope and the ten-profile plan.
 No kernel change, glibc patch, preload, tunable or syscall shim is involved.
 
@@ -96,7 +96,7 @@ The hosted OAP parser accepted the 29 regular files. The package contains
 12 ELF files, 12 locale files and five notices. Different compiler or
 distribution versions have not been compared.
 
-The gate ran with one processor. All checks but `low` passed. An earlier run
+The gate ran with one processor. An earlier run
 with shared musl 1.2.5 staged beside it had musl's dyn-hello report
 interpreter, auxv, relocation, TLS, errno and stdio success between two GNU
 libc executions. The ABI survey requires completion, working basic futex,
@@ -120,7 +120,7 @@ operations below. The other successes were
   The DNS name was absent from hosts.
 * A System V PIE straight from the linker, and the loader started by itself.
 * The native `hello | cat` pipeline and a second dynamic glibc start
-  still succeeded after the failure.
+  still succeeded after a program that failed on the earlier kernel.
 
 The existing `scripts/test_shared_musl_guest.py` passed all six checks
 on a second copy containing both loaders, including the musl pthread join
@@ -144,11 +144,10 @@ It prints a result only when exec fails.
 
 | Reproducer | Operation | Linux | Guest and impact |
 | --- | --- | --- | --- |
-| `T/abi T/low probe` | execve of a dynamic ET_EXEC with its first PT_LOAD at 0x400000 | Reaches main at the linked layout | -22 EINVAL. The user range begins at 0x40000000. Ordinary programs that are not position independent do not start. |
 | `T/abi` | rseq(334) on a fresh thread, 32-byte aligned 32-byte record with cpu_id=-1, flags=0, signature=0x53053053 | 0 | -38 ENOSYS. Stock glibc disables registration. Programs that require restartable sequences cannot use them. |
 
-The kernel's `docs/design/LOW_USER_ADDRESSES.md` describes what the first
-one takes.
+The kernel's `docs/design/LOW_USER_ADDRESSES.md` describes the user ranges.
+On the other profiles that begin at 1 GiB, a program linked below it cannot start.
 
 The Linux exec controls use the host's standard interpreter at L. The two
 main programs print the host libc version and then reject it because they
@@ -218,7 +217,7 @@ with `e2fsck -fn`.
 | `/usr/bin/ls /etc` | lists the directory, exit 0 |
 | `/usr/bin/bash --noprofile --norc -c 'echo BashOK'` | prints BashOK, exit 0 |
 | `/lib64/ld-linux-x86-64.so.2 /usr/bin/ls /etc` | lists the directory, exit 0 |
-| `/usr/bin/python3` | does not start, linked at 0x400000 |
+| `/usr/bin/python3`, linked at 0x400000 | Python 3.12.3 runs a program with `json` and `os`, exit 0 (module ABI 110) |
 | `/usr/bin/x86_64-linux-gnu-dwp --version` | GNU dwp 2.42, exit 0 |
 | `/usr/bin/x86_64-linux-gnu-ld.gold --version` | GNU gold 1.16 (binutils 2.42), exit 0 |
 | `/usr/bin/rsync --version` | rsync 3.2.8 protocol 31, exit 0 |
