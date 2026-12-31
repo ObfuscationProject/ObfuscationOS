@@ -43,6 +43,7 @@ their own scope. Check the implementation before relying on an old limit.
 
 - [Startup sequence, measurement and memory](STARTUP.md)
 - [C library instruction counts and terminal row comparison](PERFORMANCE_LIBC.md)
+- [What the event queue would cost the desktop](qualification/EVENT_QUEUE.md)
 - [Boot, services, privileges and failure handling](ARCHITECTURE.md)
 - [Making and checking a change](../CONTRIBUTING.md)
 - [Repository overview and build options](../README.md)
