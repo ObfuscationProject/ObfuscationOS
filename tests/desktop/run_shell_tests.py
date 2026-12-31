@@ -382,21 +382,27 @@ class Session(shell.PanelDriver):
     def screen(self, name: str, at: dict[str, tuple[int, int]], context: list[str]) -> None:
         """The screen shows the last frame of each surface in `at` (surface ->
         position), apart from the pointer; saved as NAME.png."""
-        # Acquire a stable snapshot before doing the single comparison.
+        # A client prints its frame before the compositor shows it. Take the
+        # frames first, and the screen once it is quiet after them. A frame
+        # that arrives meanwhile, such as the clock's next minute, starts over.
+        def last_frames():
+            return {surface: shell.frames(self.text("greeter" if surface == "greeter" else "desktop"),
+                                          surface, self.mode)[-1].line for surface in at}
+
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
+            frames = last_frames()
             self.settle()
             dump = self.prune()
-            lines, places = list(context), []
-            for surface, position in at.items():
-                source = "greeter" if surface == "greeter" else "desktop"
-                frame = shell.frames(self.text(source), surface, self.mode)[-1]
-                lines += [frame.line, f"ppm {self.work / f'{name}-{surface}.ppm'}"]
-                places.append((self.work / f"{name}-{surface}.ppm", position))
-            if dump == self.prune():
+            if frames == last_frames():
                 break
         else:
             raise AssertionError(f"{name}: the screen did not settle")
+        lines, places = list(context), []
+        for surface, position in at.items():
+            path = self.work / f"{name}-{surface}.ppm"
+            lines += [frames[surface], f"ppm {path}"]
+            places.append((path, position))
         shell.run_reference(self.tools(), lines, self.entries, self.work / f"{name}-reference.txt")
         shell.compare_screen(dump, places, self.pointer)
         shots = self.args.shots or self.work

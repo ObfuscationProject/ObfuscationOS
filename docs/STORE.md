@@ -8,6 +8,10 @@ uses the static libraries in the shared musl sysroot. The other recipes below
 use the [static musl build](../ports/README.md).
 Descriptors stay planned with no qualified profiles until guest runs.
 
+The optional [GNU libc runtime](design/GLIBC.md) uses its own producer and
+[guest gate](qualification/GLIBC.md). It exports no commands and is excluded
+from the default images and the command-line store set below.
+
 | Package | Fetch these ports | Contents |
 | --- | --- | --- |
 | sqlite | sqlite | SQLite 3.50.4, `sqlite3`, `lib/libsqlite3.a`, public headers |

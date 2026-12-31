@@ -50,14 +50,14 @@ EXTRA = "/usr/pkg/bin/greet-extra"
 
 
 class Guest:
-    def __init__(self, args, disk: Path, log: Path):
+    def __init__(self, args, disk: Path, log: Path, *, qemu_args=()):
         self.args = args
         self.log = log
         self.serial = bytearray()
         self.transcript: list[dict] = []
         command = command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, "none",
                               native_profile=args.arch == "ppc", storage=getattr(args, "storage", "virtio"))
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.process = subprocess.Popen([*command, *qemu_args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT)
 
     def pump(self, timeout: float) -> None:
