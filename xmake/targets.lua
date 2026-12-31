@@ -671,10 +671,12 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
             end
         end
     end
-    local linux_driver = get_config("linux_network_driver")
-    if linux_driver and linux_driver ~= "" and (profile == "rescue" or profile == "product-boot") then
-        table.insert(args, "--linux-driver")
-        table.insert(args, path.absolute(linux_driver, project))
+    for _, kind in ipairs({"network", "graphics"}) do
+        local package = get_config("linux_" .. kind .. "_driver")
+        if package and package ~= "" and (profile == "rescue" or profile == "product-boot") then
+            table.insert(args, "--linux-" .. kind .. "-driver")
+            table.insert(args, path.absolute(package, project))
+        end
     end
     if profile == "product-boot" then
         run_python(batchcmds, "stage_rootfs.py", args)
@@ -939,7 +941,8 @@ local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,se
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
     "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
     "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod,lib_modules_intel-hda.okmod" .. wired_omit ..
-    (get_config("linux_network_driver") and ",lib_modules_linux-net.okdrv" or "")
+    (get_config("linux_network_driver") and ",lib_modules_linux-net.okdrv" or "") ..
+    (get_config("linux_graphics_driver") and ",lib_modules_linux-gpu.okdrv" or "")
 
 target("rootfs-simplefs")
     set_kind("phony")

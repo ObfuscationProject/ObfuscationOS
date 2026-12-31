@@ -327,10 +327,16 @@ def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) ->
                           out / "srv" / repository / item.name, 0o644)
 
 
-def stage_linux_driver(package: Path | None, out: Path) -> None:
-    if package:
-        shutil.copyfile(package, out / "lib/modules/linux-net.okdrv")
-        (out / "lib/modules/linux-net.okdrv").chmod(0o644)
+def linux_drivers(args: argparse.Namespace) -> dict[str, Path]:
+    """The driver packages by their names in the boot archive, where the kernel looks for them."""
+    packages = {"linux-net.okdrv": args.linux_network_driver, "linux-gpu.okdrv": args.linux_graphics_driver}
+    return {name: package for name, package in packages.items() if package}
+
+
+def stage_linux_drivers(args: argparse.Namespace, out: Path) -> None:
+    for name, package in linux_drivers(args).items():
+        shutil.copyfile(package, out / "lib/modules" / name)
+        (out / "lib/modules" / name).chmod(0o644)
 
 
 def main() -> int:
@@ -379,9 +385,10 @@ def main() -> int:
     parser.add_argument("--acceptance", action="store_true", help="The image boots native startup acceptance")
     parser.add_argument("--driver-module", type=Path, action="append", default=[],
                         help="boot archive: a native driver module (NAME.okmod) staged as /lib/modules/NAME.okmod")
-    parser.add_argument("--linux-driver", type=Path,
-                        help="boot archive: the network driver package (.okdrv) staged as /lib/modules/linux-net.okdrv, "
-                             "where a kernel with the driver domain looks for it")
+    for kind, name in (("network", "linux-net"), ("graphics", "linux-gpu")):
+        parser.add_argument(f"--linux-{kind}-driver", type=Path,
+                            help=f"boot archive: the {kind} driver package (.okdrv) staged as /lib/modules/{name}.okdrv, "
+                                 "where a kernel with driver domains looks for it")
     args = parser.parse_args()
 
     if bool(args.userland_build) != bool(args.userland_manifest_sha256):
@@ -390,12 +397,12 @@ def main() -> int:
         raise SystemExit("the audio probe requires a full maintenance tree")
     if args.driver_module and args.profile not in ("rescue", "product-boot"):
         raise SystemExit("driver modules require the rescue or product-boot tree")
-    if args.linux_driver:
+    for package in linux_drivers(args).values():
         if not args.driver_module:
             raise SystemExit("a Linux driver package requires the driver modules")
-        with args.linux_driver.open("rb") as package:
-            if package.read(4) != b"LLEX":
-                raise SystemExit(f"not a driver package: {args.linux_driver}")
+        with package.open("rb") as head:
+            if head.read(4) != b"LLEX":
+                raise SystemExit(f"not a driver package: {package}")
     for module in args.driver_module:
         if module.suffix != ".okmod" or not module.is_file():
             raise SystemExit(f"driver module is not an existing .okmod file: {module}")
@@ -412,7 +419,7 @@ def main() -> int:
             target = out / "lib/modules" / module.name
             shutil.copyfile(module, target)
             target.chmod(0o644)
-        stage_linux_driver(args.linux_driver, out)
+        stage_linux_drivers(args, out)
         return 0
     if args.profile == "rescue" and (args.userland_build or args.vim_build):
         raise SystemExit("the rescue profile carries okcrt programs only")
@@ -718,7 +725,7 @@ def main() -> int:
     for module in args.driver_module:
         shutil.copy2(module, out / "lib" / "modules" / module.name)
         (out / "lib" / "modules" / module.name).chmod(0o644)
-    stage_linux_driver(args.linux_driver, out)
+    stage_linux_drivers(args, out)
     extras = [name for name, present in (("musl userland", userland), ("network programs", net_services),
                                          ("the shared musl loader", shared_musl),
                                          ("package manager", packages),

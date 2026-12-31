@@ -78,11 +78,13 @@ class Guest:
         self.args = args
         self.log = log
         self.serial = bytearray()
-        command = command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, 'none',
+        command = command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk,
+                              getattr(args, 'display', 'none'),
                               native_profile=args.arch == 'ppc', cpus=getattr(args, 'cpus', 1))
         if reboot:
             # A guest reset must restart the machine, not end QEMU.
             command = [word for word in command if word != '-no-reboot']
+        command += getattr(args, 'devices', ())
         self.command = command
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT)
