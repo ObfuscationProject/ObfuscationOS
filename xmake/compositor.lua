@@ -23,6 +23,8 @@ task(name)
             {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build (required on mips64)"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
             {nil, "kernel-sdk", "kv", nil, "Explicit Kernel SDK of the profile"},
+            {nil, "ports-set", "kv", nil, "Explicit ObfuscationPorts release set directory"},
+            {nil, "ports-set-manifest-sha256", "kv", nil, "Exact release set manifest SHA-256"},
             {nil, "wayland-stage", "kv", nil, "Explicit target Wayland library stage"},
             {nil, "wayland-stage-manifest-sha256", "kv", nil, "Exact Wayland stage manifest SHA-256"},
             {nil, "stage-app-sdk", "kv", nil, "Application SDK that produced the stage"},
@@ -39,7 +41,7 @@ task(name)
             assert(option.get(name), "Wayland build requires --%s", name)
         end
         for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build",
-                               "wayland-stage", "wayland-stage-manifest-sha256", "stage-app-sdk", "stage-app-sdk-manifest-sha256",
+                               "ports-set", "ports-set-manifest-sha256", "wayland-stage", "wayland-stage-manifest-sha256", "stage-app-sdk", "stage-app-sdk-manifest-sha256",
                                "softfp-manifest-sha256", "kernel-sdk", "scanner", "archives", "out"}) do
             local value = option.get(name)
             if value then

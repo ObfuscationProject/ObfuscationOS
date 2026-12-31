@@ -7,7 +7,7 @@ corresponding BusyBox source.
 | File | Contents |
 |---|---|
 | `ObfuscationOS-VERSION-ARCH.zip` | `kernel.bin`, `disk.img`, both launchers, `README.txt`, `BUILD.json`, `SOURCES.txt` and `LICENSES/` |
-| `ObfuscationOS-VERSION-sources.tar` | Git archives of both recorded commits and the pinned upstream archives under `ports/` |
+| `ObfuscationOS-VERSION-sources.tar` | Git archives of all recorded commits and the pinned upstream archives under `ports/` |
 | `SHA256SUMS` | SHA-256 of the source tar and each selected ZIP |
 
 Each ZIP starts the desktop directly in QEMU. The 256 MiB `disk.img`
@@ -111,7 +111,7 @@ upstream archive in `$A`, including `gcc-14.3.0.tar.xz` from the
 [MIPS64 supplement pin](plans/contracts/mips64-softfp.json), even when
 packaging another architecture. The source set is common to all ten.
 
-The source tar covers the two recorded revisions and the listed upstream
+The source tar covers the recorded revisions and the listed upstream
 inputs. The compiler supplies libgcc separately. All input manifests must
 agree on the GCC version reported by the toolchain. Each ZIP's
 `SOURCES.txt` gives the corresponding GNU source URL and
@@ -134,10 +134,38 @@ instructions. A missing executable `/init` is fatal too. The development
 `boot-archive` target keeps its rescue shell.
 
 Keep `$B/product.json` with `$B/distro/kernel.bin` and
-`$B/rootfs.product.img`. It records both commits, profile, mode, architecture,
+`$B/rootfs.product.img`. It records the source revisions, profile, mode, architecture,
 SDK identity, input manifest hashes, source pins, compiler runtime, epoch and final image hashes.
 Its local section records paths for validation and stays out of the ZIP.
 Keep the original images pristine.
+
+### Ports offline seed
+
+For a [pinned Ports set](IMAGE_STAGES.md#one-ports-set-per-profile)
+prepare a fresh private directory before the public-key package build.
+Use the matching application SDK, Kernel SDK, toolchain and musl build.
+
+```sh
+python3 tools/build_release.py seed --arch "$ARCH" --mode release --sdk "$SDK" \
+  --ports-set "$SET" --ports-set-manifest-sha256 "$SET_PIN" \
+  --stage-app-sdk "$APP" --stage-musl-build "$MUSL" --stage-toolchain "$TC" \
+  --track "$TRACK" --minimum-abi "$MIN_ABI" --serial "$SERIAL" --out "$D/seed"
+```
+
+This rechecks both stages, the library inventory and every package, then
+writes `repo/` with an unsigned INDEX and a sibling `catalogue.json`.
+Review the catalogue and follow the [signing procedure](PACKAGES.md#product-seed)
+with that repository and catalogue. Pass both to the public-key packages
+build. The original set stays unsigned and unchanged. Signing keys remain
+outside the build and the repository.
+
+For `sources` and `sums` below add `--ports-repo "$PORTS"` naming a local
+Git repository containing the recorded commit. The source tar includes
+the exact ObfuscationPorts Git export alongside the OS, kernel, upstream
+sources and GCC used by the SDK. Its digest must match the set. The tools
+also check the exported recipes, descriptors, image inputs, licences and
+embedded notices. Use the same named set and Ports revision across profiles.
+For a mixed TinyCC matrix make the source tar from x86_64.
 
 ## Package and verify
 
@@ -166,7 +194,7 @@ and source examples. A kernel path failure requires a corrected kernel input.
 For relocated files use `--sdk`,
 `--kernel` and `--rootfs`. Optional `--os-commit` and `--kernel-commit`
 assert expected revisions. Run `sources` and `sums` from the OS Git checkout
-with both Git histories available. The ZIP records the qualified QEMU version
+with the recorded Git histories available. The ZIP records the qualified QEMU version
 in `BUILD.json`. It includes the GCC runtime exception, the selected FreeType
 License (FTL), applicable protocol notices and file-level notices.
 Each Wayland protocol reference follows its own port. Packaging checks
@@ -188,7 +216,7 @@ RELEASE_ARCHIVES="$A" python3 tests/tools/test_release_notices.py
 
 Each archive is closed and checked before atomic publication. Use an empty
 output directory for a new build. Checksums require the source and all ten
-profiles by default. Before writing checksums, `sums` compares both inner
+profiles by default. Before writing checksums, `sums` compares the inner
 archives with fresh Git exports and all upstream archives with the pins.
 It regenerates each ZIP's file list, modes, notices, launchers, README and
 source list, checks the public record, repeats the path scan and verifies both image hashes.
@@ -230,5 +258,5 @@ allocation can still affect the result.
   non-executable `/init` stop with a reason and no shell or ready markers.
   Check the development rescue fixture separately. Try a Windows QEMU path
   containing a literal `%OS%` and check that all probes use that executable.
-- Confirm both commits are available, CI is green, the README limits hold
+- Confirm all recorded commits are available, CI is green, the README limits hold
   and the published downloads independently match the checksum list.

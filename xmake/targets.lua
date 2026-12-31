@@ -21,7 +21,7 @@ local login_everywhere = get_config("native_console_login") == true
 local desktop_session = get_config("desktop_session")
 if desktop_session == nil then
     desktop_session = get_config("compositor_build") and get_config("desktop_build") and
-        (get_config("userland_build") or get_config("busybox_stage")) and true or false
+        (get_config("userland_build") or get_config("busybox_stage") or get_config("ports_set")) and true or false
 end
 local desktop_native = get_config("desktop_backend") == "native"
 local login_product = login_everywhere or (get_config("native_console_login") == nil and not startup_acceptance and
@@ -657,7 +657,19 @@ table.sort(module_names)
 local maintenance = not login_everywhere and not startup_acceptance
 
 local function image_stages(args, desktop)
-    local selected = false
+    -- An option that is not set reads as false.
+    local directory, digest = get_config("ports_set") or nil, get_config("ports_set_manifest_sha256") or nil
+    if (directory ~= nil) ~= (digest ~= nil) then raise("ports_set requires its manifest SHA-256") end
+    if directory then
+        for _, key in ipairs({"userland_build", "vim_build", "busybox_stage", "vim_stage", "wayland_stage"}) do
+            if get_config(key) then raise("ports_set cannot be combined with %s", key) end
+        end
+        table.insert(args, "--ports-set")
+        table.insert(args, path.absolute(directory))
+        table.insert(args, "--ports-set-manifest-sha256")
+        table.insert(args, digest)
+    end
+    local selected = directory ~= nil
     for _, name in ipairs({"busybox", "vim"}) do
         local directory = get_config(name .. "_stage")
         local pin = get_config(name .. "_stage_manifest_sha256")
@@ -685,12 +697,15 @@ local function image_stages(args, desktop)
         selected = true
     end
     if selected then
-        if not (get_config("stage_app_sdk") and get_config("stage_app_sdk_manifest_sha256") and
+        if not (get_config("stage_app_sdk") and (directory or get_config("stage_app_sdk_manifest_sha256")) and
                 get_config("stage_musl_build") and get_config("systoolchain_dir")) then
-            raise("stages need stage_app_sdk, stage_app_sdk_manifest_sha256, stage_musl_build and systoolchain_dir")
+            raise("stages need a pinned stage_app_sdk, stage_musl_build and systoolchain_dir")
+        end
+        if get_config("stage_app_sdk_manifest_sha256") then
+            table.insert(args, "--stage-app-sdk-manifest-sha256")
+            table.insert(args, get_config("stage_app_sdk_manifest_sha256"))
         end
         for _, value in ipairs({"--stage-app-sdk", path.absolute(get_config("stage_app_sdk")),
-                "--stage-app-sdk-manifest-sha256", get_config("stage_app_sdk_manifest_sha256"),
                 "--stage-musl-build", path.absolute(get_config("stage_musl_build")),
                 "--stage-toolchain", path.absolute(get_config("systoolchain_dir"))}) do
             table.insert(args, value)
@@ -754,7 +769,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
             table.insert(args, "--kernel-sdk")
             table.insert(args, sdk)
         end
-        if userland or get_config("busybox_stage") or (include_desktop and get_config("wayland_stage")) then
+        if userland or get_config("busybox_stage") or get_config("ports_set") or (include_desktop and get_config("wayland_stage")) then
             for _, value in ipairs({"--arch", arch, "--mode", mode}) do table.insert(args, value) end
         end
         for _, name in ipairs({"userland", "vim"}) do
@@ -955,8 +970,8 @@ if product then
             local args = {"product", "--build", build, "--arch", arch, "--mode", mode, "--sdk", sdk}
             image_stages(args, true)
             local inputs = {"compositor", "desktop", "net_services", "packages"}
-            if not get_config("busybox_stage") then table.insert(inputs, "userland") end
-            if not get_config("vim_stage") then table.insert(inputs, "vim") end
+            if not get_config("ports_set") and not get_config("busybox_stage") then table.insert(inputs, "userland") end
+            if not get_config("ports_set") and not get_config("vim_stage") then table.insert(inputs, "vim") end
             for _, name in ipairs(inputs) do
                 table.insert(args, "--input")
                 table.insert(args, path.absolute(get_config(name .. "_build")))
