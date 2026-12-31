@@ -93,52 +93,54 @@ def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path, 
             "supplements": [str(usr / "lib" / name) for name in app_sdk.supplements(sdk["arch"])]}
 
 
-def cxx_flags(driver: dict, cxx: dict | None) -> list[str]:
-    flags = ["-std=c++20", "-D_GNU_SOURCE", "-nostdinc++"]
-    if not cxx:
-        return [*flags, "-fno-exceptions", "-fno-rtti"]
-    headers = Path(driver["include"]) / "c++" / cxx["version"]
-    # The C++ wrappers use include_next to reach musl.
-    return ["-isystem", str(headers), "-isystem", str(headers / cxx["host"]), *flags]
-
-
 def build(sdk: dict, driver: dict, sources: list[Path], gui: bool, work: Path, output: Path,
           *, minimal_cxx=False, commands=None, symbols=None) -> None:
     lib = Path(driver["lib"])
     objects = []
-    cxx = None
+    hosted = None
     for index, source in enumerate(sources):
         flags = ["-O2"] + (["-g"] if sdk["mode"] == "debug" else [])
-        if source.suffix in musl_cc.CXX_SOURCES:
+        cpp = source.suffix in musl_cc.CXX_SOURCES
+        if cpp:
             cxx = None if minimal_cxx else sdk["cxx"]
-            if not cxx and not minimal_cxx:
-                raise ValueError("this SDK has no hosted libstdc++")
-            flags += cxx_flags(driver, cxx)
+            if minimal_cxx:
+                flags += ["-std=c++20", "-D_GNU_SOURCE", "-nostdinc++", "-fno-exceptions", "-fno-rtti"]
+            elif not cxx:
+                raise ValueError(app_sdk.NO_CXX)
+            elif not hosted:
+                import sdk_cxx
+                hosted = sdk_cxx.bind(driver, cxx)
         elif source.suffix != ".c":
             raise ValueError(f"expected a C or C++ source file: {source}")
         elif gui:
             flags += ["-std=c11", "-D_POSIX_C_SOURCE=200809L"]
         obj = str(work / f"{index}.o")
         compile_driver = {**driver, "defines": [*driver["defines"], *flags]}
-        command = musl_cc.compile_command(compile_driver, ["-c", str(source), "-o", obj])
+        args = ["-c", str(source), "-o", obj]
+        command = (sdk_cxx.command(hosted, [*flags, *args], "compile") if cpp and hosted
+                   else musl_cc.compile_command(compile_driver, args))
         if commands is not None:
             commands.append(dict(directory=str(Path.cwd()), file=str(source), arguments=command))
         subprocess.run(command, check=True)
         objects.append(obj)
     libraries = [*app_sdk.GUI_LIBS] if gui else []
     libraries.append("libimage.a")
-    if cxx:
-        libraries += ["libstdc++.a", *cxx["runtimes"]]
-    link = {**driver, "hosted_cxx": bool(cxx),
-            "supplements": [*(str(lib / name) for name in libraries), *driver["supplements"]]}
-    command = musl_cc.link_command(link, [*objects, "-o", str(output)])
+    inputs = [*objects, "-o", str(output)]
+    paths = [str(lib / name) for name in libraries]
+    if hosted:
+        command = sdk_cxx.command(hosted, [*inputs, *paths], "link")
+    else:
+        link = {**driver, "supplements": [*paths, *driver["supplements"]]}
+        command = musl_cc.link_command(link, inputs)
     subprocess.run(command, check=True)
+    mark = sdk_cxx.mark_linux if hosted else musl_cc.mark_linux
     if symbols:
-        musl_cc.mark_linux(output, driver)
+        mark(output, driver)
         symbols.write_bytes(output.read_bytes())
-    subprocess.run([driver["compiler"].removesuffix("gcc") + "strip", output], check=True)
-    musl_cc.mark_linux(output, driver)
-    check(output, sdk["arch"], c_only=not cxx)
+    strip = driver["compiler"].removesuffix("gcc") + "strip"
+    subprocess.run([app_sdk.cxx_strip(sdk["arch"], strip) if hosted else strip, output], check=True)
+    mark(output, driver)
+    check(output, sdk["arch"], c_only=not hosted)
     output.chmod(0o755)
 
 

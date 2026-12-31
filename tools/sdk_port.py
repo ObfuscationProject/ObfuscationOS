@@ -75,7 +75,8 @@ class Builder:
         profile.write_bytes(app_sdk.encoded({**driver, "cxx": sdk["cxx"]}))
         self.commands = out / "commands.jsonl"
         self.commands.touch()
-        self.env = {k: os.environ[k] for k in ("TMPDIR", "LC_ALL", "TZ", "SOURCE_DATE_EPOCH") if k in os.environ}
+        keep = ("TMPDIR", "LC_ALL", "TZ", "SOURCE_DATE_EPOCH", "OK_APP_CXX_BINUTILS")
+        self.env = {k: os.environ[k] for k in keep if k in os.environ}
         self.env.update(PATH=f'{root}/bin:{os.environ["PATH"]}', OK_APP_DRIVER=str(profile),
                         OK_APP_COMMANDS=str(self.commands), PKG_CONFIG_LIBDIR=str(root / "cross/pkgconfig"),
                         HOME=str(out), MAKEFLAGS="-j1")
@@ -149,7 +150,8 @@ def build(root, sdk, driver, work, project, archives, commands, inputs):
         inspect_static_elf(path.read_bytes(), sdk["arch"])
         if name.startswith("bin/"):
             shutil.copyfile(path, work / (name.removeprefix("bin/") + ".debug"))
-        b.run(["ok-strip", path], work)
+        strip = app_sdk.cxx_strip(sdk["arch"], "ok-strip") if project.get("cxx") else "ok-strip"
+        b.run([strip, path], work)
         musl_cc.mark_linux(path, driver)
         app_build.check(path, sdk["arch"], c_only=not project.get("cxx"))
     if b.inputs:

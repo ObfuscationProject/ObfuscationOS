@@ -33,6 +33,7 @@ import oap
 import ports
 import sdk_contract
 import sdk_cross
+import sdk_cxx
 import sdk_guest
 import sdk_port
 import sdk_project
@@ -353,8 +354,11 @@ class ProfileTests(unittest.TestCase):
                       frontend=dict(path="clang", include="/builtin", flags=app_sdk.PPC_FLAGS),
                       defines=[], include="/usr/sdk/include", lib="/lib", user_base="0x40000000",
                       linker_script="static.ld", ldflags=[], supplements=["/lib/atomic.a"],
-                      cxx=dict(version="14", host="powerpc-linux-musl", runtimes=["support.a"]))
+                      compiler_include="/gcc/include", cxx=dict(version="14", host="powerpc-linux-muslsf",
+                          gxx_sha256="pin", binutils={}, loader="/lib/ld-musl-powerpc-sf.so.1",
+                          shared=[], runtimes=["support.a"]))
         with (patch.dict(os.environ, OK_APP_COMMANDS=""), patch.object(sdk_cross, "bind", return_value=driver),
+              patch.object(app_sdk, "digest", return_value="pin"), patch.object(musl_cc, "mark_linux"),
               patch.object(musl_cc, "run", return_value=0) as run):
             self.assertEqual(sdk_cross.invoke(ROOT, tool, [*args, "-o", "model-output"]), 0)
             return [call.args[0] for call in run.call_args_list]
@@ -363,26 +367,78 @@ class ProfileTests(unittest.TestCase):
         for suffix in (".C", ".cp", ".c++", ".CPP", ".cc", ".cpp", ".cxx"):
             with self.subTest(suffix=suffix):
                 source = "hello" + suffix
-                compile, link = self.ppc_commands("c++", "-include", "config.h", source, "other.o")
-                self.assertEqual(compile[:1 + len(app_sdk.PPC_FLAGS)], ["clang", *app_sdk.PPC_FLAGS])
-                for flag in ("-std=c++20", "-c", "/usr/sdk/include", source):
+                compile, = self.ppc_commands("c++", "-include", "config.h", "-c", source)
+                self.assertEqual(compile[0], "powerpc-eabi-g++")
+                for flag in ("-std=c++20", "-msecure-plt", "-fuse-cxa-atexit", "-c", "/usr/sdk/include", source):
                     self.assertIn(flag, compile)
-                self.assertEqual(link[0], "powerpc-eabi-gcc")
-                self.assertNotIn(source, link)
-                self.assertIn(compile[-1], link)
-        for args in (("hello.unknown",), ("-x", "c++", "hello.o"), ("@inputs",), ("-",)):
-            with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "unsupported link input"):
-                self.ppc_commands("c++", *args)
+                self.assertNotIn("-nostdlib", compile)
+                self.assertLess(compile.index("/usr/sdk/include/c++/14"), compile.index("/usr/sdk/include"))
+        compile, = self.ppc_commands("cc", "-c", "example.c")
+        self.assertEqual(compile[0], "clang")
 
     def test_cxx_wrapper_startup(self):
         link, = self.ppc_commands("c++", "app.o", "libpair.a")
-        order = ["/lib/crti.o", "/lib/crtbegin.o", "app.o", "libpair.a", "-Wl,--start-group",
-                 "/lib/libc.a", "/lib/libstdc++.a", "/lib/support.a", "/lib/atomic.a", "-lgcc"]
+        order = ["/lib/cxx/crti.o", "/lib/crtbegin.o", "/lib/cxx/ppc_eabi.o", "-Wl,--start-group",
+                 "app.o", "libpair.a", "/lib/libstdc++.a", "/lib/libsupc++.a", "/lib/support.a",
+                 "/lib/libgcc.a", "/lib/libapp-atomic.a", "/lib/cxx/libc.a"]
         self.assertEqual([part for part in link if part in order], order)
-        self.assertEqual(link[-3:], ["-Wl,--end-group", "/lib/crtend.o", "/lib/crtn.o"])
+        self.assertEqual(link[-3:], ["-Wl,--end-group", "/lib/crtend.o", "/lib/cxx/crtn.o"])
+        dynamic, = self.ppc_commands("c++", "-dynamic", "main.cpp")
+        self.assertIn("-Wl,--dynamic-linker=/lib/ld-musl-powerpc-sf.so.1", dynamic)
+        self.assertIn("-mshlib", dynamic)
+        self.assertIn("/lib/cxx/libc.so", dynamic)
+        self.assertNotIn("-static", dynamic)
+        with self.assertRaisesRegex(ValueError, "either"):
+            self.ppc_commands("c++", "-dynamic", "-static", "main.cpp")
         link, = self.ppc_commands("cc", "app.o")
         self.assertNotIn("/lib/crtbegin.o", link)
         self.assertNotIn("/lib/crtend.o", link)
+
+    def test_hosted_profiles(self):
+        from build_libstdcxx import HOSTS
+        for arch in app_sdk.TRIPLES:
+            with self.subTest(arch=arch):
+                cxx = dict(version="14.2.0", host=HOSTS[arch], loader="/lib/ld-musl-model.so.1",
+                           runtimes=["cxx/runtime-0.a"], shared=[])
+                driver = dict(compiler="g++", arch=arch, cxx=cxx, abi_flags=app_sdk.ABI_FLAGS[arch],
+                              defines=app_sdk.DEFINES, include="/sdk/include", lib="/sdk/lib",
+                              compiler_include="/compiler/include", user_base="0x40000000", ldflags=[])
+                files = app_sdk.required_files(arch, cxx)
+                target = f"c++/14.2.0/{HOSTS[arch]}"
+                shim = app_sdk.USR + "include/" + target + "/bits/alltypes.h"
+                self.assertEqual(shim in files, arch == "i386")
+                cmd = sdk_cxx.command(driver, ["-pthread", "main.cpp"], "link")
+                self.assertIn("-D_REENTRANT", cmd)
+                self.assertNotIn("-pthread", cmd)
+                self.assertLess(cmd.index("/sdk/include/" + target), cmd.index("/sdk/include"))
+                self.assertEqual("/sdk/lib/libgcc.a" in cmd, arch not in ("mips", "mips64"))
+                self.assertEqual("/sdk/lib/cxx/support.o" in cmd, arch in ("mips", "mips64"))
+                self.assertEqual("/sdk/lib/cxx/arm.ld" in cmd, arch in ("arm32", "aarch64"))
+                self.assertIn("/sdk/lib/cxx/runtime-0.a", cmd)
+                cxx["shared"] = list(app_sdk.CXX_SHARED)
+                dynamic = sdk_cxx.command(driver, ["-dynamic", "main.o"], "link")
+                self.assertNotIn("/sdk/lib/libstdc++.a", dynamic)
+                for name in app_sdk.CXX_SHARED:
+                    self.assertIn("/sdk/lib/cxx/" + name, dynamic)
+                    self.assertNotIn("/sdk/lib/cxx/" + name, cmd)
+
+    def test_cxx_binutils_pin(self):
+        driver = dict(compiler="cross-gcc", arch="mips", abi_flags=app_sdk.ABI_FLAGS["mips"])
+        cxx = dict(binutils={"ld": "expected"}, gxx_sha256="gxx")
+        with (patch.dict(os.environ, OK_APP_CXX_BINUTILS="/other"), patch.object(
+                subprocess, "check_output", return_value="/other/ld"), patch.object(
+                app_sdk, "digest", side_effect=["gxx", "different"]), self.assertRaisesRegex(ValueError, "Binutils")):
+            sdk_cxx.bind(driver, cxx)
+
+    def test_mips_cxx_personality(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for arch in ("mips", "mips64"):
+                path = Path(tmp) / arch
+                data = bytearray(static_elf(arch))
+                data[7:9] = b"\0\0"
+                path.write_bytes(data)
+                sdk_cxx.mark_linux(path, dict(arch=arch, elf_abi_version=1))
+                self.assertEqual(path.read_bytes()[7:9], b"\x03\x01")
 
     def test_archive_source_time(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, TZ="EST5"):
@@ -663,6 +719,7 @@ def model_tools(root: Path, version: str) -> dict:
 esac'''
         write(executable, "#!/bin/sh\n" + script + "\n")
         executable.chmod(0o755)
+    shutil.copy(root / "bin/x86_64-elf-gcc", root / "bin/x86_64-elf-g++")
     return ports.fallback_toolchain(root, "x86_64")
 
 
@@ -872,6 +929,11 @@ class ExportTests(unittest.TestCase):
                          {app_sdk.USR + "include/ok/uapi/" + name for name in ("window.h", "input.h")})
         self.assertFalse(any("okcrt" in name or "wayland" in name or "signing.key" in name for name in files))
         self.assertIsNone(self.manifest["cxx"])
+        with patch.dict(os.environ, OK_APP_SDK=str(self.sdk), OK_APP_ARCH="x86_64", OK_APP_MODE="debug",
+                        OK_APP_TOOLCHAIN=str(self.args.toolchain), OK_APP_DRIVER="", OK_APP_SHA256=self.pin):
+            result = subprocess.run([self.sdk / "bin/ok-c++", "-c", "hello.cpp"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.strip(), self.manifest["cxx_unavailable"])
         self.assertIn("examples/app-sdk/button.c", files)
         for name in ("welcome", "notes", "pictures", "network", "gallery"):
             self.assertIn(f"examples/app-sdk/{name}.c", files)
@@ -937,8 +999,12 @@ class ExportTests(unittest.TestCase):
         model_archive(support, "model_support")
         for name in ("lib/libc.so", "lib/Scrt1.o", "lib/crti.o", "lib/crtn.o", "include/dlfcn.h", "include/pthread.h"):
             write(shared / app_sdk.USR / name, "shared only")
+        subprocess.run(["cc", "-shared", "-nostdlib", "-Wl,-soname,libc.so", "-xc", "-",
+                        "-o", shared / app_sdk.USR / "lib/libc.so"], input="int from_libc(void) { return 1; }",
+                       text=True, check=True)
         common = dict(schema=1, architecture="x86_64", mode="debug", status="built-not-executed")
-        shared_record = dict(**common, version=musl_source.VERSION, loader_path="/lib/ld-musl-model.so.1",
+        shared_record = dict(**common, version=musl_source.VERSION, loader_path="/lib/ld-musl-x86_64.so.1",
+                             source_inspection=musl_source.source_pin(), cflags=["-m64", "-mno-red-zone"],
                              tools={"gcc": {"sha256": gcc}}, files=app_sdk.inventory(shared),
                              commands=[{"log": "configure.log", "argv": [f"LIBCC={default} {support}"]}])
         args.shared_build = shared
@@ -947,7 +1013,12 @@ class ExportTests(unittest.TestCase):
         model_archive(libraries / "libstdc++.a", "model_cxx")
         model_archive(libraries / "libsupc++.a", "model_sup")
         headers = hosted / "stage/usr/include/c++" / cxx.VERSION
-        write(headers / "vector", "#include <bits/c++config.h>\n")
+        for name in app_sdk.CXX_HEADERS:
+            write(headers / name, "#include <bits/c++config.h>\n")
+        notices = hosted / "work/source" / cxx.TOP
+        write(notices / "COPYING3", (ROOT / "LICENSE").read_text().replace("https:", "http:").replace(
+            "licenses/why-not-lgpl", "philosophy/why-not-lgpl"))
+        write(notices / "COPYING.RUNTIME", (ROOT / "ports/tcc/COPYING.RUNTIME").read_bytes() + b"\n")
         write(headers / cxx.HOSTS["x86_64"] / "bits/c++config.h", "// model\n")
         record = dict(**common, host=cxx.HOSTS["x86_64"], version=cxx.VERSION, compiler=dict(sha256=gcc),
                       archive_sha256=json.loads(cxx.PORT.read_bytes())["sha256"], library_dir="stage/usr/lib",
@@ -971,11 +1042,18 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(sdk["cxx"]["runtimes"], ["cxx/runtime-0.a"])
         contract = json.loads((args.out / "interface.json").read_bytes())
         self.assertEqual(set(contract["files"]), app_sdk.required_files("x86_64", sdk["cxx"]))
+        old = json.loads((self.sdk / "interface.json").read_bytes())
+        for key in ("headers", "symbols", "private"):
+            self.assertEqual(contract[key], old[key])
         for name in (*sdk["files"], "manifest.json"):
             data = (args.out / name).read_bytes()
             self.assertNotIn(os.fsencode(self.root), data, name)
             self.assertEqual(data, (repeat.out / name).read_bytes(), name)
         self.assertNotIn(app_sdk.USR + "lib/libc.so", sdk["files"])
+        self.assertIn(app_sdk.USR + "lib/cxx/libc.so", sdk["files"])
+        for name, value in self.manifest["files"].items():
+            if name.startswith("sysroot/"):
+                self.assertEqual(sdk["files"][name], value, name)
         self.assertNotIn(str(shared), json.dumps(sdk))
         driver = app_build.profile(args.out, sdk, args.toolchain, None, self.root)
         source = self.root / "example.C"
@@ -984,6 +1062,48 @@ extern "C" int model_gcc(), model_support(), model_cxx();
 int main() { return model_gcc() + model_support() + model_cxx(); }
 """)
         app_build.build(sdk, driver, [source], False, self.root, self.root / "example")
+        obj = self.root / "example.o"
+        driver_path = self.root / "driver.json"
+        write(driver_path, app_sdk.encoded({**driver, "cxx": sdk["cxx"]}))
+        with patch.dict(os.environ, OK_APP_DRIVER=str(driver_path)):
+            wrapper = args.out / "bin/ok-c++"
+            archive = subprocess.check_output([wrapper, "-print-file-name=libstdc++.a"], text=True)
+            self.assertEqual(Path(archive.strip()), args.out / app_sdk.USR / "lib/libstdc++.a")
+            subprocess.run([wrapper, "-pthread", "-c", source, "-o", obj], check=True)
+            subprocess.run([wrapper, "-static", "-s", obj, "-o", self.root / "wrapped"], check=True)
+            app_build.check(self.root / "wrapped", "x86_64")
+            write(source, 'extern "C" int from_libc(); int main(){return from_libc();}\n')
+            dynamic = self.root / "dynamic"
+            subprocess.run([wrapper, "-dynamic", source, "-o", dynamic], check=True)
+            from build_shared_musl_tests import elf_check
+            elf_check(dynamic.read_bytes(), "x86_64", shared_record["loader_path"], False, 2)
+            self.assertEqual(dynamic.read_bytes()[7], 3)
+        # Exercise versioned shared libraries even on static-only GCC builds.
+        for name, symbol in zip(app_sdk.CXX_SHARED, ("model_cxx", "model_unwind")):
+            path = libraries / (name + ".0")
+            subprocess.run(["cc", "-shared", "-nostdlib", "-Wl,-soname," + name, "-xc", "-", "-o", path],
+                           input=f"int {symbol}(void) {{ return 1; }}", text=True, check=True)
+            record["files"][str(path.relative_to(hosted))] = app_sdk.digest(path)
+        args.libstdcxx_manifest_sha256 = write(hosted / "manifest.json", app_sdk.encoded(record))
+        usr = self.root / "dynamic-sdk/usr"
+        write(usr / "lib/libgcc.a", runtime.read_bytes())
+        for name in ("crt1.o", "crti.o", "crtn.o"):
+            write(usr / "lib" / name, (Path(driver["lib"]) / name).read_bytes())
+        profile = producer.export_cxx(args, usr, driver, gcc)
+        self.assertEqual(profile["shared"], list(app_sdk.CXX_SHARED))
+        write(source, 'extern "C" int model_cxx(), model_unwind(), from_libc();\n'
+                      'int main(){return model_cxx() + model_unwind() + from_libc();}\n')
+        shared_driver = {**driver, "cxx": profile, "lib": str(usr / "lib")}
+        self.assertEqual(sdk_cxx.drive(shared_driver, ["-dynamic", str(source), "-o", str(dynamic)]), 0)
+        table = subprocess.check_output(["readelf", "-d", dynamic], text=True)
+        for name in (*app_sdk.CXX_SHARED, "libc.so"):
+            self.assertIn("[" + name + "]", table)
+        for key, value in (("host", "arm-linux-musleabi"), ("loader", "/lib/ld-musl-i386.so.1"),
+                           ("runtimes", ["../support.a"]), ("gxx_sha256", "bad")):
+            altered = {**sdk, "cxx": {**sdk["cxx"], key: value}}
+            pin = write(args.out / "manifest.json", app_sdk.encoded(altered))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "libstdc"):
+                app_sdk.admit(args.out, pin, "x86_64", "debug", 1)
         sdk["components"]["libstdcxx"]["version"] = "0.1"
         pin = write(args.out / "manifest.json", app_sdk.encoded(sdk))
         with self.assertRaisesRegex(ValueError, "libstdc"):

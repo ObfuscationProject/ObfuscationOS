@@ -1,6 +1,6 @@
 task("app-sdk")
     set_menu {usage = "xmake app-sdk --arch=ARCH --mode=MODE --kernel-sdk=DIR --toolchain=DIR --musl-build=DIR --desktop-build=DIR --desktop-manifest-sha256=HEX --out=DIR",
-        description = "Export the static application SDK for one native desktop profile",
+        description = "Export the musl application SDK with optional hosted C++",
         options = {
             {nil, "arch", "kv", nil, "Target architecture"},
             {nil, "mode", "kv", nil, "debug or release"},
@@ -12,7 +12,7 @@ task("app-sdk")
             {nil, "ppc-clang", "kv", nil, "Linux Clang frontend for ppc"},
             {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Pinned MIPS64 runtime manifest"},
-            {nil, "libstdcxx-build", "kv", nil, "Optional hosted libstdc++ build"},
+            {nil, "libstdcxx-build", "kv", nil, "Hosted libstdc++ build (also supply shared musl and both pins)"},
             {nil, "libstdcxx-manifest-sha256", "kv", nil, "Pinned libstdc++ manifest"},
             {nil, "shared-build", "kv", nil, "Shared musl used to build libstdc++"},
             {nil, "shared-manifest-sha256", "kv", nil, "Pinned shared musl manifest"},
