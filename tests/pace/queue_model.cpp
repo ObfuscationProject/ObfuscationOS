@@ -1,4 +1,5 @@
 // Exercise the real reactor and coroutine retirement without a device or a network.
+#define PACE_EVENT_QUEUE_MODEL
 #include "runtime/poller_obfuscation.cpp"
 
 #include <cassert>
@@ -10,6 +11,8 @@ namespace
 {
 struct model
 {
+    static constexpr std::int64_t unsupported = 95;
+    static inline int unsupported_sends = 0;
     static inline std::uint64_t id = 1ULL << 32;
     static inline bool cancelled = false;
     static inline std::uint64_t watch_token = 0;
@@ -52,7 +55,15 @@ struct model
 
     bool send(std::uint64_t operation, int fd, void* bytes, unsigned size, int flags)
     {
-        assert(fd == 7 && size == 2 && (flags & MSG_NOSIGNAL));
+        assert(size == 2 && (flags & MSG_NOSIGNAL));
+        if (fd == 9)
+        {
+            ++unsupported_sends;
+            ready = operation;
+            result = -unsupported;
+            return true;
+        }
+        assert(fd == 7);
         assert(static_cast<char*>(bytes)[1] == 'b');
         ready = operation;
         result = 1;
@@ -104,7 +115,7 @@ struct model
     template <class Complete>
     std::size_t wait(std::span<poll_event>, int, Complete complete)
     {
-        if (ready && (result >= 0 || cancelled))
+        if (ready && (result >= 0 || result == -unsupported || cancelled))
         {
             complete(std::exchange(ready, 0), result);
         }
@@ -119,6 +130,12 @@ task<void> exercise(io_context& io, bool& done)
     assert(!refused.supported);
     auto sent = co_await socket_io{io, 7, socket_opcode::send, bytes, 2};
     assert(sent.supported && !sent.error && sent.value == 1);
+    // The queue refuses this socket late, then is not asked again.
+    for (int i = 0; i < 2; ++i)
+    {
+        auto local = co_await socket_io{io, 9, socket_opcode::send, bytes, 2};
+        assert(!local.supported && model::unsupported_sends == 1);
+    }
     iovec spans[] = {{bytes, 1}, {bytes + 1, 1}};
     msghdr message{};
     message.msg_iov = spans;
@@ -136,9 +153,8 @@ task<void> exercise(io_context& io, bool& done)
 }
 } // namespace
 
-std::unique_ptr<poller_backend> make_obfuscation_poller(bool, io_backend selected)
+std::unique_ptr<poller_backend> make_obfuscation_poller()
 {
-    assert(selected == io_backend::obfuscation);
     return std::make_unique<obfuscation_poller<model>>();
 }
 } // namespace pace

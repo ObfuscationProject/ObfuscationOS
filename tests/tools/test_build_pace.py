@@ -182,13 +182,13 @@ static_assert(__is_same(ptrdiff_t, __PTRDIFF_TYPE__));
                 with self.subTest(platform=platform, file=file):
                     selected = self.preprocess(source / file, platform)
                     self.assertNotIn("obfuscation", selected)
-                    self.assertNotIn("temporary_epoll", selected)
         if sys.platform == "linux":
             self.client_output(source)
-            self.epoll_model(source)
+            self.queue_model(source)
         selected = [(source / "src" / module / (name + ".cpp")).resolve()
                     for module, names in pace.MODULES.items() for name in names.split()]
-        expected = [path for module in [*pace.MODULES, "gateway"] for path in (source / "src" / module).rglob("*.cpp")]
+        expected = [path for module in [*pace.MODULES, "gateway"] for path in (source / "src" / module).rglob("*.cpp")
+                    if path.name != "poller_native.cpp"]  # epoll, kqueue and WSAPoll
         self.assertCountEqual(selected, expected)
         header = source / "include/pace/runtime/requirements.hpp"
         result = subprocess.run(["g++", "-std=c++20", "-E", "-D__OBFUSCATIONOS__", "-D__linux__", header],
@@ -224,16 +224,23 @@ int main() try
         with os.fdopen(writer, "wb") as pipe:
             self.assertEqual(subprocess.run([program], stdout=pipe, restore_signals=False).returncode, 1)
 
-    def epoll_model(self, source):
+    def queue_model(self, source):
+        sdk = os.environ.get("OK_TEST_KERNEL_SDK")
+        if not sdk:
+            print("no OK_TEST_KERNEL_SDK: event queue model skipped")
+            return
         runtime = "cancellation io_context io_context_cancellation io_context_io io_context_timers remote " \
-                  "poller poller_iocp poller_native poller_obfuscation poller_uring"
+                  "poller poller_iocp poller_uring"
         files = [source / "src/runtime" / (name + ".cpp") for name in runtime.split()]
-        program = self.work / "epoll-model"
-        subprocess.run(["g++", "-std=c++20", "-pthread", *pace.PLATFORM, "-DPACE_TEMPORARY_EPOLL",
-                        "-I", source / "include", "-I", source / "src", *files, ROOT / "tests/pace/epoll_model.cpp",
-                        "-Wl,--wrap=epoll_wait", "-o", program], check=True)
+        headers = self.work / "kernel/ok/uapi"
+        headers.mkdir(parents=True)
+        for name in pace.QUEUE_HEADERS:
+            (headers / name).write_bytes((Path(sdk) / "include/ok/uapi" / name).read_bytes())
+        program = self.work / "queue-model"
+        subprocess.run(["g++", "-std=c++20", "-pthread", *pace.PLATFORM, "-I", source / "include", "-I", source / "src",
+                        "-I", self.work / "kernel", "-I", ROOT / "lib", *files, ROOT / "tests/pace/queue_model.cpp",
+                        "-o", program], check=True)
         subprocess.run([program], check=True, timeout=10)
-        subprocess.run([program, "errors"], check=True, timeout=10)
 
     def credit(self, source):
         # Execute the actual slice selection with ILP32 narrowing on a 64-bit host.

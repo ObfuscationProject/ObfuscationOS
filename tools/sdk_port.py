@@ -32,11 +32,15 @@ def unpack(port: dict, archives: Path, work: Path) -> Path:
         os.utime(archive, (app_build.SOURCE_DATE_EPOCH,) * 2)
         return archive
     dest = work / "source"
+    skipped = set(port.get("skip_symlinks", []))
     total = 0
     with tarfile.open(archive) as stream:
         for index, item in enumerate(stream):
             path = Path(item.name)
             total += item.size
+            if item.issym() and item.name in skipped:
+                skipped.remove(item.name)
+                continue
             if (not path.parts or path.parts[0] != top or ".." in path.parts or "\\" in item.name or
                     not (item.isfile() or item.isdir()) or index >= 20000 or total > 256 * 1024 * 1024):
                 raise ValueError(f"invalid archive member: {item.name}")
@@ -52,6 +56,8 @@ def unpack(port: dict, archives: Path, work: Path) -> Path:
                 os.utime(target, (app_build.SOURCE_DATE_EPOCH,) * 2)
     if not (dest / top).is_dir():
         raise ValueError(f"missing source tree: {top}")
+    if skipped:
+        raise ValueError(f"no such symlink in {name}: {', '.join(sorted(skipped))}")
     return dest / top
 
 
@@ -59,6 +65,8 @@ class Builder:
     def __init__(self, root, sdk, driver, out):
         self.sdk_root = root
         self.out = out
+        self.inputs = {}
+        self.arch, self.mode = sdk["arch"], sdk["mode"]
         self.linux_target = sdk["toolchain"]["linux_target"]
         self.flags = ["-std=gnu11", "-O2", "-ffunction-sections", "-fdata-sections"]
         if sdk["mode"] == "debug":
@@ -71,6 +79,14 @@ class Builder:
         self.env.update(PATH=f'{root}/bin:{os.environ["PATH"]}', OK_APP_DRIVER=str(profile),
                         OK_APP_COMMANDS=str(self.commands), PKG_CONFIG_LIBDIR=str(root / "cross/pkgconfig"),
                         HOME=str(out), MAKEFLAGS="-j1")
+
+    def local(self, name):
+        """A file beside the recipe (or of a sibling directory), named in the build record."""
+        path = Path(name)
+        if path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise ValueError(f"not a local file: {name}")
+        self.inputs[path.as_posix()] = app_sdk.digest(path)
+        return path.resolve()
 
     def run(self, command, cwd):
         subprocess.run(command, cwd=cwd, env=self.env, check=True, stdin=subprocess.DEVNULL)
@@ -94,7 +110,7 @@ class Builder:
         return path
 
 
-def build(root, sdk, driver, work, project, archives, commands):
+def build(root, sdk, driver, work, project, archives, commands, inputs):
     b = Builder(root, sdk, driver, work)
     system = project["system"]
     if system == "recipe":
@@ -125,13 +141,17 @@ def build(root, sdk, driver, work, project, archives, commands):
             b.run(["make", "-j1", *variables, *options], target)
         files = {"bin/" + project["name"]: target / project["program"]}
     commands.extend(json.loads(line) for line in b.commands.read_text().splitlines())
-    for export in project["exports"]:
-        path = files["bin/" + export]
-        if not path.resolve().is_relative_to(work) or path.is_symlink():
+    helpers = [name for name, path in files.items() if name.startswith("libexec/") and not isinstance(path, str)]
+    for name in [*("bin/" + export for export in project["exports"]), *helpers]:
+        path = files[name]
+        if isinstance(path, str) or path.is_symlink() or not path.resolve().is_relative_to(work):
             raise ValueError("expected a built executable inside the port work directory")
         inspect_static_elf(path.read_bytes(), sdk["arch"])
-        shutil.copyfile(path, work / (export + ".debug"))
+        if name.startswith("bin/"):
+            shutil.copyfile(path, work / (name.removeprefix("bin/") + ".debug"))
         b.run(["ok-strip", path], work)
         musl_cc.mark_linux(path, driver)
         app_build.check(path, sdk["arch"], c_only=not project.get("cxx"))
+    if b.inputs:
+        inputs["files"] = dict(sorted(b.inputs.items()))
     return files

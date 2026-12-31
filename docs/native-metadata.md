@@ -3,7 +3,7 @@
 The exported native headers provide chmod/fchmod/fchmodat and
 chown/fchown/fchownat. ObfuscationOS consumes an explicit architecture/mode SDK
 with native_metadata_profile checked-mode-root-owner-u32-v1, introduced with
-ABI 70 / UAPI 0.12.0 and unchanged in the current ABI 108 / UAPI 0.24.0 SDK.
+ABI 70 / UAPI 0.12.0 and unchanged in the current ABI 109 / UAPI 0.25.0 SDK.
 Source-header fallback is not supported.
 
 okcrt preserves the complete 32-bit mode/uid/gid values, uses syscall6 with every

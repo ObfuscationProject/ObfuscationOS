@@ -7,107 +7,51 @@ unmodified MIT archive. The kernel remains an SDK dependency of the OS.
 The toolchain's musl call ABI and ELF OSABI still select the libc services
 used by other native applications. Neither selects PACE's backend.
 
-## Status and event queue contract
+## The event queue backend
 
-**Bring-up only.** Automatic selection reports `temporary_epoll`. The
-`PACE_TEMPORARY_EPOLL` switch reuses PACE's epoll implementation, including
-its eventfd wake and process check. No liburing, emulated completion, or
-probe that treats a failed queue as success. Explicit
-`PACE_IO_BACKEND=obfuscation` fails with `not_supported`. The proposed
-permanent name is `io_backend::obfuscation`. The queue proposal in the
-paired kernel's `docs/plans/EVENT_QUEUE.md` describes a copying transport.
-There are no published SDK requests yet.
+PACE runs on the event queues of `/dev/events`, natively and without epoll.
+Automatic selection reports `obfuscation`, the only backend of this platform.
+Any other explicit choice fails with `not_supported`. Upstream platforms do not
+know the name and still raise `invalid_argument` for it. The kernel's
+`docs/modules/event-queue.md` describes the queue.
 
-Only ObfuscationOS recognizes `obfuscation` and `temporary_epoll`. On
-upstream platforms these settings still raise `invalid_argument`, and
-Windows retains its `ConnectEx` diagnostic.
+| File | Contents |
+| --- | --- |
+| `lib/eq/eq.h` (this repository) | The queue's calls for C and C++, okcrt and musl |
+| `src/runtime/event_queue.hpp` (patch 0003) | One queue: staging, watches, waiting, ids |
+| `src/runtime/poller_obfuscation.cpp` (patch 0003) | PACE's poller on it: socket operations and their completion |
 
-Temporary epoll uses the full output span up to 256 events. The persistent
-reactor supplies 256 slots. While the kernel reports in registration order,
-all ready entries fit in one wait if there are at most 256, counting the
-eventfd when ready. Beyond that, continuously ready earlier registrations
-can still starve later ones. Once the kernel rotates the ready list,
-repeated waits can serve a stable ready set larger than one batch. The
-256-event cap stays in place. Verify rotation separately with a short
-output span.
+* **One queue per reactor**, close-on-exec, depth 512. A fork child does not
+  inherit it. The poller refuses the inherited context there and closes nothing.
+* **Staging.** Submissions and watches collect in memory and go out with the
+  next wait, up to 64 per call. A full queue sends what fits and the rest after
+  the next answers. A withdrawn entry that never went out is completed with
+  `ECANCELED` by the next wait, like any other.
+* **Ids** come from one increasing sequence. The low bit marks watches. A
+  watch's answer is accepted only if its id is still the current one of its
+  descriptor, so results of a closed, reused or rearmed descriptor are dropped.
+* **Transfers.** TCP accept, receive without flags and send with
+  `MSG_NOSIGNAL` go through the queue. Connect, vectored sends, datagrams and
+  peeks are declined before submission and use a one-shot watch and the
+  ordinary call. A stream the queue has no transfers for, such as a UNIX
+  socket, answers `EOPNOTSUPP` once. Its descriptor uses watches until PACE
+  forgets it.
+* **Cancellation** never releases an operation. Its one answer does, whether
+  that is `ECANCELED` or the bytes that moved first. The reactor cancels
+  operations one by one and drains them, so `EQ_SHUTDOWN` is not used and a
+  context can run again.
+* **Wake.** Posts from other threads use `EQ_KICK`, which is remembered until
+  the reactor waits and needs no room in the queue.
+* **Errors** in answers are the kernel's own numbers. `eq_errno` translates
+  them once, which matters on MIPS.
 
-On `epoll_wait` returning `ENOMEM`, the temporary poller sleeps for 1 ms
-and returns an empty batch so the reactor can check timers and posted work.
-It allows three such waits per poller, then propagates the fourth error.
-A successful wait, including a timeout, resets the count. An interrupted
-wait still returns an empty batch.
-
-The new `poller_obfuscation.cpp` owns the operation table, dispatches six
-socket opcodes and retires a suspended operation through `socket_io::complete`.
-Instantiate it with a device wrapper once available. Remove the temporary
-factory and switch, build without the epoll translation unit and use the
-SDK's control records. The model in `tests/pace/queue_model.cpp` substitutes
-only that device boundary. SENDV must suppress SIGPIPE like SEND. The following are requirements for the wrapper
-and the kernel designer.
-
-* Open one close-on-exec `/dev/events` per reactor, SETUP then QUERY.
-  Refuse inherited use after fork. Use versioned native-endian records
-  aligned to eight bytes on every profile. Preserve IDs, labels and time as
-  64-bit fields. Zero-extend pointers via uintptr_t and use checked sizes.
-  Translate socket flags, address families and ports into the proposed peer
-  record. No raw libc structs on the wire. Translate negative OK errors once
-  to the local errno, especially on MIPS. Success includes fd 0.
-* Use one increasing nonzero ID sequence per queue including WATCH. Match
-  cancellation and results by ID. Readiness labels are opaque generation
-  tokens, never pointers. WATCH must recheck after linking, report hangup
-  and error, and disarm both directions at delivery. Rearm a surviving
-  direction. Reject stale events on fd close/reuse. Pipes and externally
-  adopted descriptors need this path too.
-* ACCEPT delivers a nonblocking close-on-exec fd. CONNECT finishes the
-  original handshake. The proposed first slice supports only ACCEPT,
-  RECV, SEND and WATCH for TCP. Decline CONNECT before submission and use
-  nonblocking connect, WATCH and SO_ERROR until QUERY advertises it.
-  SEND suppresses SIGPIPE. RECV returns a short count or
-  stream EOF. SENDV preserves the partial cursor across header/body spans.
-  SENDTO/RECVFROM preserve sender, copied length, empty datagrams and TRUNC.
-  Copy peer and vector metadata at admission. The wrapper updates the
-  borrowed message's name, length and flags before completing it.
-  V1 lacks ancillary data. Return unsupported **before** admission for
-  control messages. UDP's DONTWAIT sends need a single attempt and a chance
-  to recheck congestion credit before retry. Decline that mode if the queue
-  would park unconditionally.
-* A false submit means nothing can still reference the operation. A true
-  submit pins the coroutine frame, spans, iovecs, address and control
-  storage through exactly one terminal result, even on immediate success.
-  No inline resumption. CANCEL decides synchronously and never releases
-  storage. Drain success, ECANCELED, timeout and losing cancellation races
-  alike. PACE defers close to the last completion and closes a late accepted
-  fd on cancellation. SHUTDOWN must still permit draining. A zero-copy send
-  needs a final release notification before reuse.
-* Start single shot. For MULTI, use a separate owner per subscription.
-  MORE results cannot retire a one-shot awaiter. Queue accepted fds in
-  order and close unclaimed ones on teardown. Lease receive buffers by key,
-  transfer them to the consumer and PROVIDE only after it drops the view.
-  Pause before consuming a shot when out of buffers or credits. Reserve the
-  terminal slot even then. Drain all shots before the final result.
-* Convert the reactor's next timer delay to an absolute monotonic ns ENTER
-  deadline, zero for poll and UINT64_MAX for indefinite. Recompute after
-  interruption. A wait timeout leaves socket requests live. A separate
-  TIMER is optional. KICK must be sticky, thread-safe and independent of
-  free submission slots so a concurrent post cannot be lost before sleep.
-* Bound both arrays by QUERY and the proposed 64-record maximum. Reserve
-  one credit per live or unread final, separate shot and post quotas, and
-  keep cancellation possible at saturation. On EAGAIN drain before trying
-  admission again. A nonnegative ENTER accepted the entire batch, including
-  on INTR, FAULT or AGAIN. Retry collection with zero new submissions.
-  Bound per-turn work so timers and posts cannot starve. Require at least
-  a read and a write per active stream plus listeners and watches, or
-  apply backpressure. The proposal allows eight queues per process with
-  summed depth up to 1,024. It starts with depth 128 (1–1,024), 64
-  vectors per operation, 16 KiB metadata per batch and 1 MiB per transfer.
-  Split larger streams, preserve datagram boundaries and obey lower
-  provider limits. Never truncate or silently drop results.
+The model in `tests/pace/queue_model.cpp` replaces only the queue class.
 
 Some PACE fast paths still require WATCH plus a synchronous operation even
 on completion platforms. These include interruptible/deferred TCP reads in
 TLS and HTTP/1, large HTTP/1 writes, HTTP/2's synchronous pump, PROXY/idle
 peeks, graceful close, and UDP batch/control operations. They need explicit
-transfer integration or a documented readiness path when the SDK lands.
+transfer integration. Until then they use the readiness path.
 WebSocket direct I/O already defers to the stream on completion backends.
 
 ## Platform audit
@@ -120,7 +64,7 @@ suffixes.
 | --- | --- |
 | runtime requirements, platform, io_context header and state, cancellation, io_context_io, inline, profiling, signal | GCC C++20, int fds, POSIX ownership, pipe notifications and monotonic clocks. No Win32 handle path. |
 | poller, poller_backend, poller_native, poller_iocp, poller_uring, uring_receive, socket_io | Explicit platform dispatch and POSIX socket arguments. IOCP and uring factories only supply unsupported stubs. |
-| file_watch, random_bytes, process_owner | Try musl inotify and getrandom, preserving errors. Fork marker or pid comparison for the temporary poller. |
+| file_watch, random_bytes, process_owner | Try musl inotify and getrandom, preserving errors. Fork marker or pid comparison for the poller. |
 | net adopt_socket, socket_ops, socket_address, gather_write, net, local | POSIX fcntl, sockaddr_storage, iovec, atomic creation flags and accept4. No Darwin lengths, connectx, BSD peer identity or Linux accept-error extensions. |
 | ip_options, tcp_options, original_destination, both relay files | Use only available socket option names. No PF, netfilter original destination or splice. |
 | udp, udp_message, udp_batch, udp_route | POSIX datagrams, explicit completion seam and portable batch loops. No Linux headers, netlink, mmsg or uring multishot. |
@@ -144,9 +88,8 @@ not establish an implemented option. The relevant kernel paths are
 
 | Request or semantic | Kernel and PACE behavior |
 | --- | --- |
-| epoll_create1(CLOEXEC), ctl ADD/MOD/DEL, wait/pwait, IN/OUT, ERR/HUP/RDHUP, u64 label | Supported. Persistent reactor uses level triggering. Standalone poller uses ONESHOT. Wake stamp based ET exists but is unused. RDHUP is derived from hangup. Check half-close and rotation with a short result array. EPOLLEXCLUSIVE is validated as a hint only, with no wake-one guarantee. PACE never asks for it. |
-| eventfd(0, NONBLOCK + CLOEXEC), 8-byte read/write | Supported. Cross-thread wake is coalescible. EINTR retries, a full counter is already readable. The temporary backend requires successful creation and registration. Kernel ceilings include 16 epolls, 32 eventfds, 1,024 fds per process and up to 1,024 entries per instance. |
-| poll/ppoll, select/pselect, timerfd, signalfd | Implemented, including time64 paths. No direct timerfd or signalfd dependency. Reactor computes an epoll timeout from steady_clock, signals use sigaction, sigemptyset, nonblocking pipe and lock-free counters. Signalfd readiness depends on the waiting thread. |
+| `/dev/events` SETUP, ENTER, CANCEL, KICK | Supported. ACCEPT, RECV, SEND and WATCH, see above. Check half-close and more ready streams than one array holds. |
+| poll/ppoll, select/pselect, timerfd, signalfd | Implemented, including time64 paths. No direct timerfd or signalfd dependency. The reactor computes its wait from steady_clock, signals use sigaction, sigemptyset, nonblocking pipe and lock-free counters. Signalfd readiness depends on the waiting thread. |
 | pipe, fcntl GETFL/SETFL and GETFD/SETFD, read/write, close | Supported, including NONBLOCK and CLOEXEC. Also used for adopted descriptors and signal notifications. Verify wake after close and fd reuse. |
 | socket, bind, listen, accept4, accept, connect, getsockname, getpeername, shutdown, close | IPv4 TCP/UDP supported. Atomic SOCK_NONBLOCK and SOCK_CLOEXEC on creation/accept. accept4 ENOSYS retries accept and fcntl. Connect handles EINPROGRESS/EALREADY with writable wait and SO_ERROR. PACE retries EINTR and EAGAIN. Check failure consumption, EOF, queued accept and shutdown on each ABI. |
 | SOCK_STREAM, SOCK_DGRAM, IPPROTO_TCP/UDP, SO_TYPE/PROTOCOL/ACCEPTCONN/ERROR | Supported on Internet sockets. Descriptor adoption checks the type and state. AF_UNIX pathname streams use the separate Unix handler. SO_PEERCRED uses the kernel peer record via musl ucred. |
@@ -177,7 +120,7 @@ not establish an implemented option. The relevant kernel paths are
 | gateway/content_hash, WebSocket, HTTP/1 header scan | The gateway hash reads little-endian lanes explicitly on big-endian targets. Masking repeats the four key bytes in a word and uses memcpy for unaligned scalar loads and stores. SSE2 and NEON paths have scalar tails. Exercise fragmented messages with odd payload offsets and lengths. |
 | net/udp_message, socket_address, gather_write | Control storage has control-header alignment. Sender addresses use socket storage. iovec counts, socklen_t, ancillary padding and truncation flags belong to the local ABI. Never cast a packet byte span to a native word pointer or send a musl msghdr across the queue ABI. |
 | runtime/signal, gateway/services, TLS ticket and application counters | The signal path statically checks lock-free 32-bit, uintptr_t and size_t operations. Gateway hits and generation, ticket clocks and other 64-bit counters need ordinary thread-safe atomics. mips, ppc and rv32 use the existing locked helpers in ports/python/runtime.c in libpace_runtime.a. They cannot run inside a signal handler. The same file supplies popcount on mips64. Check final symbols and contention under load. |
-| gateway/services and runtime timers | Use musl time_t, stat and steady_clock. On rv32 long is 32 bits and time_t is 64 bits. Leave clock syscalls to musl. Pass only a bounded millisecond interval to epoll. Test an HTTP file date beyond 2038 and timer cancellation on rv32. |
+| gateway/services and runtime timers | Use musl time_t, stat and steady_clock. On rv32 long is 32 bits and time_t is 64 bits. Leave clock syscalls to musl. Pass only a bounded millisecond interval to the poller. Test an HTTP file date beyond 2038 and timer cancellation on rv32. |
 | i386 C++ ABI | The current i386-elf compiler uses long and unsigned long for ptrdiff_t and size_t. A C++-only bits/alltypes.h in the hosted libstdc++ build supplies those compiler types before musl, including while building libsupc++. The C ABI and the musl tree remain unchanged. Rebuild every C++ object with these headers. Do not mix this SDK with i686-linux-musl C++ objects. Rebuild on transition to that toolchain. |
 
 ### PACE bug independent of the OS
@@ -201,7 +144,7 @@ builds. This recipe uses the static startup objects, libc.a and the
 profile's compiler runtime. No target executable runs during packaging.
 
 ```sh
-python3 -B tools/build_pace.py --arch x86_64 --mode debug \
+python3 -B tools/build_pace.py --arch x86_64 --mode debug --kernel-sdk "$SDK" \
     --shared-build "$MUSL" --shared-manifest-sha256 "$MUSL_SHA" \
     --libstdcxx-build "$CXX" --libstdcxx-manifest-sha256 "$CXX_SHA" \
     --archives "$STORE" --archives "$STORE/pace" --archives "$ARCHIVES" \
@@ -258,13 +201,12 @@ python3 -B scripts/test_store_package.py --arch x86_64 --qemu "$QEMU" \
 The hosted tests also run without archives, skipping the source test.
 With archives, the source test checks upstream platform branches. On Linux
 it also exercises the client's output code against a full device and a
-closed pipe. The hosted reactor uses seven local socket pairs and a wrapped
-`epoll_wait` that returns ready readers in registration order. It also
-injects transient and persistent memory failures.
+closed pipe. With `OK_TEST_KERNEL_SDK` naming an exported SDK it also runs the
+queue model described below.
 
 On a compatible x86_64 host run `OUT/checks/queue-model` separately.
 It drives real PACE coroutine suspension, a declined request, short send,
-gather writes, watch removal, 64-bit IDs and cancellation through a fake device. This gives no evidence
+gather writes, watch removal, a socket without transfers, 64-bit IDs and cancellation through a fake device. This gives no evidence
 of a working kernel queue.
 
 Use the [store test prerequisites](STORE.md) and keep the build's
@@ -286,6 +228,4 @@ The suite repeats HTTP after reboot, verifies and removes the signed installatio
 Still qualify DNS against a real resolver, public-root TLS against a
 trusted endpoint, HTTP/2, proxy, QUIC and HTTP/3 against peers, and
 resource exhaustion and cancellation races on each profile. Report kernel
-failures with the profile, exact call, flags and errno. For the first
-queue slice require explicit obfuscation selection, transfer counters
-and TCP echo, cancel, EOF and wake tests without temporary epoll.
+failures with the profile, exact call, flags and errno.

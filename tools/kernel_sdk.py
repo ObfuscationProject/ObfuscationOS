@@ -13,7 +13,7 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
-MODULE_ABI = 108
+MODULE_ABI = 109
 ARCH_TRIPLES = {
     "i386": "i386-elf", "x86_64": "x86_64-elf", "aarch64": "aarch64-elf",
     "arm32": "arm-none-eabi", "rv64": "riscv64-elf", "rv32": "riscv32-elf",
@@ -1388,11 +1388,11 @@ def _check_uapi_version(source: str) -> None:
     if any(token in source for token in ('/*', '*/', '"', "'")):
         raise ValueError("kernel SDK UAPI version has unsupported syntax")
     directives = [" ".join(line.split()) for line in source.split("\n") if line.lstrip().startswith("#")]
-    for component, expected in (("MAJOR", "0"), ("MINOR", "24"), ("PATCH", "0")):
+    for component, expected in (("MAJOR", "0"), ("MINOR", "25"), ("PATCH", "0")):
         name = "OK_UAPI_VERSION_" + component
         definitions = [line for line in directives if re.match(r"#define " + name + r"(?:\s|\(|$)", line)]
         if definitions != ["#define " + name + " " + expected]:
-            raise ValueError(f"kernel SDK UAPI version requires UAPI 0.24.0: invalid {component.lower()} version")
+            raise ValueError(f"kernel SDK UAPI version requires UAPI 0.25.0: invalid {component.lower()} version")
     require_uapi_defines(directives, {"OK_SYS_CHILD_EVENTS": "1036ULL", "OK_NATIVE_CHILD_EVENTS_VERSION": "1U",
                                       "OK_SYS_FORK": "57ULL", "OK_SYS_WAIT4": "61ULL", "OK_SYS_POLL": "7ULL"}, "native child events")
     require_uapi_defines(directives, NATIVE_PROCESS_JOBS_DEFINES, "native process jobs")

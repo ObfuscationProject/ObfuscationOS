@@ -102,9 +102,9 @@ task<void> tls_client(pace::io_context& io, pace::tcp::endpoint endpoint, const 
 TEST_CASE("OS backend")
 {
     pace::io_context io;
-    CHECK(io.backend() == pace::io_backend::temporary_epoll);
+    CHECK(io.backend() == pace::io_backend::obfuscation);
     CHECK(pace::local::peer_credentials_supported());
-    CHECK_THROWS_AS(pace::io_context{pace::io_backend::obfuscation}, std::system_error);
+    CHECK_THROWS_AS(pace::io_context{pace::io_backend::epoll}, std::system_error);
 }
 
 TEST_CASE("OS reactor fairness")

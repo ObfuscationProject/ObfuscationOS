@@ -41,6 +41,8 @@
  * module file of the kernel itself, then the seat's keyboard through it: the
  * harness presses the key an OK_MODULE_FILES_INPUT line asks for.
  *
+ * Events (event_queue_steps.h): the kernel's event queue on /dev/events.
+ *
  * It prints one line:
  *   OK_MODULE_FILES_GATE probe=native|musl open=pass ioctl=pass ... result=pass|fail
  * and, on the first failed check, OK_MODULE_FILES_DETAIL probe=... step=... errno=N.
@@ -69,6 +71,8 @@
 #include <ok/syscall.h>
 #define PROBE_NAME "native"
 #else
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/epoll.h>
@@ -101,29 +105,15 @@ enum field
     F_MMAP,
     F_WINDOWS,
     F_WINDOW_INPUT,
+    F_EVENTS,
     F_CLOSE,
     F_COUNT
 };
 
 static const char* const field_names[F_COUNT] = {
-    "open",
-    "ioctl",
-    "efault",
-    "read_eagain",
-    "read_wake",
-    "poll",
-    "epoll",
-    "anon",
-    "scm_rights",
-    "threads",
-    "pio",
-    "anon_stat",
-    "signal_read",
-    "signal_wait",
-    "mmap",
-    "windows",
-    "window_input",
-    "close",
+    "open", "ioctl",      "efault",       "read_eagain", "read_wake", "poll",        "epoll",
+    "anon", "scm_rights", "threads",      "pio",         "anon_stat", "signal_read", "signal_wait",
+    "mmap", "windows",    "window_input", "events",      "close",
 };
 static const char* field_values[F_COUNT];
 static int failed;
@@ -1359,6 +1349,7 @@ static void step_threads(void)
 
 /* ---- Main -------------------------------------------------------------- */
 
+#include "event_queue_steps.h"
 #include "window_steps.h"
 
 int main(int argc, char** argv)
@@ -1389,6 +1380,7 @@ int main(int argc, char** argv)
         step_mmap(fd);
         step_windows();
         step_window_input();
+        step_events();
         expect(F_CLOSE, nonblocking < 0 || close(nonblocking) == 0, "close-nonblocking", 0);
         expect(F_CLOSE, close(fd) == 0, "close", 0);
         /* Every file this probe opened or made was released exactly once.
