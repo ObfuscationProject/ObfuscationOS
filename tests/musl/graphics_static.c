@@ -385,7 +385,7 @@ static void screen(void)
     CHECK(poll(&wait, 1, 0) == 0);
     CHECK(!fcntl(card, F_SETFL, O_NONBLOCK));
     FAILS(read(card, &e, sizeof(e)), EAGAIN);
-    for (unsigned i = 0; i < 6; ++i)
+    for (unsigned i = 0; i < 300; ++i)
     {
         struct flip f = {.crtc = crtc_id, .buffer = i & 1 ? first.id : second.id, .flags = 1, .data = 1000 + i};
         CHECK(!ioctl(card, FLIP, &f));
