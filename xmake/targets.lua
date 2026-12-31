@@ -1171,7 +1171,7 @@ local function distribution_image(name, directory, prelinked_desktop)
     -- Drivers are native modules in the boot archive, not linked here.
     add_ok_distribution_sources(project, prelinked_desktop)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. archive .. ".inc" .. '"')
-    add_ok_root_timestamps(desktop_session)
+    add_ok_root_timestamps(desktop_session or name == "glibc-guest-image")
     if get_config("journal_root") == "mounted-metadata" then add_defines("OK_JOURNAL_ROOT_MOUNTED_METADATA=1") end
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
     if get_config("net_probe") then add_defines("OS_NET_PROBE=1") end
@@ -1211,6 +1211,10 @@ local function distribution_image(name, directory, prelinked_desktop)
 end
 
 distribution_image("distro_image", "distro")
+-- Only the guest runner adds glibc to its disposable copy of the full root.
+if mode == "debug" and not startup_acceptance and not login_everywhere then
+    distribution_image("glibc-guest-image", "fixtures/glibc")
+end
 if desktop_session == true and not startup_acceptance then
     distribution_image("setup_image", "setup")
 end

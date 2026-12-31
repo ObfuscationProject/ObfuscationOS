@@ -1,0 +1,13 @@
+{
+  "name": "glibc",
+  "version": "2.44",
+  "archive": "glibc-2.44.tar.xz",
+  "url": "https://ftp.gnu.org/gnu/glibc/glibc-2.44.tar.xz",
+  "sha256": "37f600f2bef3c5e8300147059568b2a2e40a7ad6ccc65ce942556d49429cc667",
+  "license": "LGPL-2.1-or-later",
+  "depends": [],
+  "profiles": ["x86_64"],
+  "state": "builds",
+  "build": {"system": "sources", "builder": "tools/build_glibc.py"},
+  "notes": "Optional Linux ABI runtime only. See docs/design/GLIBC.md for activation, required notices, toolchain and qualification limits."
+}

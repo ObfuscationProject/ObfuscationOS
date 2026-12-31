@@ -6,6 +6,11 @@ distribution builds for the ten userland profiles with the musl toolchain family
 order from `depends` and builds one port for one profile (`xmake port-build`).
 BusyBox supplies the shell and the utility set (decision 0004). Vim is the system editor.
 
+The optional [GNU libc runtime](../docs/design/GLIBC.md) is a separate
+Linux ABI producer. Its source descriptor pins the release for
+[`xmake glibc-build`](../docs/qualification/GLIBC.md). Distribution
+applications continue to target musl.
+
 Descriptor fields:
 
 | Field | Meaning |
