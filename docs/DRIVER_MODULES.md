@@ -190,6 +190,14 @@ without touching the card. Otherwise the native module serves the link.
 memory. It has run on QEMU's 82574L and not yet on a real card. See the
 kernel's `docs/modules/liblinux.md`.
 
+`--linux_graphics_driver=FILE` does the same for a graphics driver, which
+becomes `/lib/modules/linux-gpu.okdrv`. So far that is `virtio_gpu.okdrv`.
+It runs beside a network driver in a domain of its own. Linux programs find
+`/dev/dri/renderD128` and, as root, `/dev/dri/card0`. Its picture is one more
+display of seat0. `scripts/test_linux_graphics.py` runs a program on these
+files: buffers shared between processes, fences with timeouts and signals,
+many threads, and pictures shown as a display server does.
+
 ## Interfaces
 
 `drivers/module_interfaces.hpp` declares the interfaces the modules publish and

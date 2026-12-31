@@ -83,6 +83,7 @@ class Guest:
         if reboot:
             # A guest reset must restart the machine, not end QEMU.
             command = [word for word in command if word != '-no-reboot']
+        command += getattr(args, 'devices', ())
         self.command = command
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT)

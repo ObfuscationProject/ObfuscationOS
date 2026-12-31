@@ -59,19 +59,20 @@ class StageRootfsModeTests(unittest.TestCase):
             work = Path(directory)
             for app in stage.APPS:
                 (work / (app + ".elf")).write_bytes(b"app")
-            module, package = work / "virtio-net.okmod", work / "virtio_net.okdrv"
+            module, package = work / "virtio-net.okmod", work / "driver.okdrv"
             module.write_bytes(b"native driver")
-            for profile in ("rescue", "product-boot"):
-                root = work / profile
+            for profile, kind, name in (("rescue", "network", "linux-net"), ("product-boot", "network", "linux-net"),
+                                        ("rescue", "graphics", "linux-gpu"), ("product-boot", "graphics", "linux-gpu")):
+                root = work / profile / kind
                 args = ["stage_rootfs", "--apps-dir", str(work), "--out", str(root), "--profile", profile,
-                        "--linux-driver", str(package)]
+                        f"--linux-{kind}-driver", str(package)]
                 package.write_bytes(b"LLEX and the rest")
                 with patch.object(sys, "argv", args), self.assertRaisesRegex(SystemExit, "driver modules"):
                     stage.main()
                 args += ["--driver-module", str(module)]
                 with patch.object(sys, "argv", args):
                     self.assertEqual(stage.main(), 0)
-                placed = root / "lib/modules/linux-net.okdrv"
+                placed = root / f"lib/modules/{name}.okdrv"
                 self.assertEqual(placed.read_bytes(), package.read_bytes())
                 self.assertEqual(stat.S_IMODE(placed.stat().st_mode), 0o644)
                 package.write_bytes(b"\x7fELF")
