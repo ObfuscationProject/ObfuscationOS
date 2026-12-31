@@ -62,6 +62,9 @@ The window compositor and the desktop must be built with the same SDK and
 for one backend, native by default. A native image names no Wayland, pixman or
 keyboard sources and carries none of their notices, unless a seeded package
 needs them.
+For [external image stages](IMAGE_STAGES.md), supply the reviewed stage and
+SDK pins during configuration. Preserve the exact producer sources and SDK
+with the release before distributing an image built this way.
 Use the [public-key package build](PACKAGES.md#product-seed) and supply
 `--packages_build` and `--packages_manifest_sha256` to xmake. The product
 requires an executable pkg, signed store seed, matching serial and the

@@ -80,6 +80,32 @@ option("vim_manifest_sha256")
     set_description("Exact SHA-256 of the Vim build manifest")
 option_end()
 
+for _, name in ipairs({"busybox", "vim", "wayland"}) do
+    option(name .. "_stage")
+        set_showmenu(true)
+        set_description("Explicit ObfuscationPorts " .. name .. " stage directory")
+    option_end()
+    option(name .. "_stage_manifest_sha256")
+        set_showmenu(true)
+        set_description("Reviewed SHA-256 of the " .. name .. " stage manifest")
+    option_end()
+end
+
+option("stage_app_sdk")
+    set_showmenu(true)
+    set_description("Application SDK used for the image stages")
+option_end()
+
+option("stage_app_sdk_manifest_sha256")
+    set_showmenu(true)
+    set_description("Reviewed SHA-256 of the application SDK manifest")
+option_end()
+
+option("stage_musl_build")
+    set_showmenu(true)
+    set_description("Static musl build matching the application SDK")
+option_end()
+
 option("native_udp_probe")
     set_default(false)
     set_showmenu(true)

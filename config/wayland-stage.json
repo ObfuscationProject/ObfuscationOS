@@ -1,0 +1,67 @@
+{
+  "archives": {
+    "freetype": {
+      "archive": "freetype-2.14.3.tar.xz",
+      "license": "FTL",
+      "sha256": "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f",
+      "url": "https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz",
+      "version": "2.14.3"
+    },
+    "libxkbcommon": {
+      "archive": "libxkbcommon-1.7.0.tar.xz",
+      "license": "MIT",
+      "sha256": "65782f0a10a4b455af9c6baab7040e2f537520caa2ec2092805cdfd36863b247",
+      "url": "https://xkbcommon.org/download/libxkbcommon-1.7.0.tar.xz",
+      "version": "1.7.0"
+    },
+    "pixman": {
+      "archive": "pixman-0.46.4.tar.gz",
+      "license": "MIT",
+      "sha256": "d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c",
+      "url": "https://cairographics.org/releases/pixman-0.46.4.tar.gz",
+      "version": "0.46.4"
+    },
+    "wayland": {
+      "archive": "wayland-1.26.0.tar.xz",
+      "license": "MIT",
+      "sha256": "64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3",
+      "url": "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz",
+      "version": "1.26.0"
+    },
+    "wayland-protocols": {
+      "archive": "wayland-protocols-1.50.tar.xz",
+      "license": "MIT",
+      "sha256": "4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5",
+      "url": "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz",
+      "version": "1.50"
+    },
+    "xkeyboard-config": {
+      "archive": "xkeyboard-config-xkeyboard-config-2.43.tar.gz",
+      "license": "Permissive notices in COPYING and symbols/inet for the staged subset. The full source also contains BSD-labelled layouts",
+      "sha256": "460cd2fd1e880a6f223951a6cbafb67a99569f7556360151e49b43e4e60601e9",
+      "url": "https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config/-/archive/xkeyboard-config-2.43/xkeyboard-config-xkeyboard-config-2.43.tar.gz",
+      "version": "2.43"
+    }
+  },
+  "inputs": {
+    "lib/ports_common.py": "bcd6083926ddc16c4fa2cc1baa411c5a3c9adeef54a888ee7ae7e3eaafe8ecf9",
+    "packages/wayland/app.json": "3bf2da5011178b306a1f622056f00a615f4447e09be8112b5a0b4aabca3e9520",
+    "packages/wayland/freetype.py": "a17a639662119440217646c3d456b6fbe81f9be3dfd6c8d012bd8d4331a5c5d5",
+    "packages/wayland/notices/freetype": "cdcaa3846a8317218fd3e87a499f8529c924d7e4eb5de46f94a28aa9cf18cf71",
+    "packages/wayland/notices/libxkbcommon": "0e59c29d6f75a3b0a78705a4e20915a1c626c16ff8cd9347f71b394140bd37bc",
+    "packages/wayland/notices/pixman": "46434859ffee411875cef5ccd37bcd0327f993610c1ac2005ee81c5a537e9b28",
+    "packages/wayland/notices/wayland": "ec9d8b6601aa4a21c083e39900bee599e178a54ef5b441bd2f79347cad0de0ac",
+    "packages/wayland/notices/xkeyboard-config": "07523f56833ebc7739469e8367f6aa5e0de0d7b12095ec010f12631315d5e532",
+    "packages/wayland/patches/0001-connection-invoke-without-libffi.patch": "7a08f3a1dc807e0fb3cbde72e5ad63a0599783ee2a2615bf9f1dddebbcd011ce",
+    "packages/wayland/patches/0001-include-path-without-stat.patch": "b6cf65fe8d82c5692121551c79fb65e05959ee3a455009c624cdcf730180359f",
+    "packages/wayland/patches/0002-event-loop-no-duplicate-descriptor.patch": "486f023255a852f533ca9c4e9f50a550c372e171b9a9a83e223862c517d0ba02",
+    "packages/wayland/recipe.py": "ab6117037c60e248f79f8a1a3de07a420f305ff4a05c27c9effee5456d8aab81"
+  },
+  "inventory_sha256": "8e13122512dbffa11c665fad2c2ced0a6ca58fd5259798a00d244b3ef0703fb5",
+  "xml": {
+    "wayland-protocols/text-input-unstable-v3.xml.txt": "d71f8ce838dba10d3f9d2a0f3365b10754bf644b12aeb9c3ad1ca2733a55ba8f",
+    "wayland-protocols/xdg-decoration-unstable-v1.xml.txt": "565787d2a31a09315f816ec9905d770defb13b874bbbb9ddf2d3328507d6eb2f",
+    "wayland-protocols/xdg-shell.xml.txt": "f0fbc32f5c3a742945e488e43e2192b987e4cd146107e32540360c61c5f6dc5c",
+    "wayland/wayland.xml.txt": "19c933c9f2f4f50ddd2a189fedcd84f954b532e0a8697049eafa708c138585b2"
+  }
+}

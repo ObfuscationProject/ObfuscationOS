@@ -8,7 +8,9 @@
  */
 #define _GNU_SOURCE
 #include "compositor.h"
+#ifndef OK_WAYLAND_BRIDGE
 #include "ok-shell-v1-server-protocol.h"
+#endif
 #include "text_input.h"
 #include "xdg-shell-server-protocol.h"
 
@@ -950,6 +952,7 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
         );
         return;
     }
+#ifndef OK_WAYLAND_BRIDGE
     if (surface->layer && attached && buffer && !surface->layer->acked)
     {
         wl_resource_post_error(
@@ -959,6 +962,7 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
         );
         return;
     }
+#endif
     surface->pending_attached = 0;
     set_pending_buffer(surface, NULL);
 #ifdef OK_WAYLAND_BRIDGE

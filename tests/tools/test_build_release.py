@@ -152,7 +152,7 @@ class ReleaseTests(unittest.TestCase):
             return release.main()
 
     def build_record(self, arch="x86_64", *, packages=True, changed=False, versions=None, compositor="compositor",
-                     desktop="wayland", services=None):
+                     desktop="wayland", services=None, stages=False):
         inputs = []
         programs = ["busybox", "vim", "desktop-apps", compositor, "net-services"]
         (self.base / "rootfs-product/etc/services.conf").write_bytes(stage_rootfs.desktop_service_config(
@@ -172,7 +172,13 @@ class ReleaseTests(unittest.TestCase):
                     shutil.rmtree(root / "var/pkg")
                 stage_rootfs.stage_packages(root, base / "packages", manifest, fixtures=False)
                 self.staged_arch = arch
+        if stages:
+            inputs.extend(("--stage-musl-build", self.base / "musl", "--stage-app-sdk", self.base / "sdk",
+                           "--stage-app-sdk-manifest-sha256", "a" * 64, "--stage-toolchain", self.base / "tools"))
         for name in programs:
+            if stages and name in ("busybox", "vim"):
+                inputs.extend((f"--{name}-stage", self.base / name, f"--{name}-stage-manifest-sha256", "b" * 64))
+                continue
             folder = (base if name == "packages" else self.base) / name
             folder.mkdir(exist_ok=True)
             native = name == "desktop-apps" and desktop == "native"
@@ -183,6 +189,9 @@ class ReleaseTests(unittest.TestCase):
                     "driver_sha256": release.digest(ROOT / "tools/musl_cc.py")}
             if name == "packages":
                 data.update(manifest)
+            if stages:
+                data["musl_manifest_sha256"] = "c" * 64
+                data["toolchain"]["tool_sha256"] = {"gcc": "d" * 64}
             (folder / "manifest.json").write_text(json.dumps(data))
             profile = folder / ("driver/profile.json" if name == "busybox" else "driver.json")
             profile.parent.mkdir(exist_ok=True)
@@ -858,6 +867,28 @@ exit 37
                     self.subTest(target=target), self.assertRaisesRegex(SystemExit, "ZIP"):
                 release.sums(made.parent, ROOT, self.archives, ["x86_64"])
         self.assertFalse((made.parent / "SHA256SUMS").exists())
+
+    def test_product_binds_both_image_stages(self):
+        policy = records.image_inputs
+
+        def admit(name, *_):
+            owners = ("busybox",) if name == "busybox" else ("vim", "ncurses")
+            return {"inputs": policy.inputs(name),
+                    "sources": {self.records[k]["archive"]: self.records[k]["sha256"] for k in owners}}
+
+        tools = {"version": "15.1.2", "tool_sha256": {"gcc": "d" * 64},
+                 "kernel_pin": release.digest(self.sdk / "manifest.json")}
+        with patch.object(policy, "admit_sdk", return_value=("c" * 64, tools)), \
+                patch.object(policy, "admit_image", side_effect=admit), patch.object(policy, "verify_install") as verify:
+            self.build_record(stages=True)
+        self.assertEqual(verify.call_count, 2)
+        record = json.loads(self.record.read_bytes())
+        records.check_record(record, "x86_64")
+        for name in ("busybox", "vim"):
+            self.assertEqual(record["inputs"][name], "b" * 64)
+            with patch.dict(record["image_stages"]["packages"][name], {"sources": {}}), \
+                    self.assertRaisesRegex(SystemExit, "stage inputs changed"):
+                records.check_record(record, "x86_64")
 
     def test_product_rechecks_builder_inputs(self):
         native = {"compositor": "window-compositor", "desktop": "native"}

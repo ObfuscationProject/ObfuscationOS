@@ -21,7 +21,7 @@ local login_everywhere = get_config("native_console_login") == true
 local desktop_session = get_config("desktop_session")
 if desktop_session == nil then
     desktop_session = get_config("compositor_build") and get_config("desktop_build") and
-        get_config("userland_build") and true or false
+        (get_config("userland_build") or get_config("busybox_stage")) and true or false
 end
 local desktop_native = get_config("desktop_backend") == "native"
 local login_product = login_everywhere or (get_config("native_console_login") == nil and not startup_acceptance and
@@ -656,6 +656,49 @@ for name in pairs(driver_module_sources) do table.insert(module_names, name) end
 table.sort(module_names)
 local maintenance = not login_everywhere and not startup_acceptance
 
+local function image_stages(args, desktop)
+    local selected = false
+    for _, name in ipairs({"busybox", "vim"}) do
+        local directory = get_config(name .. "_stage")
+        local pin = get_config(name .. "_stage_manifest_sha256")
+        if (directory ~= nil) ~= (pin ~= nil) then
+            raise("%s_stage needs its exact stage manifest SHA-256", name)
+        end
+        if directory then
+            local prefix = name == "busybox" and "userland" or name
+            if get_config(prefix .. "_build") then raise("choose only one %s build or stage", name) end
+            table.insert(args, "--" .. name .. "-stage")
+            table.insert(args, path.absolute(directory))
+            table.insert(args, "--" .. name .. "-stage-manifest-sha256")
+            table.insert(args, pin)
+            selected = true
+        end
+    end
+    local library = get_config("wayland_stage")
+    local pin = get_config("wayland_stage_manifest_sha256")
+    if (library ~= nil) ~= (pin ~= nil) then raise("wayland_stage requires its manifest SHA-256") end
+    if library and desktop then
+        table.insert(args, "--wayland-stage")
+        table.insert(args, path.absolute(library))
+        table.insert(args, "--wayland-stage-manifest-sha256")
+        table.insert(args, pin)
+        selected = true
+    end
+    if selected then
+        if not (get_config("stage_app_sdk") and get_config("stage_app_sdk_manifest_sha256") and
+                get_config("stage_musl_build") and get_config("systoolchain_dir")) then
+            raise("stages need stage_app_sdk, stage_app_sdk_manifest_sha256, stage_musl_build and systoolchain_dir")
+        end
+        for _, value in ipairs({"--stage-app-sdk", path.absolute(get_config("stage_app_sdk")),
+                "--stage-app-sdk-manifest-sha256", get_config("stage_app_sdk_manifest_sha256"),
+                "--stage-musl-build", path.absolute(get_config("stage_musl_build")),
+                "--stage-toolchain", path.absolute(get_config("systoolchain_dir"))}) do
+            table.insert(args, value)
+        end
+    end
+    return selected
+end
+
 local function stage_rootfs(batchcmds, profile, out, login, session)
     local project = os.projectdir()
     local args = {
@@ -693,6 +736,9 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     if startup_acceptance then
         table.insert(args, "--acceptance")
     end
+    local desktop = get_config("desktop_build")
+    local include_desktop = desktop and (profile == "full" or session == true) and
+        session ~= "stand-ins" and session ~= false and not (login or login_everywhere)
     local userland = get_config("userland_build")
     local userland_pin = get_config("userland_manifest_sha256")
     if (userland ~= nil) ~= (userland_pin ~= nil) then
@@ -700,22 +746,25 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     end
     local vim = get_config("vim_build")
     local vim_pin = get_config("vim_manifest_sha256")
-    if (vim ~= nil) ~= (vim_pin ~= nil) or (vim ~= nil and userland == nil) then
+    if (vim ~= nil) ~= (vim_pin ~= nil) or ((vim or get_config("vim_stage")) and not (userland or get_config("busybox_stage"))) then
         raise("vim_build and vim_manifest_sha256 must be supplied together, and with userland_build")
     end
-    if userland and profile ~= "rescue" then
-        if vim then
-            table.insert(args, "--vim-build")
-            table.insert(args, path.absolute(vim))
-            table.insert(args, "--vim-manifest-sha256")
-            table.insert(args, vim_pin)
+    if profile ~= "rescue" then
+        if image_stages(args, include_desktop) then
+            table.insert(args, "--kernel-sdk")
+            table.insert(args, sdk)
         end
-        table.insert(args, "--userland-build")
-        table.insert(args, path.absolute(userland))
-        table.insert(args, "--userland-manifest-sha256")
-        table.insert(args, userland_pin)
-        table.insert(args, "--arch")
-        table.insert(args, arch)
+        if userland or get_config("busybox_stage") or (include_desktop and get_config("wayland_stage")) then
+            for _, value in ipairs({"--arch", arch, "--mode", mode}) do table.insert(args, value) end
+        end
+        for _, name in ipairs({"userland", "vim"}) do
+            if get_config(name .. "_build") then
+                table.insert(args, "--" .. name .. "-build")
+                table.insert(args, path.absolute(get_config(name .. "_build")))
+                table.insert(args, "--" .. name .. "-manifest-sha256")
+                table.insert(args, get_config(name .. "_manifest_sha256"))
+            end
+        end
     end
     -- The network programs join the full and release /bin; the rescue tree
     -- stays okcrt-only and the console login product admits an exact inventory.
@@ -792,8 +841,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     -- The desktop (docs/DESKTOP_APPS.md): the compositor and the desktop
     -- applications join the full maintenance tree when both are configured.
     local compositor = get_config("compositor_build")
-    local desktop = get_config("desktop_build")
-    if desktop and (profile == "full" or session == true) and session ~= "stand-ins" and session ~= false and not (login or login_everywhere) then
+    if include_desktop then
         if not (compositor and get_config("compositor_manifest_sha256") and get_config("desktop_manifest_sha256")) then
             raise("desktop_build needs desktop_manifest_sha256 and the compositor build it runs under")
         end
@@ -905,7 +953,10 @@ if product then
             assert(get_config("packages_build"), "rootfs-product requires pkg and the signed offline seed")
             stage_rootfs(batchcmds, "release", "rootfs-product", false, true)
             local args = {"product", "--build", build, "--arch", arch, "--mode", mode, "--sdk", sdk}
-            local inputs = {"userland", "vim", "compositor", "desktop", "net_services", "packages"}
+            image_stages(args, true)
+            local inputs = {"compositor", "desktop", "net_services", "packages"}
+            if not get_config("busybox_stage") then table.insert(inputs, "userland") end
+            if not get_config("vim_stage") then table.insert(inputs, "vim") end
             for _, name in ipairs(inputs) do
                 table.insert(args, "--input")
                 table.insert(args, path.absolute(get_config(name .. "_build")))

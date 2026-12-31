@@ -7,6 +7,9 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+import image_inputs
+import wayland_stage
 from static_elf import ELF_PROFILES, inspect_static_elf as inspect_managed_init_elf
 from service_manifest_config import snapshot as service_config_snapshot
 from console_login_disk import CHECKPOINT0, SERVICES as CONSOLE_SERVICES, hosts_snapshot
@@ -99,20 +102,6 @@ PRETTY_NAME="ObfuscationOS {VERSION}"
 ACCOUNT_DATABASE_SEED = b"OKACCOUNTS 1\nstate unconfigured\n"
 
 
-def copy_tree(source: Path, destination: Path) -> None:
-    """Copy a retained build tree with guest modes derived from executable bits."""
-    for path in sorted(source.rglob("*")):
-        target = destination / path.relative_to(source)
-        if path.is_symlink() or not (path.is_dir() or path.is_file()):
-            raise SystemExit(f"userland tree holds a non-regular entry: {path}")
-        if path.is_dir():
-            target.mkdir()
-            target.chmod(0o755)
-        else:
-            shutil.copyfile(path, target)
-            target.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
-
-
 def copy_admitted(build: Path, manifest: dict, relative: str, target: Path, mode: int) -> None:
     shutil.copyfile(build / relative, target)
     if hashlib.sha256(target.read_bytes()).hexdigest() != manifest["files"][relative]:
@@ -146,7 +135,16 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
     share = out / "usr/share" / name
     share.mkdir()
     share.chmod(0o755)
-    copy_tree(build / "stage/share" / name, share)
+    prefix = f"stage/share/{name}/"
+    for relative in sorted(manifest["files"]):
+        if relative.startswith(prefix):
+            target = share / relative.removeprefix(prefix)
+            for parent in reversed(target.relative_to(share).parents):
+                if not (share / parent).exists():
+                    (share / parent).mkdir()
+                    (share / parent).chmod(0o755)
+            mode = 0o755 if (build / relative).stat().st_mode & 0o111 else 0o644
+            copy_admitted(build, manifest, relative, target, manifest.get("modes", {}).get(relative, mode))
     (share / name).symlink_to("/bin/" + name)
     for script in USERLAND_SCRIPTS:
         target = out / USERLAND_TESTS / script
@@ -349,6 +347,10 @@ def main() -> int:
     parser.add_argument("--service-graph-build", type=Path)
     parser.add_argument("--service-graph-manifest-sha256")
     parser.add_argument("--arch")
+    parser.add_argument("--mode", choices=("debug", "release"))
+    parser.add_argument("--kernel-sdk", type=Path)
+    image_inputs.add_options(parser)
+    wayland_stage.add_options(parser)
     parser.add_argument("--console-login", action="store_true")
     parser.add_argument("--profile", choices=("full", "rescue", "product-boot", "release"), default="full",
                         help="full: every program and test; rescue: okcrt only (SimpleFS); release: no acceptance programs")
@@ -391,6 +393,23 @@ def main() -> int:
                                  "where a kernel with driver domains looks for it")
     args = parser.parse_args()
 
+    try:
+        stages = image_inputs.selections(args)
+        staged_wayland = wayland_stage.selected(args)
+        if staged_wayland and (not args.compositor_build or args.desktop_backend != "wayland"):
+            raise ValueError("Wayland stage requires a Wayland compositor build")
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    if stages and args.profile in ("rescue", "product-boot"):
+        raise SystemExit("boot and rescue profiles cannot consume image stages")
+    if args.profile == "release" and args.mode == "debug":
+        raise SystemExit("release images require release mode")
+    for name, (directory, pin) in stages.items():
+        prefix = "userland" if name == "busybox" else name
+        if getattr(args, prefix + "_build") is not None or getattr(args, prefix + "_manifest_sha256") is not None:
+            raise SystemExit(f"choose only one {name} build or stage")
+        setattr(args, prefix + "_build", directory)
+        setattr(args, prefix + "_manifest_sha256", pin)
     if bool(args.userland_build) != bool(args.userland_manifest_sha256):
         raise SystemExit("userland build and exact manifest hash must be supplied together")
     if args.audio_probe and (args.acceptance or args.profile != "full" or args.console_login or args.desktop_session or args.no_desktop):
@@ -487,9 +506,16 @@ def main() -> int:
         apps += ("audio-probe",)
     if args.profile == "release":
         apps = tuple(app for app in apps if app not in ACCEPTANCE_APPS)
-    mode = "release" if args.profile == "release" else None
+    mode = "release" if args.profile == "release" else args.mode
     if bool(args.vim_build) != bool(args.vim_manifest_sha256) or args.vim_build and not args.userland_build:
         raise SystemExit("supply the Vim build and its manifest pin together, and with the musl userland")
+    library = None
+    if stages or staged_wayland:
+        try:
+            musl_pin, tools = image_inputs.admit_sdk(args, args.kernel_sdk, VERSION)
+            library = wayland_stage.admit(args)
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            raise SystemExit(f"stage SDK or library admission failed: {error}") from error
     userland = None
     if args.userland_build:
         import build_vim
@@ -497,16 +523,24 @@ def main() -> int:
         if not args.arch:
             raise SystemExit("userland requires an explicit architecture")
         try:
-            userland = admit_port(args.userland_build, args.userland_manifest_sha256, args.arch, mode)
-            # A minimal image leaves Vim out. vi is BusyBox's in every image.
-            vim = args.vim_build and build_vim.admit(args.vim_build, args.vim_manifest_sha256, args.arch,
-                                                     userland["mode"])
+            def admit(name, build, pin, expected_mode, local):
+                if name in stages:
+                    return image_inputs.admit_image(name, build, pin, args.arch, expected_mode,
+                                                    args.stage_app_sdk_manifest_sha256, musl_pin)
+                data = local(build, pin, args.arch, expected_mode)
+                if stages or library:
+                    image_inputs.check_peer(data, musl_pin, tools)
+                return data
+
+            userland = admit("busybox", args.userland_build, args.userland_manifest_sha256, mode, admit_port)
+            vim = args.vim_build and admit("vim", args.vim_build, args.vim_manifest_sha256,
+                                           userland["mode"], build_vim.admit)
             if vim and vim["musl_manifest_sha256"] != userland.get("musl_manifest_sha256"):
                 raise ValueError("Vim and BusyBox require the same musl build")
             if vim and set(userland["applets"]).intersection(("vim", *build_vim.LINKS)):
                 raise ValueError("userland applets would displace Vim")
-        except ValueError as error:
-            raise SystemExit(str(error)) from error
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            raise SystemExit(f"userland admission failed: {error}") from error
         reserved = sorted(set(userland["applets"]) & set(OKCRT_RESERVED))
         if reserved:
             raise SystemExit("userland applets would displace okcrt programs kept by decision 0001: " + ", ".join(reserved))
@@ -530,10 +564,15 @@ def main() -> int:
             from build_compositor import admit as admit_compositor
         from build_desktop import admit as admit_desktop
         try:
-            compositor = admit_compositor(args.compositor_build, args.compositor_manifest_sha256, args.arch, mode)
+            options = {"stage_pin": library.pin} if library else {}
+            compositor = admit_compositor(args.compositor_build, args.compositor_manifest_sha256, args.arch, mode, **options)
             desktop = admit_desktop(args.desktop_build, args.desktop_manifest_sha256, args.arch, mode,
-                                    args.desktop_backend) \
+                                    args.desktop_backend, **options) \
                 if args.desktop_build else None
+            if library:
+                library.check_build(compositor, wayland_stage.SERVER + wayland_stage.CLIENT)
+                if desktop:
+                    library.check_build(desktop, wayland_stage.CLIENT)
         except ValueError as error:
             raise SystemExit(str(error)) from error
         programs = [COMPOSITORS[args.desktop_backend]] + (desktop["programs"] if desktop else [])
@@ -563,6 +602,8 @@ def main() -> int:
             raise SystemExit("packages require an explicit architecture")
         try:
             packages = admit_packages(args.packages_build, args.packages_manifest_sha256, args.arch, mode)
+            if "busybox" in stages:
+                image_inputs.check_seed(args.packages_build, packages, userland["applets"])
             if args.profile == "release" and packages["key"]["source"] != "public":
                 raise SystemExit("release images require public-only package inputs")
         except ValueError as error:
@@ -571,6 +612,13 @@ def main() -> int:
                                   set(net_services["programs"] if net_services else ())))
         if taken:
             raise SystemExit("the package manager would replace existing programs: " + ", ".join(taken))
+    if stages or library:
+        try:
+            for peer in (net_services, packages, *(desktop or {}).values()):
+                if peer:
+                    image_inputs.check_peer(peer, musl_pin, tools)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     managed_elf = None
     if args.managed_init_build:
         if not args.arch:

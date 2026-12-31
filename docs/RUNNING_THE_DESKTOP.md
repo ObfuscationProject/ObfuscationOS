@@ -1,5 +1,8 @@
 # Running the desktop
 
+For the optional BusyBox, Vim and Wayland build inputs, see
+[pinned image stages](IMAGE_STAGES.md).
+
 For the live installation image and first start, see
 [Installing ObfuscationOS](INSTALLING.md).
 

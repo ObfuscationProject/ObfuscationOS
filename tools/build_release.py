@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 from qemu_desktop import desktop_command  # noqa: E402
 from mips64_softfp import PIN as SOFTFP_PIN  # noqa: E402
+import wayland_stage  # noqa: E402
+import image_inputs  # noqa: E402
 import release_records as records  # noqa: E402
 import build_store  # noqa: E402
 from package_seed import NOTICES, PROTOCOLS, copyright_text  # noqa: E402
@@ -47,7 +49,8 @@ def pinned(archives: Path, pin: dict) -> bytes:
     return data
 
 
-def licences(archives: Path, records: dict) -> dict[str, bytes]:
+def licences(archives: Path, records: dict, stage=None) -> dict[str, bytes]:
+    reviewed = wayland_stage.policy() if stage else None
     found = {"ObfuscationOS/LICENSE": (ROOT / "LICENSE").read_bytes()}
     upstream = {}
     for package, recipe in build_store.RECIPES.items():
@@ -66,6 +69,9 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             continue  # The pinned PEM has a separate notice in the OS tree.
         if name in NOTICES:
             notice = (ROOT / "ports" / name / "NOTICES").read_bytes()
+            if reviewed and name in reviewed["archives"]:
+                if sha(notice) != reviewed["inputs"]["packages/wayland/notices/" + name]:
+                    raise SystemExit(f"Wayland stage notice changed: {name}")
             if not notice.strip():
                 raise SystemExit(f"empty notice: {name}")
             found[f"{name}/NOTICES"] = notice
@@ -120,6 +126,10 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             raise SystemExit(f"no licence or missing notices for {name}: {sorted(required)}")
         if name == SOFTFP:
             found[f"{name}/NOTICES"] = b"\n".join(f"== {path} ==\n".encode() + headers[path] for path in sorted(headers))
+    if reviewed:
+        for path, pin in reviewed["xml"].items():
+            if sha(found.get(path, b"")) != pin:
+                raise SystemExit(f"Wayland protocol notice changed: {path}")
     return found
 
 
@@ -283,7 +293,7 @@ def verify_package(path: Path, record: dict, files: dict, paths=()) -> None:
 def package(args) -> Path:
     record, images, paths = checked(args)
     record["qemu_version"] = args.qemu_version
-    files = package_files(record, licences(args.archives, record["pins"]))
+    files = package_files(record, licences(args.archives, record["pins"], record.get("wayland_stage")))
     out = args.out / f"{PREFIX}-{record['arch']}.zip"
     with publishing(out) as temporary:
         with zipfile.ZipFile(temporary, "x") as archive:
@@ -321,7 +331,7 @@ def sources(args) -> Path:
     del images
     top = f"{PREFIX}-sources"
     out = args.out / f"{top}.tar"
-    package_notices(record["seed"]["sources"]["catalogue"], licences(args.archives, record["pins"]))
+    package_notices(record["seed"]["sources"]["catalogue"], licences(args.archives, record["pins"], record.get("wayland_stage")))
     members = source_files(record["commits"], args.kernel_repo, args.archives, record["pins"])
     with publishing(out) as temporary:
         with tarfile.open(temporary, "x", format=tarfile.PAX_FORMAT) as archive:
@@ -364,7 +374,7 @@ def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES, os_c
             raise SystemExit(f"{path.name} differs from the release set")
     verify_sources(source, source_files(commits, kernel_repo, archives, closure(r["pins"] for r in found)), paths)
     for path, record in zip(files[1:], found):
-        verify_package(path, record, package_files(record, licences(archives, record["pins"])), paths)
+        verify_package(path, record, package_files(record, licences(archives, record["pins"], record.get("wayland_stage"))), paths)
     out = directory / "SHA256SUMS"
     with publishing(out, replace=True) as temporary:
         temporary.write_text("".join(f"{digest(path)}  {path.name}\n" for path in sorted(files)))
@@ -381,6 +391,8 @@ def main() -> int:
     export = commands.add_parser("sdk-record")
     export.add_argument("--kernel-repo", required=True, type=Path)
     build = commands.add_parser("product")
+    image_inputs.add_options(build)
+    wayland_stage.add_options(build)
     build.add_argument("--build", type=Path, required=True)
     build.add_argument("--mode", required=True, choices=("release",))
     build.add_argument("--input", action="append", nargs=2, metavar=("DIRECTORY", "MANIFEST_SHA256"), required=True)

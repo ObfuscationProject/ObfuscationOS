@@ -23,6 +23,10 @@ task(name)
             {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build (required on mips64)"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
             {nil, "kernel-sdk", "kv", nil, "Explicit Kernel SDK of the profile"},
+            {nil, "wayland-stage", "kv", nil, "Explicit target Wayland library stage"},
+            {nil, "wayland-stage-manifest-sha256", "kv", nil, "Exact Wayland stage manifest SHA-256"},
+            {nil, "stage-app-sdk", "kv", nil, "Application SDK that produced the stage"},
+            {nil, "stage-app-sdk-manifest-sha256", "kv", nil, "Exact application SDK manifest SHA-256"},
             {nil, "scanner", "kv", nil, "Host wayland-scanner build (tools/build_compositor.py scanner)"},
             {nil, "archives", "kv", nil, "Directory with the pinned compositor archives"},
             {nil, "out", "kv", nil, "New output directory"}
@@ -31,14 +35,15 @@ task(name)
         import("core.base.option")
         local args = {"-B", path.join(os.projectdir(), "tools/build_compositor.py"), "build"}
         if bridge then table.insert(args, "--bridge") end
-        for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "kernel-sdk", "scanner", "archives", "out"}) do
+        for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "kernel-sdk", "out"}) do
             assert(option.get(name), "Wayland build requires --%s", name)
         end
         for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build",
+                               "wayland-stage", "wayland-stage-manifest-sha256", "stage-app-sdk", "stage-app-sdk-manifest-sha256",
                                "softfp-manifest-sha256", "kernel-sdk", "scanner", "archives", "out"}) do
             local value = option.get(name)
             if value then
-                if name ~= "arch" and name ~= "mode" and name ~= "softfp-manifest-sha256" then
+                if name ~= "arch" and name ~= "mode" and not name:endswith("-sha256") then
                     value = path.absolute(value)
                 end
                 table.insert(args, "--" .. name)
@@ -112,12 +117,18 @@ target("compositor-fixture-archive")
         assert(build and pin, "the compositor fixture requires --compositor_build and --compositor_manifest_sha256")
         local toolchain = get_config("systoolchain_dir")
         assert(toolchain, "the compositor fixture requires --systoolchain_dir")
-        compositor_run_python(batchcmds, "package_compositor_fixture.py", {
+        local args = {
             "--arch", compositor_arch, "--mode", compositor_mode,
             "--compositor-build", path.absolute(build), "--compositor-manifest-sha256", pin,
             "--objcopy", path.join(toolchain, "bin", compositor_spec.triple .. "-objcopy"),
             "--rescue-root", path.join(compositor_builddir, "rootfs-rescue"),
-            "--out", compositor_package})
+            "--out", compositor_package}
+        local stage_pin = get_config("wayland_stage_manifest_sha256")
+        if stage_pin then
+            table.insert(args, "--wayland-stage-manifest-sha256")
+            table.insert(args, stage_pin)
+        end
+        compositor_run_python(batchcmds, "package_compositor_fixture.py", args)
     end)
 target_end()
 

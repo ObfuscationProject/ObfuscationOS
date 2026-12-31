@@ -125,6 +125,9 @@ runs the shell and utility checks. Run the Vim exercise interactively. Without t
 image has no `vim`. `vi` is BusyBox's in every image. It keeps UTF-8 text
 intact but shows it as dots. The `rescue` profile (SimpleFS) stays okcrt-only.
 
+The image can also take BusyBox and Vim independently from
+[pinned ObfuscationPorts stages](../docs/IMAGE_STAGES.md).
+
 ## System Vim
 
 Build Vim 9.2.1617 for each of the ten architectures. Its `sources` recipe

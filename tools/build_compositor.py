@@ -54,6 +54,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import freetype_sources  # noqa: E402
+import wayland_stage  # noqa: E402
 import startup_flags  # noqa: E402
 import ports  # noqa: E402
 
@@ -290,6 +291,15 @@ def input_protocols(protocols: Path) -> dict[str, Path]:
             "virtual-keyboard-unstable-v1": imported_protocol(VIRTUAL_KEYBOARD)}
 
 
+def generate_local(scanner: Path, generated: Path, run, *, client_only=False):
+    generated.mkdir(parents=True)
+    modes = ["client-header", "private-code"] if client_only else ["client-header", "server-header", "private-code"]
+    for source in (OK_SHELL, imported_protocol(INPUT_METHOD), imported_protocol(VIRTUAL_KEYBOARD)):
+        for mode in modes:
+            suffix = "protocol.c" if mode == "private-code" else mode.split("-")[0] + "-protocol.h"
+            run([str(scanner), "-s", mode, str(source), str(generated / f"{source.stem}-{suffix}")])
+
+
 def generate(scanner: Path, trees: dict, generated: Path, arch: str | None, run) -> None:
     """Scanner output, version headers and configs into `generated`."""
     generated.mkdir(parents=True)
@@ -437,37 +447,50 @@ def bridge_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None) -> dict:
     return manifest
 
 
-def bridge_inputs() -> dict:
-    files = [*BRIDGE, *BRIDGE_HEADERS, *BRIDGE_NOTICES.values(), *APP_HEADERS,
-             OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
-             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
+def bridge_inputs(stage_pin=None) -> dict:
+    files = [*BRIDGE, *BRIDGE_HEADERS, *APP_HEADERS, Path(__file__).resolve(),
              ROOT / "tools/kernel_sdk.py", ROOT / "tools/oap.py", ROOT / "tools/package_seed.py"]
+    if stage_pin:
+        files += [ROOT / "LICENSE", ROOT / "ports/musl/NOTICES", *wayland_stage.SOURCES]
+        return {**ports.target_inputs(ports.source_hashes(files)), "wayland_stage_sha256": stage_pin}
+    files += [*BRIDGE_NOTICES.values(), OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
+              Path(freetype_sources.__file__).resolve()]
     return ports.target_inputs(ports.source_hashes(files, PORT_NAMES))
 
 
-def bridge_licences(stage: Path, trees: dict, musl: Path, softfp: Path | None) -> dict:
+def bridge_licences(stage: Path, trees: dict, musl: Path, softfp: Path | None, library=None) -> dict:
     import xml.etree.ElementTree as ET
-    files = {**BRIDGE_NOTICES, "musl/COPYRIGHT": musl / "sysroot/usr/share/licenses/musl/COPYRIGHT",
-             **{f"{port}/{name}": trees[port] / name for port, name in BRIDGE_LICENCES.items()}}
+    files = {"ObfuscationOS/LICENSE": ROOT / "LICENSE", "musl/NOTICES": ROOT / "ports/musl/NOTICES",
+             "musl/COPYRIGHT": musl / "sysroot/usr/share/licenses/musl/COPYRIGHT"}
     if softfp:
         files.update({f"gcc-soft-fp/{name}": softfp / "sysroot/usr/share/licenses/gcc-soft-fp" / name
                       for name in SOFTFP_LICENCES})
     data = {name: path.read_bytes() for name, path in files.items()}
-    protocols = trees["wayland-protocols"]
-    notices = []
-    for xml in (trees["wayland"] / "protocol/wayland.xml", protocols / "stable/xdg-shell/xdg-shell.xml",
-                protocols / "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
-                protocols / "unstable/text-input/text-input-unstable-v3.xml"):
-        blocks = ET.parse(xml).findall("copyright")
-        if not blocks or any(not block.text for block in blocks):
-            raise ValueError(f"missing protocol copyright: {xml}")
-        notices.extend([xml.name, *(block.text.strip() for block in blocks)])
-    data["wayland-protocols/NOTICES"] = ("\n".join(notices) + "\n").encode()
+    if library:
+        for port, licence in BRIDGE_LICENCES.items():
+            for leaf in (licence, "NOTICES"):
+                name = f"{port}/{leaf}"
+                data[name] = library.read("share/licenses/" + name)
+    else:
+        data.update({name: path.read_bytes() for name, path in BRIDGE_NOTICES.items()})
+        data.update({f"{port}/{name}": (trees[port] / name).read_bytes() for port, name in BRIDGE_LICENCES.items()})
+        protocols = trees["wayland-protocols"]
+        notices = []
+        for xml in (trees["wayland"] / "protocol/wayland.xml", protocols / "stable/xdg-shell/xdg-shell.xml",
+                    protocols / "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
+                    protocols / "unstable/text-input/text-input-unstable-v3.xml"):
+            blocks = ET.parse(xml).findall("copyright")
+            if not blocks or any(not block.text for block in blocks):
+                raise ValueError(f"missing protocol copyright: {xml}")
+            notices.extend([xml.name, *(block.text.strip() for block in blocks)])
+        data["wayland-protocols/NOTICES"] = ("\n".join(notices) + "\n").encode()
     hashes = {}
     for name, content in data.items():
         path = stage / "share/licenses" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+        if digest(path) != hashlib.sha256(content).hexdigest():
+            raise ValueError(f"bridge notice copy mismatch: {name}")
         hashes["stage/share/licenses/" + name] = digest(path)
     return hashes
 
@@ -523,22 +546,28 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path | 
     }
     app_flags = APP_CFLAGS + winc + pinc + ["-I" + str(xkb / "include"), "-I" + str(ROOT / "apps/compositor"),
                                             "-I" + str(ROOT / "apps/wlprobe")] + ftinc
+    if backend is not None:
+        client = builder.objects("wayland-client", [wayland / s for s in WAYLAND_CLIENT], wflags)
+        libraries["libwayland-client.a"] = builder.archive("libwayland-client.a", client + protocol + private + util)
+        libraries["libfreetype.a"] = builder.archive("libfreetype.a", builder.objects(
+            "freetype", [trees["freetype"] / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + ftinc))
+    return link_stack(builder, generated, generated, backend, backend_flags, app_flags, libraries)
+
+
+def link_stack(builder, generated, extensions, backend, backend_flags, app_flags, libraries):
     if backend is None:
-        sources = BRIDGE + [generated / f"{stem}-protocol.c" for stem in BRIDGE_PROTOCOLS]
+        sources = BRIDGE + [extensions / f"{stem}-protocol.c" for stem in BRIDGE_PROTOCOLS]
         objects = builder.objects("bridge", sources, app_flags + BRIDGE_FLAGS + backend_flags)
         program = builder.link("wayland-bridge", objects, list(libraries.values()), ["-Wl,--gc-sections"])
         return {"libraries": libraries, "programs": {"wayland-bridge": program}}
-    client = builder.objects("wayland-client", [wayland / s for s in WAYLAND_CLIENT], wflags)
-    libraries["libwayland-client.a"] = builder.archive("libwayland-client.a", client + protocol + private + util)
-    libraries["libfreetype.a"] = builder.archive("libfreetype.a", builder.objects(
-        "freetype", [trees["freetype"] / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + ftinc))
-    protocols = [generated / "xdg-shell-protocol.c", generated / "xdg-decoration-unstable-v1-protocol.c"]
-    text_protocols = [generated / f"{stem}-protocol.c" for stem in INPUT_PROTOCOL_STEMS]
+    protocols = [extensions / "xdg-shell-protocol.c", extensions / "xdg-decoration-unstable-v1-protocol.c"]
+    text_protocols = [(extensions if stem == "text-input-unstable-v3" else generated) / f"{stem}-protocol.c"
+                      for stem in INPUT_PROTOCOL_STEMS]
     compositor = builder.objects("compositor", COMPOSITOR + protocols + [generated / "ok-shell-v1-protocol.c"] +
                                  text_protocols, app_flags)
     compositor += builder.objects("backend", [backend], app_flags + backend_flags)
     wlprobe = builder.objects("wlprobe", WLPROBE + protocols, app_flags)
-    wlgrow = builder.objects("wlgrow", WLGROW + [generated / "xdg-shell-protocol.c"], app_flags)
+    wlgrow = builder.objects("wlgrow", WLGROW + [extensions / "xdg-shell-protocol.c"], app_flags)
     wlshell = builder.objects("wlshell", WLSHELL + protocols + [generated / "ok-shell-v1-protocol.c"], app_flags)
     system = ["-lm"] if builder.host else []
     programs = {
@@ -550,7 +579,7 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path | 
         "wlgrow": builder.link("wlgrow", wlgrow, [libraries["libwayland-client.a"]], system),
         "wlshell": builder.link("wlshell", wlshell, [libraries["libwayland-client.a"]], system),
     }
-    text = builder.objects("text", [TEXT_CLIENT, generated / "xdg-shell-protocol.c", *text_protocols], app_flags)
+    text = builder.objects("text", [TEXT_CLIENT, extensions / "xdg-shell-protocol.c", *text_protocols], app_flags)
     programs["text_client"] = builder.link("text_client", text, [libraries["libwayland-client.a"]], system)
     if builder.host:
         state = builder.objects("state-tests", [ROOT / "tests/compositor/state_tests.c",
@@ -575,7 +604,7 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path | 
         loss += [obj for obj in compositor if obj.stem not in ("main", "output", "seat_client", "input_method")]
         programs["input_loss_tests"] = builder.link("input_loss_tests", loss, [libraries["libwayland-server.a"],
             libraries["libpixman-1.a"], libraries["libxkbcommon.a"], libraries["libfreetype.a"]], system)
-        clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
+        clip = builder.objects("clip", [CLIP_CLIENT, extensions / "xdg-shell-protocol.c"], app_flags)
         programs["clip_client"] = builder.link("clip_client", clip, [libraries["libwayland-client.a"]], system)
     return {"libraries": libraries, "programs": programs}
 
@@ -588,15 +617,19 @@ def new_output(out: Path) -> Path:
     return out
 
 
-def source_hashes() -> dict:
+def source_hashes(stage_pin=None) -> dict:
     files = [*startup_flags.INPUTS, *COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, LOSS_TESTS, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(), Path(freetype_sources.__file__).resolve()]
+    if stage_pin:
+        files.remove(Path(freetype_sources.__file__).resolve())
+        return ports.source_hashes([*files, *wayland_stage.SOURCES])
     return ports.source_hashes(files, PORT_NAMES)
 
 
-def build_inputs() -> dict:
-    return {**ports.target_inputs(source_hashes()), "startup_trace": startup_flags.enabled(), "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
+def build_inputs(stage_pin=None) -> dict:
+    extra = {"wayland_stage_sha256": stage_pin} if stage_pin else {}
+    return {**ports.target_inputs(source_hashes(stage_pin)), **extra, "startup_trace": startup_flags.enabled(), "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
 
 
 def scanner_inputs() -> dict:
@@ -673,7 +706,13 @@ def command_build(args) -> int:
         supplements = [str(archive)]
         softfp = {"manifest_sha256": args.softfp_manifest_sha256, "archive_sha256": digest(archive),
                   "profile": runtime["profile"]}
-    scanner = admit_scanner(args.scanner)
+    library = wayland_stage.admit(args, builder=True, frontend=frontend, runtime=softfp)
+    stage_pin = library.pin if library else None
+    if not library and not args.archives:
+        raise ValueError("local Wayland builds require --archives")
+    if not args.scanner and not (library and args.bridge):
+        raise ValueError("Wayland build requires --scanner")
+    scanner = None if library and args.bridge else admit_scanner(args.scanner)
     sdk = args.kernel_sdk.resolve()
     product = "wayland-bridge" if args.bridge else "compositor"
     programs = (product,) if args.bridge else PROGRAMS
@@ -686,7 +725,8 @@ def command_build(args) -> int:
             raise ValueError("--kernel-sdk is not an SDK for this profile with the seat0 UAPI")
     out = new_output(args.out)
     validate_build_path(out)
-    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out, sdk)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out, sdk,
+                                   *([library.root] if library else []))
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     ar = str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-ar")
@@ -695,16 +735,24 @@ def command_build(args) -> int:
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "kernel_sdk": str(sdk),
                 "kernel_sdk_manifest_sha256": digest(sdk / "manifest.json"),
-                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner),
-                **(bridge_inputs() if args.bridge else build_inputs()),
-                "bison": bison_version(),
+                "kernel_sdk_abi": sdk_manifest.get("abi_version"),
+                **({"scanner_sha256": digest(scanner)} if scanner else {}),
+                **(bridge_inputs(stage_pin) if args.bridge else build_inputs(stage_pin)),
+                **({} if library else {"bison": bison_version()}),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
                 "qualification": "cross-build-only", "status": "building", "executed": False,
                 "files": {}, "elf": {}, "libraries": {}}
     try:
         with (out / "build.log").open("w") as log:
-            prepared = prepare_sources(args.archives.resolve(), out / "work", log)
-            manifest["ports"] = prepared["records"]
+            if library:
+                consumed = wayland_stage.SERVER + (() if args.bridge else wayland_stage.CLIENT)
+                manifest.update(stage_sdk_sha256=library.manifest["sdk_sha256"],
+                                consumed_libraries=library.consumed(consumed), ports=wayland_stage.policy()["archives"])
+                trees = {}
+            else:
+                prepared = prepare_sources(args.archives.resolve(), out / "work", log)
+                trees = prepared["trees"]
+                manifest["ports"] = prepared["records"]
             builder = Builder(driver, ar, out, log, args.mode == "debug", host=False,
                               readelf=str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-readelf"))
             # arm-none-eabi defaults to short enums; the Linux EABI's are int-sized
@@ -717,24 +765,39 @@ def command_build(args) -> int:
             if not args.bridge:
                 builder.common += startup_flags.compile_flags(args.mode == "release")
                 builder.link_common += startup_flags.link_flags(args.mode == "release")
-            generate(scanner, prepared["trees"], out / "generated", args.arch, builder.run)
-            result = build_stack(builder, prepared["trees"], out / "generated", None if args.bridge else SEAT0_BACKEND,
-                                 ["-I" + str(sdk / "include")])
+            generated = out / "generated"
+            backend = None if args.bridge else SEAT0_BACKEND
+            flags = ["-I" + str(sdk / "include")]
+            if library:
+                if not args.bridge:
+                    generate_local(scanner, generated, builder.run)
+                includes = [library.root / "include", generated, ROOT / "apps/compositor", ROOT / "apps/wlprobe"]
+                result = link_stack(builder, generated, library.root / "generated", backend, flags,
+                                    APP_CFLAGS + ["-I" + str(path) for path in includes], library.archives(consumed))
+            else:
+                generate(scanner, trees, generated, args.arch, builder.run)
+                result = build_stack(builder, trees, generated, backend, flags)
             manifest["commands"] = builder.commands
-            for name, path in result["libraries"].items():
-                manifest["libraries"][f"lib/{name}"] = digest(path)
+            if not library:
+                manifest["libraries"] = {f"lib/{name}": digest(path) for name, path in result["libraries"].items()}
             for name, path in result["programs"].items():
                 manifest["elf"][name] = inspect_elf(path, args.arch)
                 manifest["files"][f"stage/bin/{name}"] = digest(path)
-            manifest["files"].update(stage_xkb(prepared["trees"]["xkeyboard-config"], out / "stage/share/X11/xkb"))
+            if library:
+                for name in STAGED_XKB:
+                    key = "share/X11/xkb/" + name
+                    library.copy(key, out / "stage" / key)
+                    manifest["files"]["stage/" + key] = digest(out / "stage" / key)
+            else:
+                manifest["files"].update(stage_xkb(trees["xkeyboard-config"], out / "stage/share/X11/xkb"))
             if args.bridge:
-                manifest["files"].update(bridge_licences(out / "stage", prepared["trees"], musl, args.softfp_build))
+                manifest["files"].update(bridge_licences(out / "stage", trees, musl, args.softfp_build, library))
                 import package_seed
                 package = bridge_package(out, args.arch)
                 archives = {name: item["sha256"] for name, item in manifest["ports"].items()}
                 archives["musl"] = musl_manifest["archive_sha256"]
-                producer = package_seed.producer(package, profile, archives, args.scanner, args.archives,
-                                                 trees=prepared["trees"])
+                extra = [library.root.parent] if library else [args.scanner, args.archives]
+                producer = package_seed.producer(package, profile, archives, *extra, trees=trees, library=library)
                 manifest["package"] = {"name": package.name, "sha256": digest(package), "producer": producer}
         manifest["status"] = "built-not-executed"
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
@@ -743,13 +806,15 @@ def command_build(args) -> int:
         raise
     finally:
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str) + "\n")
-    shutil.rmtree(out / "work")
+    if not library:
+        shutil.rmtree(out / "work")
     print(f"[{manifest['name']}] {args.arch}/{args.mode}: built {', '.join(programs)}; manifest "
           f"{digest(out / 'manifest.json')}")
     return 0
 
 
-def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | None = None) -> dict:
+def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | None = None,
+          stage_pin=None) -> dict:
     """Recheck a cross build: manifest pin (when given), profile, status and every staged file."""
     build_dir = build_dir.resolve()
     path = build_dir / "manifest.json"
@@ -782,7 +847,8 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         target = build_dir / name
         if name not in files or not target.is_file() or target.is_symlink() or digest(target) != files[name]:
             raise ValueError(f"compositor artifact mismatch: {name}")
-    ports.check_inputs(manifest, build_inputs())
+    wayland_stage.check_pin(manifest, stage_pin)
+    ports.check_inputs(manifest, build_inputs(stage_pin))
     return manifest
 
 
@@ -824,8 +890,9 @@ def main() -> int:
     build.add_argument("--softfp-build", type=Path)
     build.add_argument("--softfp-manifest-sha256")
     build.add_argument("--kernel-sdk", type=Path, required=True)
-    build.add_argument("--scanner", type=Path, required=True)
-    build.add_argument("--archives", type=Path, required=True)
+    wayland_stage.add_options(build, builder=True)
+    build.add_argument("--scanner", type=Path)
+    build.add_argument("--archives", type=Path)
     build.add_argument("--out", type=Path, required=True)
     host = commands.add_parser("host")
     host.add_argument("--scanner", type=Path, required=True)

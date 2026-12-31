@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import oap  # noqa: E402
 import startup_flags  # noqa: E402
 import ports  # noqa: E402
+import wayland_stage  # noqa: E402
 import package_seed  # noqa: E402
 from static_elf import inspect_static_elf  # noqa: E402
 
@@ -103,7 +104,7 @@ def repositories(stage: Path, packages: dict[str, Path], arch: str, secret: byte
     srv.chmod(0o755)
 
 
-def bridge_repository(stage: Path, build: Path, pin: str, arch: str, mode: str, secret: bytes) -> dict:
+def bridge_repository(stage: Path, build: Path, pin: str, arch: str, mode: str, secret: bytes, stage_pin=None) -> dict:
     """Sign only the pinned store package for this fixture's profile."""
     import build_compositor as wl
     path = build / "manifest.json"
@@ -114,7 +115,8 @@ def bridge_repository(stage: Path, build: Path, pin: str, arch: str, mode: str, 
     if (manifest.get("name") != "wayland-bridge" or manifest.get("architecture") != arch
             or manifest.get("mode") != mode or manifest.get("status") != "built-not-executed"):
         raise ValueError("expected a completed bridge build for this profile")
-    ports.check_inputs(manifest, wl.bridge_inputs())
+    wayland_stage.check_pin(manifest, stage_pin)
+    ports.check_inputs(manifest, wl.bridge_inputs(stage_pin))
     name = oap.package_filename("wayland-bridge", "1.0")
     package = build / name
     blob = package.read_bytes()
@@ -123,6 +125,12 @@ def bridge_repository(stage: Path, build: Path, pin: str, arch: str, mode: str, 
     if package.is_symlink() or not isinstance(listed, dict) or (listed.get("name"), listed.get("sha256")) != (name, sha256):
         raise ValueError("bridge package differs from its manifest")
     oap.check_producer(name, blob, listed.get("producer"))
+    library = listed["producer"].get("wayland_stage")
+    if (library or {}).get("manifest_sha256") != stage_pin:
+        raise ValueError("bridge producer Wayland stage mismatch")
+    if library and (manifest["stage_sdk_sha256"] != library["sdk_sha256"] or
+                    manifest["consumed_libraries"] != {n: library["libraries"][n] for n in wayland_stage.SERVER}):
+        raise ValueError("bridge archive provenance mismatch")
     info = oap.parse(blob)
     files = {entry["path"]: entry for entry in info["entries"] if entry["kind"] == "file"}
     if (info["name"] != "wayland-bridge" or info["version"] != "1.0" or info["arch"] != arch or info["layout"] != "store"
@@ -200,6 +208,9 @@ def build(args) -> dict:
     profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out)
     if bool(args.public_key) != bool(args.seed) or bool(args.public_key) != bool(args.catalogue):
         raise ValueError("a product build needs --public-key, --seed and --catalogue together")
+    stage_pin = getattr(args, "wayland_stage_manifest_sha256", None)
+    if stage_pin is not None and not args.bridge_build:
+        raise ValueError("a Wayland stage pin requires a bridge fixture")
     if bool(args.bridge_build) != bool(args.bridge_manifest_sha256) or (args.bridge_build and args.public_key):
         raise ValueError("a bridge fixture requires a build and pin without product keys")
     key, secret = trust(out, args.public_key, args.next_public_key)
@@ -269,7 +280,7 @@ def build(args) -> dict:
                 repositories(out / "stage", packages, args.arch, secret)
                 if args.bridge_build:
                     manifest["packages"]["wayland-bridge-1.0"] = bridge_repository(
-                        out / "stage", args.bridge_build, args.bridge_manifest_sha256, args.arch, args.mode, secret)
+                        out / "stage", args.bridge_build, args.bridge_manifest_sha256, args.arch, args.mode, secret, stage_pin)
                     manifest["repositories"].append("bridge")
             else:
                 manifest["seed"] = seed
@@ -355,6 +366,7 @@ def main() -> int:
     parser.add_argument("--ppc-clang", type=Path)
     parser.add_argument("--softfp-build", type=Path)
     parser.add_argument("--softfp-manifest-sha256")
+    parser.add_argument("--wayland-stage-manifest-sha256")
     parser.add_argument("--bridge-build", type=Path)
     parser.add_argument("--bridge-manifest-sha256")
     parser.add_argument("--seed", type=Path)

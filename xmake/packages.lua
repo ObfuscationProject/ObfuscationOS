@@ -21,6 +21,7 @@ task("packages-build")
             {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
             {nil, "softfp-build", "kv", nil, "Optional MIPS64 binary128 runtime build"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
+            {nil, "wayland-stage-manifest-sha256", "kv", nil, "Expected library stage for the bridge fixture"},
             {nil, "bridge-build", "kv", nil, "Optional wayland-bridge-build for the guest fixture"},
             {nil, "bridge-manifest-sha256", "kv", nil, "Exact bridge manifest hash"},
             {nil, "seed", "kv", nil, "Signed store repository directory"},
@@ -36,11 +37,11 @@ task("packages-build")
             assert(option.get(name), "packages-build requires --%s", name)
         end
         for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build",
-                               "softfp-manifest-sha256", "bridge-build", "bridge-manifest-sha256", "seed", "catalogue",
+                               "softfp-manifest-sha256", "wayland-stage-manifest-sha256", "bridge-build", "bridge-manifest-sha256", "seed", "catalogue",
                                "public-key", "next-public-key", "out"}) do
             local value = option.get(name)
             if value then
-                if name ~= "arch" and name ~= "mode" and name ~= "softfp-manifest-sha256" and name ~= "bridge-manifest-sha256" then
+                if name ~= "arch" and name ~= "mode" and not name:endswith("-sha256") then
                     value = path.absolute(value)
                 end
                 table.insert(args, "--" .. name)

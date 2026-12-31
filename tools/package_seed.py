@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 import oap
 import ports
+import wayland_stage
 
 ROOT = Path(__file__).resolve().parents[1]
 KEYS = ROOT / "config/package-keys.json"
@@ -72,7 +73,7 @@ def store_name(filename: str) -> str | None:
     return None
 
 
-def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
+def recipe(filename: str, descriptors: dict, blob: bytes | None = None, *, stage=None) -> dict:
     """Bind each shipped package identity to its builder and static inputs."""
     from build_store import RECIPES
     store = store_name(filename)
@@ -93,6 +94,10 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
         builder, license, direct = "build_packages", "GPL-3.0-only", []
     else:
         raise ValueError(f"no reviewed package recipe for {filename}")
+    if stage is not None:
+        if builder != "build_compositor":
+            raise ValueError("only the bridge can declare Wayland stage inputs")
+        wayland_stage.check_record(stage)
     recipe_path = f"tools/{builder}.py"
     closure = sorted(ports.order(descriptors, ["musl", *direct]))
     notices = {"ObfuscationOS/LICENSE": ports.digest(ROOT / "LICENSE")}
@@ -102,6 +107,11 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
         # Upstream notice hashes come from the builder and are checked against the pinned archives.
         for path in PROTOCOLS.get(name, ()):
             notices[f"{name}/{Path(path).name}.txt"] = None
+    if stage:
+        notices.update(wayland_stage.policy()["xml"])
+        for name in set(direct).intersection(NOTICES):
+            if notices[f"{name}/NOTICES"] != wayland_stage.policy()["inputs"][f"packages/wayland/notices/{name}"]:
+                raise ValueError(f"changed Wayland stage notice: {name}")
     notices.update(dict.fromkeys(embedded))
     if store:
         for name, source in RECIPES[store].notices.items():
@@ -113,7 +123,7 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
             if notices[name] is not None and notices[name] != value:
                 raise ValueError(f"changed package notice: {name}")
             notices[name] = value
-    return {"recipe": recipe_path, "recipe_sha256": ports.digest(ROOT / recipe_path), "license": license,
+    return {**({"wayland_stage": stage} if stage else {}), "recipe": recipe_path, "recipe_sha256": ports.digest(ROOT / recipe_path), "license": license,
             "ports": {name: descriptors[name]["sha256"] for name in closure}, "notices": notices}
 
 
@@ -132,6 +142,10 @@ def embedded_notices(blob: bytes, paths: dict, offered=oap.ARCHES) -> dict:
 
 
 def check_embedded_recipe(filename: str, blob: bytes, record: dict) -> None:
+    if "wayland_stage" in record:
+        expected = recipe(filename, ports.load(), blob, stage=record["wayland_stage"])
+        if record != {**expected, "sha256": record["sha256"], "build_roots": record["build_roots"]}:
+            raise ValueError("bridge producer differs from the reviewed stage recipe")
     if store_name(filename) or (filename.startswith(("python-", "pace-")) and "recipe" in record):
         expected = recipe(filename, ports.load(), blob)
         if record != {**expected, "sha256": record["sha256"], "build_roots": record["build_roots"]}:
@@ -144,14 +158,19 @@ def profile_roots(profile: dict) -> list:
     return roots
 
 
-def producer(package: Path, profile: dict, archives: dict, *extra: Path, trees=None) -> dict:
+def producer(package: Path, profile: dict, archives: dict, *extra: Path, trees=None, library=None) -> dict:
     roots = profile_roots(profile)
     blob = package.read_bytes()
-    item = recipe(package.name, ports.load(), blob)
+    item = recipe(package.name, ports.load(), blob, stage=library.record() if library else None)
     if item["ports"] != archives:
         raise ValueError(f"builder archives differ from recipe for {package.name}")
     for name in archives:
         for path in PROTOCOLS.get(name, ()):
+            if library:
+                key = f"{name}/{Path(path).name}.txt"
+                if library.manifest["files"]["stage/share/licenses/" + key]["sha256"] != item["notices"][key]:
+                    raise ValueError(f"unexpected staged XML copyright: {key}")
+                continue
             if not trees or name not in trees:
                 raise ValueError(f"missing protocol sources for {name}")
             text = copyright_text((trees[name] / path).read_bytes(), path)
@@ -172,9 +191,11 @@ def source_inventory(catalogue: dict) -> dict:
     descriptors = ports.load()
     names, inputs = set(), set()
     for filename, item in packages.items():
-        expected = recipe(filename, descriptors)
         if not isinstance(item, dict) or not isinstance(item.get("notices"), dict):
             raise ValueError(f"missing package producer notices for {filename}")
+        expected = recipe(filename, descriptors, stage=item.get("wayland_stage"))
+        if "wayland_stage" in expected:
+            inputs.update(wayland_stage.SOURCES)
         for name, digest in expected["notices"].items():
             if digest is None:
                 value = item["notices"].get(name)
