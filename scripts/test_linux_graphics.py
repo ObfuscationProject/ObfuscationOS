@@ -9,6 +9,10 @@ The probe is tests/musl/graphics_static.c, built with tools/build_musl_probe.py.
 It makes, maps and shares buffers between processes, waits for fences with
 timeouts, signals and SIGKILL, works from many threads at once and shows
 pictures as a display server does. Use --cpus 4 as well.
+
+With --mesa FILE the card has 3D (virtio-gpu-gl-pci), and FILE, mesa-check of
+the mesa package, must draw with the host's graphics through virgl. This opens
+a window on the host, since QEMU needs a display with OpenGL.
 """
 from __future__ import annotations
 
@@ -26,6 +30,16 @@ STEPS = ("memory", "waits", "many", "screen")
 VERDICT = re.compile(rb"^(?:oksh> )?GRAPHICS_(PASS checks=(\d+)|FAIL [^\r\n]*)\r?$", re.M)
 LOADED = b"OK_LIBLINUX package=loaded"
 DEVICE = ("-device", "virtio-gpu-pci,id=card")
+DEVICE_3D = ("-device", "virtio-gpu-gl-pci,id=card")
+RENDERER = re.compile(rb"^GL_RENDERER=([^\r\n]*) (PASS|FAIL [^\r\n]*)\r?$", re.M)
+
+
+def judge_mesa(output: bytes) -> str | None:
+    """What is wrong with the output of mesa-check, if anything."""
+    drawn = RENDERER.search(output)
+    if not drawn or drawn[2] != b"PASS":
+        return drawn[0].decode() if drawn else "no answer"
+    return None if drawn[1].startswith(b"virgl") else f"the renderer is {drawn[1].decode()}"
 
 
 def judge(output: bytes) -> str | None:
@@ -51,32 +65,40 @@ def main() -> None:
     parser.add_argument("--arch", required=True, type=normalize_arch)
     for name in ("qemu", "kernel", "rootfs", "probe", "out"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--mesa", type=Path)
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
     if args.cpus > 1 and args.arch not in SMP_PROFILES:
         parser.error(f"{args.arch} has one CPU")
-    args.devices = DEVICE
+    args.devices = DEVICE_3D if args.mesa else DEVICE
+    if args.mesa:
+        args.display = "gtk,gl=on"
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="linux-graphics-") as directory:
         work = Path(directory)
         disk = work / "disk.img"
         shutil.copy2(args.rootfs, disk)
-        install(disk, work, {"/root/graphics": args.probe.read_bytes()}, mode="0755")
+        programs = {"/root/graphics": args.probe.read_bytes()}
+        if args.mesa:
+            programs["/root/mesa-check"] = args.mesa.read_bytes()
+        install(disk, work, programs, mode="0755")
         guest = Guest(args, disk, args.out / f"{args.arch}-{args.cpus}.log", reboot=False)
         try:
             guest.boot(durable=False)
             start = guest.send("/root/graphics")
             guest.wait_for(lambda: VERDICT.search(guest.serial, start), "the probe's verdict")
             output = bytes(guest.serial)
+            drawn = guest.run("/root/mesa-check") if args.mesa else b""
         finally:
             guest.process.kill()
             guest.process.wait()
             guest.log.write_bytes(guest.serial)
-    wrong = judge(output)
+    wrong = judge(output) or (judge_mesa(drawn) if args.mesa else None)
     if wrong:
         raise SystemExit(f"LINUX_GRAPHICS FAIL arch={args.arch} cpus={args.cpus} reason={wrong}")
-    print(f"LINUX_GRAPHICS PASS arch={args.arch} cpus={args.cpus} steps={','.join(STEPS)} scope=hardware")
+    steps = ",".join(STEPS + (("mesa",) if args.mesa else ()))
+    print(f"LINUX_GRAPHICS PASS arch={args.arch} cpus={args.cpus} steps={steps} scope=hardware")
 
 
 if __name__ == "__main__":
