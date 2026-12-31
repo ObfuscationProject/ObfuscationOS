@@ -21,6 +21,7 @@ import image_inputs
 import wayland_stage
 import ports
 import package_seed
+import ports_set
 from build_compositor import digest
 from kernel_sdk import validate_sdk
 from mkarchive import pack
@@ -85,8 +86,11 @@ def backend(inputs) -> str:
     return COMPOSITORS[names.pop()]
 
 
-def pins(extra=(), backend="wayland", staged=False) -> dict:
+def pins(extra=(), backend="wayland", staged=False, external=False) -> dict:
     records = {name: port(name) for name in (*PORTS, *(WAYLAND_PORTS if backend == "wayland" else ()), SOFTFP, *extra)}
+    if external:
+        # The arm32 TinyCC payload includes the compiler runtime. Keep one source closure across profiles.
+        records["libstdcxx"] = port("libstdcxx")
     if staged:
         wayland_stage.check_sources(records)
         for name, fields in wayland_stage.policy()["archives"].items():
@@ -209,6 +213,10 @@ def product(args) -> Path:
     root = build / "rootfs-product"
     runtime = None
     paths = {ROOT, build, sdk}
+    external = ports_set.select(args)
+    if external:
+        commits["ports"] = external["commit"]
+        paths.add(args.ports_set.resolve())
     stages = image_inputs.selections(args)
     stage_records = {}
     library = None
@@ -255,6 +263,9 @@ def product(args) -> Path:
         if data["name"] == "packages":
             admitted = build_packages.admit(directory, expected_hash, args.arch, args.mode)
             seed = product_seed(root, admitted)
+            ports_set.check_seed(external, getattr(args, "ports_set_manifest_sha256", None), seed["sources"]["catalogue"])
+            if external:
+                image_inputs.check_seed(directory, admitted, image_inputs.APPLETS.read_text().splitlines())
             for roots in admitted["seed"]["build_roots"].values():
                 paths.update(map(Path, roots))
         current = compiler_runtime(data["toolchain"]["version"])
@@ -296,13 +307,15 @@ def product(args) -> Path:
     if args.e2fsprogs:
         command += ["--e2fsprogs", str(args.e2fsprogs), "--e2fsprogs-manifest-sha256", args.e2fsprogs_manifest_sha256]
     make_disk(command)
-    source_pins = pins(seed["sources"]["ports"], window_system, bool(library))
+    source_pins = pins(seed["sources"]["ports"], window_system, bool(library), bool(external))
     record = {"profile": "rootfs-product", "version": VERSION, "arch": args.arch, "mode": args.mode,
               "commits": commits, "sdk": identity, "source_date_epoch": epoch, "inputs": inputs, "compiler_runtime": runtime,
               "e2fsprogs_manifest_sha256": args.e2fsprogs_manifest_sha256, "seed": seed,
               "pins": source_pins, "protocols": protocols(source_pins),
               "images": {"kernel.bin": digest(kernel), "disk.img": digest(disk)},
               "local": {"sdk": str(sdk), "paths": sorted(map(str, paths))}}
+    if external:
+        record.update(ports_set=external, ports_set_sha256=args.ports_set_manifest_sha256)
     if library:
         record["wayland_stage"] = library.record()
     if stages:
@@ -336,7 +349,7 @@ def check_record(record: dict, expected: str | None) -> None:
             or seed.get("catalogue_sha256") != sha(encoded(sources["catalogue"]))
             or sources != package_seed.source_inventory(sources["catalogue"])):
         raise SystemExit("inconsistent package source inventory")
-    expected_pins = pins(sources["ports"], backend(record["inputs"]), "wayland_stage" in record)
+    expected_pins = pins(sources["ports"], backend(record["inputs"]), "wayland_stage" in record, "ports_set" in record)
     if record["pins"] != expected_pins or record["protocols"] != protocols(expected_pins):
         raise SystemExit("product source pins changed")
     if "wayland_stage" in record:
@@ -357,6 +370,17 @@ def check_record(record: dict, expected: str | None) -> None:
             if package != {"manifest_sha256": record["inputs"][name], "inputs": image_inputs.inputs(name),
                            "sources": sources, "data_sha256": image_inputs.DATA_PINS[name]}:
                 raise SystemExit(f"{name} product stage inputs changed")
+    external, pin = record.get("ports_set"), record.get("ports_set_sha256")
+    if "ports_set" in record or "ports_set_sha256" in record or "ports" in record["commits"]:
+        ports_set.validate(external, pin, arch, record["mode"])
+        stages, library = record.get("image_stages", {}), record.get("wayland_stage", {})
+        if (record["commits"].get("ports") != external["commit"]
+                or stages.get("sdk_sha256") != external["sdk_sha256"]
+                or set(stages.get("packages", {})) != set(image_inputs.IMAGES)
+                or external["stages"] != {"wayland": library.get("manifest_sha256"),
+                                          **{n: record["inputs"][n] for n in image_inputs.IMAGES}}):
+            raise SystemExit("inconsistent Ports set and product stages")
+    ports_set.check_seed(external, pin, seed["sources"]["catalogue"])
     runtime = record.get("compiler_runtime", {})
     if not isinstance(runtime, dict) or runtime != compiler_runtime(runtime.get("version")):
         raise SystemExit("inconsistent compiler runtime record")

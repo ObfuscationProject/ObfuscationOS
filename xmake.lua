@@ -80,6 +80,16 @@ option("vim_manifest_sha256")
     set_description("Exact SHA-256 of the Vim build manifest")
 option_end()
 
+option("ports_set")
+    set_showmenu(true)
+    set_description("Explicit ObfuscationPorts release set directory")
+option_end()
+
+option("ports_set_manifest_sha256")
+    set_showmenu(true)
+    set_description("Reviewed SHA-256 of the release set manifest")
+option_end()
+
 for _, name in ipairs({"busybox", "vim", "wayland"}) do
     option(name .. "_stage")
         set_showmenu(true)

@@ -9,7 +9,8 @@ import image_stage
 import ports
 
 POLICY = ports.ROOT / "config/wayland-stage.json"
-SOURCES = [POLICY, Path(__file__).resolve(), Path(image_stage.__file__).resolve(), ports.ROOT / "tools/image_inputs.py"]
+SOURCES = [POLICY, Path(__file__).resolve(), Path(image_stage.__file__).resolve(), ports.ROOT / "tools/image_inputs.py",
+           ports.ROOT / "tools/ports_set.py", ports.ROOT / "config/ports-store.json"]
 SERVER = ("libwayland-server.a", "libpixman-1.a", "libxkbcommon.a")
 CLIENT = ("libwayland-client.a", "libfreetype.a")
 
@@ -22,6 +23,8 @@ def add_options(parser, *, builder=False):
     parser.add_argument("--wayland-stage", type=Path)
     parser.add_argument("--wayland-stage-manifest-sha256")
     if builder:
+        import ports_set
+        ports_set.add_options(parser)
         parser.add_argument("--stage-app-sdk", type=Path)
         parser.add_argument("--stage-app-sdk-manifest-sha256")
 
@@ -102,6 +105,9 @@ class Library:
 
 
 def admit(args, *, builder=False, frontend=None, runtime=None):
+    if builder:
+        import ports_set
+        ports_set.select(args, builder=True)
     if not selected(args):
         return None
     if builder:

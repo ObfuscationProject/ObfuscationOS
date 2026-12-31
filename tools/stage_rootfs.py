@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import image_inputs
+import ports_set
 import wayland_stage
 from static_elf import ELF_PROFILES, inspect_static_elf as inspect_managed_init_elf
 from service_manifest_config import snapshot as service_config_snapshot
@@ -349,6 +350,7 @@ def main() -> int:
     parser.add_argument("--arch")
     parser.add_argument("--mode", choices=("debug", "release"))
     parser.add_argument("--kernel-sdk", type=Path)
+    ports_set.add_options(parser)
     image_inputs.add_options(parser)
     wayland_stage.add_options(parser)
     parser.add_argument("--console-login", action="store_true")
@@ -394,11 +396,12 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        external = ports_set.select(args, desktop=bool(args.compositor_build))
         stages = image_inputs.selections(args)
         staged_wayland = wayland_stage.selected(args)
         if staged_wayland and (not args.compositor_build or args.desktop_backend != "wayland"):
             raise ValueError("Wayland stage requires a Wayland compositor build")
-    except ValueError as error:
+    except (OSError, ValueError, KeyError, TypeError) as error:
         raise SystemExit(str(error)) from error
     if stages and args.profile in ("rescue", "product-boot"):
         raise SystemExit("boot and rescue profiles cannot consume image stages")
@@ -602,6 +605,8 @@ def main() -> int:
             raise SystemExit("packages require an explicit architecture")
         try:
             packages = admit_packages(args.packages_build, args.packages_manifest_sha256, args.arch, mode)
+            if "seed" in packages:
+                ports_set.check_seed(external, args.ports_set_manifest_sha256, packages["seed"]["sources"]["catalogue"])
             if "busybox" in stages:
                 image_inputs.check_seed(args.packages_build, packages, userland["applets"])
             if args.profile == "release" and packages["key"]["source"] != "public":

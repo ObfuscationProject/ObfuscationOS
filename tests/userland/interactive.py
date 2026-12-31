@@ -76,9 +76,11 @@ class Session:
         prefix, _, self.output = self.output.partition(token)
         return prefix
 
-    def repeat(self, keys, token):
-        """Asks again until the answer is there."""
+    def repeat(self, keys, token, notice=None):
+        """Asks again until the answer is there, each time after a signal if one is given."""
         for _ in range(10):
+            if notice:
+                os.killpg(os.tcgetpgrp(self.master), notice)
             self.send(keys)
             deadline = time.monotonic() + 0.5
             while select.select([self.master], [], [], max(0, deadline - time.monotonic()))[0]:
@@ -424,7 +426,8 @@ class Interactive(unittest.TestCase):
             self.assertEqual(swaps[0].stat().st_mode & 0o777, 0o600)
             termios.tcsetwinsize(vi.master, (18, 60))
             # Vim takes the new size when its input is idle: keys already there are read first.
-            vi.repeat(":echo &lines * &columns\r", b"1080")
+            # A size change that meets a busy Vim can be lost, so each attempt announces it again.
+            vi.repeat(":echo &lines * &columns\r", b"1080", signal.SIGWINCH)
             vi.exit(":wq\r")
             self.assertEqual(info.stat().st_mode & 0o777, 0o600)
             self.assertFalse(swaps[0].exists())

@@ -73,7 +73,7 @@ def store_name(filename: str) -> str | None:
     return None
 
 
-def recipe(filename: str, descriptors: dict, blob: bytes | None = None, *, stage=None) -> dict:
+def recipe(filename: str, descriptors: dict, blob: bytes | None = None, *, stage=None, set_pin=None) -> dict:
     """Bind each shipped package identity to its builder and static inputs."""
     from build_store import RECIPES
     store = store_name(filename)
@@ -98,7 +98,21 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None, *, stage
         if builder != "build_compositor":
             raise ValueError("only the bridge can declare Wayland stage inputs")
         wayland_stage.check_record(stage)
-    recipe_path = f"tools/{builder}.py"
+    if set_pin is None:
+        recipe_path = f"tools/{builder}.py"
+        recipe_hash = ports.digest(ROOT / recipe_path)
+    else:
+        import ports_set
+        if builder != "build_store" or not re.fullmatch("[a-f0-9]{64}", set_pin):
+            raise ValueError("expected a pinned Ports store recipe")
+        reviewed = ports_set.policy()[store]
+        recipe_path = f"packages/{store}/recipe.py"
+        recipe_hash = reviewed["recipe_sha256"]
+        if blob is not None:
+            info = oap.parse(blob)
+            if (info["layout"] != "store" or info["exports"] != ["bin/" + cmd for cmd in reviewed["exports"]]
+                    or oap.package_filename(info["name"], info["version"]) != filename):
+                raise ValueError(f"unexpected Ports package identity or exports for {filename}")
     closure = sorted(ports.order(descriptors, ["musl", *direct]))
     notices = {"ObfuscationOS/LICENSE": ports.digest(ROOT / "LICENSE")}
     for name in closure:
@@ -123,7 +137,8 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None, *, stage
             if notices[name] is not None and notices[name] != value:
                 raise ValueError(f"changed package notice: {name}")
             notices[name] = value
-    return {**({"wayland_stage": stage} if stage else {}), "recipe": recipe_path, "recipe_sha256": ports.digest(ROOT / recipe_path), "license": license,
+    return {**({"wayland_stage": stage} if stage else {}), **({"ports_set_sha256": set_pin} if set_pin else {}),
+            "recipe": recipe_path, "recipe_sha256": recipe_hash, "license": license,
             "ports": {name: descriptors[name]["sha256"] for name in closure}, "notices": notices}
 
 
@@ -147,7 +162,7 @@ def check_embedded_recipe(filename: str, blob: bytes, record: dict) -> None:
         if record != {**expected, "sha256": record["sha256"], "build_roots": record["build_roots"]}:
             raise ValueError("bridge producer differs from the reviewed stage recipe")
     if store_name(filename) or (filename.startswith(("python-", "pace-")) and "recipe" in record):
-        expected = recipe(filename, ports.load(), blob)
+        expected = recipe(filename, ports.load(), blob, set_pin=record.get("ports_set_sha256"))
         if record != {**expected, "sha256": record["sha256"], "build_roots": record["build_roots"]}:
             raise ValueError(f"producer differs from package recipe for {filename}")
 
@@ -189,11 +204,11 @@ def source_inventory(catalogue: dict) -> dict:
     if not isinstance(packages, dict) or not packages:
         raise ValueError("missing package sources")
     descriptors = ports.load()
-    names, inputs = set(), set()
+    names, inputs, local = set(), set(), set()
     for filename, item in packages.items():
         if not isinstance(item, dict) or not isinstance(item.get("notices"), dict):
             raise ValueError(f"missing package producer notices for {filename}")
-        expected = recipe(filename, descriptors, stage=item.get("wayland_stage"))
+        expected = recipe(filename, descriptors, stage=item.get("wayland_stage"), set_pin=item.get("ports_set_sha256"))
         if "wayland_stage" in expected:
             inputs.update(wayland_stage.SOURCES)
         for name, digest in expected["notices"].items():
@@ -206,6 +221,11 @@ def source_inventory(catalogue: dict) -> dict:
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest) or item != {**expected, "sha256": digest}:
             raise ValueError(f"package source inventory differs from builder for {filename}")
         names.update(item["ports"])
+        if "ports_set_sha256" in item:
+            import ports_set
+            inputs.update((ports_set.POLICY, Path(ports_set.__file__)))
+            continue
+        local.update(item["ports"])
         inputs.add(ROOT / item["recipe"])
         store = store_name(filename)
         if store:
@@ -220,12 +240,16 @@ def source_inventory(catalogue: dict) -> dict:
         if (not re.fullmatch("[0-9a-f]{64}", port["sha256"]) or not port["archive"] or not port["version"]
                 or port["license"] in ("", "review")):
             raise ValueError(f"missing source or license pin for {name}")
+        if name not in local:
+            # The OS descriptor supplies review policy. Recipe files live in the pinned Git export.
+            inputs.add(ROOT / "ports" / name / "port.json")
+            continue
         build = port["build"]
         if build.get("config"):
             inputs.add(ROOT / "ports" / name / build["config"])
         if build.get("builder"):
             inputs.add(ROOT / build["builder"])
-    return {"catalogue": catalogue, "ports": sorted(names), "inputs": ports.source_hashes(inputs, names)}
+    return {"catalogue": catalogue, "ports": sorted(names), "inputs": ports.source_hashes(inputs, local)}
 
 
 def public_catalogue(catalogue: dict) -> dict:

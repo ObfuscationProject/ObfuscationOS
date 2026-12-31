@@ -56,13 +56,13 @@ local function task_configure_args(config, mode, arch)
     -- A userland port build belongs to one profile; keep it only when
     -- reconfiguring that same architecture and mode.
     if arch == task_normalize_arch(config.get("arch")) and mode == (config.get("mode") or "release") then
-        for _, key in ipairs({"userland_build", "vim_build", "busybox_stage", "vim_stage", "wayland_stage",
+        for _, key in ipairs({"userland_build", "vim_build", "busybox_stage", "vim_stage", "wayland_stage", "ports_set",
                               "stage_app_sdk", "stage_musl_build"}) do
             if config.get(key) then
                 table.insert(args, "--" .. key .. "=" .. path.absolute(config.get(key)))
             end
         end
-        for _, name in ipairs({"userland", "vim", "busybox_stage", "vim_stage", "wayland_stage", "stage_app_sdk"}) do
+        for _, name in ipairs({"userland", "vim", "busybox_stage", "vim_stage", "wayland_stage", "ports_set", "stage_app_sdk"}) do
             local key = name .. "_manifest_sha256"
             if config.get(key) then table.insert(args, "--" .. key .. "=" .. config.get(key)) end
         end
@@ -465,7 +465,7 @@ task("musl-shell-test")
         config.load()
         local arch, spec = task_require_arch(config.get("arch") or "x86_64")
         local mode = config.get("mode") or "release"
-        if not (config.get("userland_build") or config.get("busybox_stage")) then
+        if not (config.get("userland_build") or config.get("busybox_stage") or config.get("ports_set")) then
             raise("musl-shell-test needs an image staged with BusyBox, Vim and their manifest pins")
         end
         if config.get("native_console_login") == true then
@@ -611,7 +611,7 @@ task("qemu-desktop")
         local arch, spec = task_require_arch(config.get("arch") or "x86_64")
         for _, name in ipairs({"compositor_build", "desktop_build", "userland_build", "vim_build", "systoolchain_dir"}) do
             local stage = ({userland_build = "busybox_stage", vim_build = "vim_stage"})[name]
-            if not (config.get(name) or (stage and config.get(stage))) then
+            if not (config.get(name) or (stage and (config.get(stage) or config.get("ports_set")))) then
                 raise("this configuration has no desktop: --%s is not set (docs/RUNNING_THE_DESKTOP.md)", name)
             end
         end

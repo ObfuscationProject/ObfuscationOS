@@ -3,9 +3,10 @@
 
   snapshot    export tracked files at HEAD to a new build directory
   sdk-record  bind a freshly exported SDK to its kernel revision
+  seed        admit a Ports set and prepare the unsigned offline repository
   product     make the disk and record both image hashes (xmake rootfs-product)
   package     one architecture's ZIP
-  sources     both repositories and the pinned third-party sources
+  sources     recorded repositories and the pinned third-party sources
   sums        SHA256SUMS for the selected release set
 """
 from __future__ import annotations
@@ -29,6 +30,7 @@ from qemu_desktop import desktop_command  # noqa: E402
 from mips64_softfp import PIN as SOFTFP_PIN  # noqa: E402
 import wayland_stage  # noqa: E402
 import image_inputs  # noqa: E402
+import ports_set  # noqa: E402
 import release_records as records  # noqa: E402
 import build_store  # noqa: E402
 from package_seed import NOTICES, PROTOCOLS, copyright_text  # noqa: E402
@@ -85,6 +87,8 @@ def licences(archives: Path, records: dict, stage=None) -> dict[str, bytes]:
             required.update(("COPYING.LIB", "COPYING3", "COPYING.RUNTIME"))
             required.update(SOFTFP_SOURCES)
             headers = {}
+        if name == "libstdcxx":
+            required.update(("COPYING3", "COPYING.RUNTIME"))
         if name == "vim":
             required.add("LICENSE")
         if name == "ncurses":
@@ -134,7 +138,9 @@ def licences(archives: Path, records: dict, stage=None) -> dict[str, bytes]:
 
 
 def sources_list(records: dict, runtime: dict) -> str:
-    rows = ["Separate compiler runtime (source not included in the release source archive)",
+    included = records.get("libstdcxx", {}).get("version") == runtime["version"]
+    rows = ["Compiler runtime (source included with GCC)" if included else
+            "Separate compiler runtime (source not included in the release source archive)",
             f"libgcc from GCC {runtime['version']} ({runtime['license']})", f"  Source: {runtime['url']}", "",
             "Third-party inputs in the source archive (see ports/ for patches and build recipes).",
             *(["The MIPS64 binary128 supplement uses libgcc/soft-fp and include/longlong.h under",
@@ -239,6 +245,9 @@ def package_files(record: dict, notices: dict) -> dict:
     check_qemu_version(arch, record.get("qemu_version"))
     catalogue = record["seed"]["sources"]["catalogue"]
     listing = sources_list(record["pins"], record["compiler_runtime"])
+    if "ports_set" in record:
+        listing += (f"\nObfuscationPorts {record['commits']['ports']} (GPL-3.0, recipes and build instructions)\n"
+                    f"Set {record['ports_set']['name']} sha256 {record['ports_set_sha256']}\n")
     listing += f"\nStore packages for {catalogue['track']}, minimum ABI {catalogue['minimum_abi']}\n"
     notices = notices | package_notices(catalogue, notices)
     for filename, item in sorted(catalogue["packages"].items()):
@@ -303,12 +312,19 @@ def package(args) -> Path:
     return out
 
 
-def source_files(commits: dict, kernel_repo: Path, archives: Path, records: dict) -> dict:
+def source_files(commits: dict, kernel_repo: Path, archives: Path, records: dict, ports_repo=None, external=None) -> dict:
     members = {}
     for name, repository in (("kernel", kernel_repo), ("os", ROOT)):
         label = REPOSITORIES[name].split("/")[-1]
         revision = commit(commits[name])
         members[f"{label}-{revision[:12]}.tar"] = git_archive(repository, revision, f"{label}/")
+    if "ports" in commits:
+        if not ports_repo or not external or commits["ports"] != external["commit"]:
+            raise ValueError("a Ports release requires --ports-repo and the recorded commit")
+        revision = commit(commits["ports"])
+        payload = git_archive(ports_repo, revision, "ObfuscationPorts/")
+        ports_set.check_export(payload, external)
+        members[f"ObfuscationPorts-{revision[:12]}.tar"] = payload
     for pin in records.values():
         members[f"ports/{pin['archive']}"] = pinned(archives, pin)
     return members
@@ -332,7 +348,10 @@ def sources(args) -> Path:
     top = f"{PREFIX}-sources"
     out = args.out / f"{top}.tar"
     package_notices(record["seed"]["sources"]["catalogue"], licences(args.archives, record["pins"], record.get("wayland_stage")))
-    members = source_files(record["commits"], args.kernel_repo, args.archives, record["pins"])
+    if args.ports_repo:
+        paths.add(args.ports_repo.resolve())
+    members = source_files(record["commits"], args.kernel_repo, args.archives, record["pins"],
+                           args.ports_repo, record.get("ports_set"))
     with publishing(out) as temporary:
         with tarfile.open(temporary, "x", format=tarfile.PAX_FORMAT) as archive:
             for name, data in sorted(members.items()):
@@ -353,7 +372,8 @@ def closure(sets) -> dict:
     return merged
 
 
-def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES, os_commit: str | None = None) -> Path:
+def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES, os_commit: str | None = None,
+         ports_repo: Path | None = None) -> Path:
     source = directory / f"{PREFIX}-sources.tar"
     files = [source, *(directory / f"{PREFIX}-{arch}.zip" for arch in arches)]
     if any(path.is_symlink() or not path.is_file() for path in files):
@@ -372,7 +392,14 @@ def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES, os_c
             raise SystemExit("release set has inconsistent package track or source closure")
         if record["commits"] != commits or commits["os"] != (os_commit or os_revision) or "local" in record:
             raise SystemExit(f"{path.name} differs from the release set")
-    verify_sources(source, source_files(commits, kernel_repo, archives, closure(r["pins"] for r in found)), paths)
+    if ports_repo:
+        paths.add(ports_repo.resolve())
+    external = max((r.get("ports_set", {}) for r in found), key=lambda s: len(s.get("packages", {})))
+    if external and any((r.get("ports_set", {}).get("name"), r.get("ports_set", {}).get("source_sha256")) !=
+                        (external["name"], external["source_sha256"]) for r in found):
+        raise SystemExit("inconsistent Ports release sets")
+    verify_sources(source, source_files(commits, kernel_repo, archives, closure(r["pins"] for r in found),
+                                        ports_repo, external), paths)
     for path, record in zip(files[1:], found):
         verify_package(path, record, package_files(record, licences(archives, record["pins"], record.get("wayland_stage"))), paths)
     out = directory / "SHA256SUMS"
@@ -390,7 +417,17 @@ def main() -> int:
     snap.add_argument("--out", type=Path, required=True)
     export = commands.add_parser("sdk-record")
     export.add_argument("--kernel-repo", required=True, type=Path)
+    seed = commands.add_parser("seed")
+    ports_set.add_options(seed, required=True)
+    image_inputs.add_options(seed)
+    wayland_stage.add_options(seed)
+    seed.add_argument("--mode", required=True, choices=("debug", "release"))
+    seed.add_argument("--track", required=True)
+    seed.add_argument("--minimum-abi", required=True)
+    seed.add_argument("--serial", required=True, type=int)
+    seed.add_argument("--out", required=True, type=Path)
     build = commands.add_parser("product")
+    ports_set.add_options(build)
     image_inputs.add_options(build)
     wayland_stage.add_options(build)
     build.add_argument("--build", type=Path, required=True)
@@ -398,7 +435,7 @@ def main() -> int:
     build.add_argument("--input", action="append", nargs=2, metavar=("DIRECTORY", "MANIFEST_SHA256"), required=True)
     build.add_argument("--e2fsprogs", type=Path)
     build.add_argument("--e2fsprogs-manifest-sha256")
-    for command in (build, export):
+    for command in (build, export, seed):
         command.add_argument("--arch", required=True, choices=ARCHES)
         command.add_argument("--sdk", type=Path, required=True)
     one = commands.add_parser("package")
@@ -419,14 +456,16 @@ def main() -> int:
     total.add_argument("--archives", required=True, type=Path)
     total.add_argument("--os-commit", type=commit, help="expected revision (default: this checkout's)")
     total.add_argument("--arch", action="append", choices=ARCHES, help="repeat for a subset, default all ten")
+    for command in (source, total):
+        command.add_argument("--ports-repo", type=Path)
     for command in (one, source, total):
         command.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     try:
         if args.command == "sums":
-            made = sums(args.out, args.kernel_repo, args.archives, sorted(set(args.arch or ARCHES)), args.os_commit)
+            made = sums(args.out, args.kernel_repo, args.archives, sorted(set(args.arch or ARCHES)), args.os_commit, args.ports_repo)
         else:
-            made = {"snapshot": snapshot, "sdk-record": records.sdk_record, "product": records.product,
+            made = {"snapshot": snapshot, "sdk-record": records.sdk_record, "seed": ports_set.seed, "product": records.product,
                     "package": package, "sources": sources}[args.command](args)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zipfile.BadZipFile, subprocess.CalledProcessError) as e:
         raise SystemExit(f"release failed: {e}") from e

@@ -1,0 +1,94 @@
+{
+  "curl": {
+    "app_sha256": "39ee843cf475332f36cd7dc01265aa98f277e42e0af837ca7e65a27cb0a96172",
+    "exports": [
+      "curl"
+    ],
+    "recipe_sha256": "799b28ae129ee2b0a56a4092823f6e10d743aba11016ebd65db76ecb5885f915"
+  },
+  "git": {
+    "app_sha256": "25e41c32056cbeb326a3b370e16c26b86e232259476a355868926d6f87b0805f",
+    "exports": [
+      "git"
+    ],
+    "recipe_sha256": "214f593a1ae5f99b415e635830a782d3ca7fd2c1c115194752b9a00dcb95b5c6"
+  },
+  "htop": {
+    "app_sha256": "de81d12ecb26ded536b1efa8709261b12e86189b84b21d4d53536a1d4ba144aa",
+    "exports": [
+      "htop"
+    ],
+    "recipe_sha256": "b51f2933e149eee441c223fb6d560058c501a0f4673b7520b17cb24efda3b897"
+  },
+  "less": {
+    "app_sha256": "2fca059a1078128532dc933f570512803904a9828e31a7a5dc2ae2b33c477d24",
+    "exports": [
+      "less"
+    ],
+    "recipe_sha256": "adc0e1c178d4473c349148c81c0250e3b58338f4264cf2a7c8461576c655a471"
+  },
+  "lua": {
+    "app_sha256": "2882a19da34c8db92bcbf46fcc4dbdc85bf6f57c6733ba6a7c4293565c253933",
+    "exports": [
+      "lua",
+      "luac"
+    ],
+    "recipe_sha256": "ea437afa3af56254392103cecab046ed2ae078b01a58fbf9ef210fe46e4450af"
+  },
+  "make": {
+    "app_sha256": "525dc08128a4d253a9acea516b7eb50dd8589f5040bcb3869a5e4fe7fb958a7a",
+    "exports": [
+      "make"
+    ],
+    "recipe_sha256": "49745ee3fb37b6c16c52eddaaddaaf87d5d354bd34925cc8c27f91ea6dfc1acb"
+  },
+  "mbedtls": {
+    "app_sha256": "eed4d030df8f129cbf58676b885e7686a0208d5479912dab3c1226571af36176",
+    "exports": [
+      "https-fetch"
+    ],
+    "recipe_sha256": "9208395741d010f1afd15c5b98225f278a07bc10f4a28e00897d1a6e1d343f4c"
+  },
+  "nano": {
+    "app_sha256": "2c96d23cb0b0baa635c6ff060d63e6c9148fb03614297a75a34ab338fce2ec50",
+    "exports": [
+      "nano"
+    ],
+    "recipe_sha256": "b84fb14625f18433550d36caa0caac90d4ce9a466e1a6863f1d2c4b367bc5b79"
+  },
+  "neovim": {
+    "app_sha256": "fe16787ff916b6a477f1ab095fa876a60a58074737218d18ea9905df80124744",
+    "exports": [
+      "nvim"
+    ],
+    "recipe_sha256": "34f044f29294db9696615da90a49e01673702ad3d6fdab89a97d09308779ff08"
+  },
+  "sqlite": {
+    "app_sha256": "aad4305f531be33d2754a1fd21668271d470472e426da02ee6d9c09ebaedaa72",
+    "exports": [
+      "sqlite3"
+    ],
+    "recipe_sha256": "0804c67b249a55a1798e17528ec78819051f6639b822231e93cc22e65dd2b997"
+  },
+  "tcc": {
+    "app_sha256": "ee51764ccd0942f5440bb7d428e73c4324fe329f24b4f6eb9d0fb385b8e1b401",
+    "exports": [
+      "tcc"
+    ],
+    "recipe_sha256": "6b13b7f8aa27ea435c39c7da80f1492417821c8ab15fc244841b236ea17feff5"
+  },
+  "tmux": {
+    "app_sha256": "091e554b8415f0c4e89dd85f7e38f963f1f2ecd6f2fa15d29f0b4cba8d0aba09",
+    "exports": [
+      "tmux"
+    ],
+    "recipe_sha256": "fbcab36f4a0dbfd19f56f56356611207f868d18b73aa152c97c1b1740df21dbc"
+  },
+  "tree": {
+    "app_sha256": "1b4b7db0460663eb43947db667a17457d26fe53d3c56c25d6afd2220b4fed91e",
+    "exports": [
+      "tree"
+    ],
+    "recipe_sha256": "761a336de96269dc1e084784cd3c7db2884e449b904638622183c237cc481015"
+  }
+}

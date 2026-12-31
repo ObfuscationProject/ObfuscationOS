@@ -116,12 +116,50 @@ from locally built ones. Include the stage pin in any target build cache key.
 | Release | `tools/release_records.py` binds builders and profiles. `tools/build_release.py` packages records, archives and notices. `tools/release_paths.py` recognizes Vim guest literals. |
 | Automation | `.github/actions/archives/inputs.py` and `.github/workflows/ci.yml` retain local archive, ports, store, musl-userland and desktop jobs. See `tests/tools/test_{rootfs_profiles,ports,build_store,musl_shell_runner,tty_sessions_runner,build_release,release_notices,tool_shards}.py` and the stage tests. |
 
-Before retiring local recipes, publish authenticated stage and SDK pins for
-all ten profiles and both modes, preserve the exact Ports sources, patches,
-build instructions and SDK alongside corresponding source releases, and
-switch CI and release scripts including their artifact and cache inventories.
-Qualify mixed and staged roots, store collisions, PTY and guest gates, desktop
-and release packaging on that matrix. Replace references to local descriptors,
-notices, tests, scanner inputs and the native FreeType bootstrap before
-removing them. The existing source archive alone does not ship the external
-producer recipes.
+## One Ports set per profile
+
+Local recipes remain the default. For the external path, use a native
+application SDK bootstrapped against the same Kernel SDK, static musl,
+compiler and mode. In ObfuscationPorts run
+`python3 scripts/release_set.py release --arch "$ARCH" --mode release --sdk "$APP" --sdk-sha256 "$APP_PIN" --toolchain "$TC" --archives "$A" --out "$SET"`.
+The `release-small` rehearsal keeps the three stages and selects tree,
+Lua and TinyCC. The full selection matches `build_store.RECIPES`.
+Unsupported TinyCC profiles record `not_offered`. A missing offered
+program, extra result, conflicting provider or different profile fails.
+
+Authenticate the SHA-256 of `$SET/manifest.json` as `$SET_PIN`. The
+canonical manifest binds the Ports Git export, SDK manifest, recipe
+hashes, upstream archive pins, all three stage manifests and each OAP.
+Keep the entire directory stationary. The set supplies the SDK pin.
+A separate SDK pin, if supplied, must agree.
+
+Pass `--ports-set="$SET" --ports-set-manifest-sha256="$SET_PIN" --stage-app-sdk="$APP"`
+to both Wayland builders in place of the individual stage options above.
+Use their usual scanner, kernel, musl, fonts, archive and toolchain
+arguments. Prepare the [offline seed](RELEASES.md#ports-offline-seed)
+from this exact set. With the resulting public-only packages build,
+configure the product with the usual compositor, desktop, network and
+packages pairs and these options
+
+```sh
+  --desktop_backend=wayland --desktop_session=y \
+  --ports_set="$SET" --ports_set_manifest_sha256="$SET_PIN" \
+  --stage_app_sdk="$APP" --stage_musl_build="$MUSL" --systoolchain_dir="$TC"
+```
+
+Omit local userland and Vim pairs and individual stage options.
+Review `config/ports-store.json` against the committed store descriptors,
+exports and recipes. The distribution retains its source closure, OAP,
+notice, BusyBox collision and key policies. The signed seed must contain
+exactly the selected OAPs and name the same set digest. The record keeps
+the entire manifest and its digest alongside the image and library records.
+
+## Remaining migration work
+
+Before retiring local recipes, publish authenticated set and SDK pins for
+all ten profiles and both modes, retain matching SDK exports, and switch
+CI including artifact and cache inventories. Qualify the full store,
+mixed and staged roots, PTY, guest, desktop and release gates across that
+matrix. Replace remaining dependencies on local descriptors, store policy,
+notices, tests, scanner inputs and the native FreeType bootstrap. Individual
+stages supplied outside a set still need separate producer source records.
