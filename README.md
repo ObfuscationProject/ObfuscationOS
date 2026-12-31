@@ -155,6 +155,8 @@ The graphical targets are separate. Use `rootfs-desktop` for development,
 `--userland_build` and `--vim_build` the musl images include BusyBox for
 the shell and utilities and Vim for console and Terminal editing on all ten
 architectures. See [ports](ports/README.md) for both manifest pins.
+To select prebuilt BusyBox, Vim or Wayland inputs, see the
+[pinned stage options](docs/IMAGE_STAGES.md). Local recipes remain the default.
 Rescue and recovery retain the small native `notes` command.
 
 Outputs are isolated by architecture and mode under `build/<arch>/<mode>/`:

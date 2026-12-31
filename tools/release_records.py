@@ -17,6 +17,8 @@ import build_net_services
 import build_packages
 import build_vim
 import build_window_compositor
+import image_inputs
+import wayland_stage
 import ports
 import package_seed
 from build_compositor import digest
@@ -83,8 +85,13 @@ def backend(inputs) -> str:
     return COMPOSITORS[names.pop()]
 
 
-def pins(extra=(), backend="wayland") -> dict:
-    return {name: port(name) for name in (*PORTS, *(WAYLAND_PORTS if backend == "wayland" else ()), SOFTFP, *extra)}
+def pins(extra=(), backend="wayland", staged=False) -> dict:
+    records = {name: port(name) for name in (*PORTS, *(WAYLAND_PORTS if backend == "wayland" else ()), SOFTFP, *extra)}
+    if staged:
+        wayland_stage.check_sources(records)
+        for name, fields in wayland_stage.policy()["archives"].items():
+            records[name].update(fields)
+    return records
 
 
 def product_seed(root: Path, manifest: dict) -> dict:
@@ -202,6 +209,24 @@ def product(args) -> Path:
     root = build / "rootfs-product"
     runtime = None
     paths = {ROOT, build, sdk}
+    stages = image_inputs.selections(args)
+    stage_records = {}
+    library = None
+    if stages or wayland_stage.selected(args):
+        musl_pin, tools = image_inputs.admit_sdk(args, sdk, VERSION)
+        library = wayland_stage.admit(args)
+        if library:
+            paths.add(library.root.parent)
+        runtime = compiler_runtime(tools["version"])
+        paths.update(path.resolve() for path in (args.stage_musl_build, args.stage_app_sdk, args.stage_toolchain))
+        for name, (directory, pin) in stages.items():
+            admitted = image_inputs.admit_image(name, directory, pin, args.arch, args.mode,
+                                                 args.stage_app_sdk_manifest_sha256, musl_pin)
+            image_inputs.verify_install(root, admitted)
+            paths.add(directory.resolve())
+            inputs[name] = pin
+            stage_records[name] = {"manifest_sha256": pin, "inputs": admitted["inputs"],
+                                   "sources": admitted["sources"], "data_sha256": image_inputs.DATA_PINS[name]}
     for name, expected_hash in args.input:
         directory = Path(name).resolve()
         manifest = directory / "manifest.json"
@@ -213,11 +238,20 @@ def product(args) -> Path:
             raise SystemExit(f"wrong product input profile: {directory}")
         if data["name"] in COMPOSITORS and data["kernel_sdk_manifest_sha256"] != identity["manifest_sha256"]:
             raise SystemExit("compositor built against another SDK")
+        if stages or library:
+            image_inputs.check_peer(data, musl_pin, tools)
         native = data["name"] == "desktop-apps" and data.get("backend") == "native"
         if native and data["kernel_sdk_manifest_sha256"] != identity["manifest_sha256"]:
             raise SystemExit("desktop built against another SDK")
         applications |= {"native" if native else "wayland"} if data["name"] == "desktop-apps" else set()
-        ports.check_inputs(data, BUILDERS["native-desktop-apps" if native else data["name"]]())
+        builder = BUILDERS["native-desktop-apps" if native else data["name"]]
+        if library and data["name"] in ("desktop-apps", "compositor"):
+            names = wayland_stage.CLIENT if data["name"] == "desktop-apps" else wayland_stage.SERVER + wayland_stage.CLIENT
+            library.check_build(data, names)
+            ports.check_inputs(data, builder(stage_pin=library.pin))
+        else:
+            wayland_stage.check_pin(data, None)
+            ports.check_inputs(data, builder())
         if data["name"] == "packages":
             admitted = build_packages.admit(directory, expected_hash, args.arch, args.mode)
             seed = product_seed(root, admitted)
@@ -237,8 +271,10 @@ def product(args) -> Path:
             paths.add(Path(flag.removeprefix("-ffile-prefix-map=").rsplit("=", 1)[0]))
     disk, kernel = build / "rootfs.product.img", build / "distro/kernel.bin"
     window_system = backend(inputs)
-    if len(args.input) != len(inputs):
+    if len(args.input) + len(stages) != len(inputs):
         raise SystemExit("incomplete product inputs")
+    if library and window_system != "wayland":
+        raise SystemExit("Wayland stage requires a Wayland product")
     if applications != {window_system}:
         raise SystemExit("the desktop and the compositor are of different backends")
     services = desktop_service_config((ROOT / "config/services-desktop.conf").read_bytes(), True, window_system)
@@ -260,13 +296,18 @@ def product(args) -> Path:
     if args.e2fsprogs:
         command += ["--e2fsprogs", str(args.e2fsprogs), "--e2fsprogs-manifest-sha256", args.e2fsprogs_manifest_sha256]
     make_disk(command)
-    source_pins = pins(seed["sources"]["ports"], window_system)
+    source_pins = pins(seed["sources"]["ports"], window_system, bool(library))
     record = {"profile": "rootfs-product", "version": VERSION, "arch": args.arch, "mode": args.mode,
               "commits": commits, "sdk": identity, "source_date_epoch": epoch, "inputs": inputs, "compiler_runtime": runtime,
               "e2fsprogs_manifest_sha256": args.e2fsprogs_manifest_sha256, "seed": seed,
               "pins": source_pins, "protocols": protocols(source_pins),
               "images": {"kernel.bin": digest(kernel), "disk.img": digest(disk)},
               "local": {"sdk": str(sdk), "paths": sorted(map(str, paths))}}
+    if library:
+        record["wayland_stage"] = library.record()
+    if stages:
+        record["image_stages"] = {"sdk_sha256": args.stage_app_sdk_manifest_sha256,
+                                  "musl_sha256": musl_pin, "packages": stage_records}
     out = build / "product.json"
     with publishing(out, replace=True) as temporary:
         temporary.write_bytes(encoded(record))
@@ -295,9 +336,27 @@ def check_record(record: dict, expected: str | None) -> None:
             or seed.get("catalogue_sha256") != sha(encoded(sources["catalogue"]))
             or sources != package_seed.source_inventory(sources["catalogue"])):
         raise SystemExit("inconsistent package source inventory")
-    expected_pins = pins(sources["ports"], backend(record["inputs"]))
+    expected_pins = pins(sources["ports"], backend(record["inputs"]), "wayland_stage" in record)
     if record["pins"] != expected_pins or record["protocols"] != protocols(expected_pins):
         raise SystemExit("product source pins changed")
+    if "wayland_stage" in record:
+        wayland_stage.check_record(record["wayland_stage"])
+        if (backend(record["inputs"]) != "wayland" or
+                record.get("image_stages", record["wayland_stage"])["sdk_sha256"] != record["wayland_stage"]["sdk_sha256"]):
+            raise SystemExit("inconsistent product Wayland stage")
+    if "image_stages" in record:
+        stages = record["image_stages"]
+        if (set(stages) != {"sdk_sha256", "musl_sha256", "packages"} or not stages["packages"] or
+                not all(re.fullmatch("[a-f0-9]{64}", stages[key]) for key in ("sdk_sha256", "musl_sha256"))):
+            raise SystemExit("incomplete image stage record")
+        for name, package in stages["packages"].items():
+            if name not in image_inputs.IMAGES:
+                raise SystemExit("unknown product stage")
+            names = ("vim", "ncurses") if name == "vim" else ("busybox",)
+            sources = {expected_pins[n]["archive"]: expected_pins[n]["sha256"] for n in names}
+            if package != {"manifest_sha256": record["inputs"][name], "inputs": image_inputs.inputs(name),
+                           "sources": sources, "data_sha256": image_inputs.DATA_PINS[name]}:
+                raise SystemExit(f"{name} product stage inputs changed")
     runtime = record.get("compiler_runtime", {})
     if not isinstance(runtime, dict) or runtime != compiler_runtime(runtime.get("version")):
         raise SystemExit("inconsistent compiler runtime record")

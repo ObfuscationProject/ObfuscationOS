@@ -3,9 +3,9 @@
 emulated devices; docs/DESKTOP_APPS.md).
 
 The image is the journalled full-profile ext4 root staged with the musl
-BusyBox userland, the compositor and the desktop build (`xmake f
---userland_build=... --vim_build=... --compositor_build=... --desktop_build=...`, then
-`xmake -b distro_image rootfs-ext4`). The guest gets a virtio-gpu and a seat
+BusyBox userland, the compositor and the desktop build. Configure the local
+builds or pinned stages (docs/IMAGE_STAGES.md) and run
+`xmake -b distro_image rootfs-ext4`. The guest gets a virtio-gpu and a seat
 keyboard and mouse bound to its console, as in scripts/test_compositor.py;
 keys travel QMP -> virtio-input -> seat0 -> the compositor -> the client.
 

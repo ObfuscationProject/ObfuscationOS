@@ -56,6 +56,10 @@ task("desktop-build")
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
             {nil, "backend", "kv", "wayland", "Window backend (wayland or native)"},
             {nil, "kernel-sdk", "kv", nil, "Kernel SDK for the native backend"},
+            {nil, "wayland-stage", "kv", nil, "Explicit target Wayland library stage"},
+            {nil, "wayland-stage-manifest-sha256", "kv", nil, "Exact Wayland stage manifest SHA-256"},
+            {nil, "stage-app-sdk", "kv", nil, "Application SDK that produced the stage"},
+            {nil, "stage-app-sdk-manifest-sha256", "kv", nil, "Exact application SDK manifest SHA-256"},
             {nil, "scanner", "kv", nil, "Host wayland-scanner build (tools/build_compositor.py scanner)"},
             {nil, "archives", "kv", nil, "Directory with the pinned archives"},
             {nil, "fonts", "kv", nil, "Font subsets (xmake desktop-fonts)"},
@@ -69,9 +73,11 @@ task("desktop-build")
             assert(option.get(name), "desktop-build requires --%s", name)
         end
         local absolute = {["musl-build"] = true, toolchain = true, ["ppc-clang"] = true, ["softfp-build"] = true,
-                          ["kernel-sdk"] = true, scanner = true, archives = true, fonts = true, out = true}
+                          ["kernel-sdk"] = true, scanner = true, archives = true, fonts = true, out = true,
+                          ["wayland-stage"] = true, ["stage-app-sdk"] = true}
         os.execv("python3", desktop_tool_arguments(option, "tools/build_desktop.py", "build",
             {"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build", "softfp-manifest-sha256",
+             "wayland-stage", "wayland-stage-manifest-sha256", "stage-app-sdk", "stage-app-sdk-manifest-sha256",
              "backend", "kernel-sdk", "scanner", "archives", "fonts", "fonts-manifest-sha256", "out"}, absolute),
             {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)

@@ -1,0 +1,13 @@
+{
+  "busybox": {
+    "lib/ports_common.py": "bcd6083926ddc16c4fa2cc1baa411c5a3c9adeef54a888ee7ae7e3eaafe8ecf9",
+    "packages/busybox/app.json": "a6fd0d8cb2174c6ed60691ddbe204495324225b7f8bb0cdd6adac9acc0af5ab9",
+    "packages/busybox/busybox.config": "af99009c17079de430be40d0c8e462f1b1a185bf4415a995f757bba6751e1f94",
+    "packages/busybox/recipe.py": "07c95539db075832c98ce4e113d0d8e7af45600bb6b984d3cbfd85568bdc4cb3"
+  },
+  "vim": {
+    "lib/ports_common.py": "bcd6083926ddc16c4fa2cc1baa411c5a3c9adeef54a888ee7ae7e3eaafe8ecf9",
+    "packages/vim/app.json": "4a91c67a5876f0640c2b2f827a982821a0fa87f7d005e9a3f816a9c9e8ae766f",
+    "packages/vim/recipe.py": "1813945e59bbe94e0d38781a1d5fba5989e28d95824b124b455aab89886d3cd5"
+  }
+}

@@ -33,11 +33,13 @@ def main() -> int:
     parser.add_argument("--mode", required=True)
     parser.add_argument("--compositor-build", type=Path, required=True)
     parser.add_argument("--compositor-manifest-sha256", required=True)
+    parser.add_argument("--wayland-stage-manifest-sha256")
     parser.add_argument("--objcopy", type=Path, required=True)
     parser.add_argument("--rescue-root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    build = admit(args.compositor_build, args.compositor_manifest_sha256, args.arch, args.mode)
+    build = admit(args.compositor_build, args.compositor_manifest_sha256, args.arch, args.mode,
+                  args.wayland_stage_manifest_sha256)
     if not args.objcopy.is_file():
         raise SystemExit(f"missing objcopy: {args.objcopy}")
     if not (args.rescue_root / "init").is_file():

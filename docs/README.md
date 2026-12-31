@@ -12,6 +12,7 @@ their own scope. Check the implementation before relying on an old limit.
 - [Desktop handbook, setup, controls and recovery](RUNNING_THE_DESKTOP.md#quick-guide)
 - [Administrator commands and password changes](ADMIN.md)
 - [Optional programs and their installation checks](STORE.md)
+- [Programs built in ObfuscationPorts for an image](IMAGE_STAGES.md)
 - [Installing and using Python](PYTHON.md)
 - [PACE tools and offline build](PACE.md)
 - [Serial and rescue shell commands, pipelines and jobs](../apps/oksh/README.md)

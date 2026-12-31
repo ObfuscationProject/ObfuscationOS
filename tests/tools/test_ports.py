@@ -92,10 +92,15 @@ class PortsFrameworkTests(unittest.TestCase):
 
     def test_busybox_leaves_the_commands_of_store_packages_alone(self):
         # pkg refuses a package whose command the system already has.
-        import build_store
+        import image_inputs
         requested = ports.config_lines((ROOT / "ports/busybox/busybox.config").read_text())
         applets = {line.split("=", 1)[0].removeprefix("CONFIG_").lower() for line in requested if line.endswith("=y")}
-        self.assertEqual(applets & set(build_store.RECIPES), set())
+        exports = image_inputs.store_exports()
+        self.assertFalse(applets & exports)
+        reviewed = image_inputs.APPLETS.read_text().splitlines()
+        self.assertEqual(reviewed, sorted(set(reviewed)))
+        self.assertFalse({"busybox", *reviewed} & exports)
+        self.assertTrue({"sqlite3", "nvim", "https-fetch", "luac", "python3", "pace-get"} <= exports)
 
     def test_busybox_interactive_tools(self):
         port = ports.load()["busybox"]

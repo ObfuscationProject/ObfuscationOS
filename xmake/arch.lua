@@ -188,7 +188,8 @@ end
 
 -- Linux stat and account creation need maintained ext4 timestamps.
 function add_ok_root_timestamps(required)
-    if required or get_config("packages_build") or get_config("userland_build") or get_config("shared_musl_build") then
+    if required or get_config("packages_build") or get_config("userland_build") or
+            get_config("busybox_stage") or get_config("shared_musl_build") then
         add_defines("OK_MAINTAINED_ROOT=1")
     end
 end
