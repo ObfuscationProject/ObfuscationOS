@@ -192,11 +192,11 @@ the shell and checks its output:
   fallback (192.0.2.2/24) through the ioctls.
 - Without either, netd may take either path; on the static fixture it now
   takes the lease too (the address moves from 192.0.2.2 to 192.0.2.50).
-- `--linux-driver` (x86_64 and aarch64, for an image built with
-  `--linux_network_driver` and a kernel with the driver domain): the card
-  sits where the domain looks for it, and the run passes only if the
-  kernel reported `OK_LIBLINUX net=attached`. It combines with every
-  other option.
+- `--linux-driver [virtio_net|e1000e]` (x86_64 and aarch64, for an image
+  built with `--linux_network_driver` and a kernel with the driver domain):
+  the guest gets the card that this driver is for, a virtio one where the
+  domain looks for it. The run passes only if the kernel reported
+  `OK_LIBLINUX net=attached`. It combines with every other option.
 
 `result.json` keeps every step's output, netd's DHCP line, the required
 method, the peer's counters (drops, reorders, TCP timeouts, served requests,
