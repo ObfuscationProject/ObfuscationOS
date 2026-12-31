@@ -38,6 +38,7 @@ account's home directory. The live image adds Installer.
 | Calculator | `/bin/wlcalc` |
 | Screenshot | `/bin/wlshot` |
 | Picture Viewer | `/bin/wlviewer /usr/share/desktop-apps/ridge.ppm` |
+| Music | `/bin/wlmusic` |
 | Disks | `/bin/wldisks` |
 | Package Manager | `/bin/wlpkg` |
 | About | `/bin/wlabout` |
@@ -727,7 +728,7 @@ keys it does not use go back.
 
 ## wlfiles (apps/gui/files)
 
-`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH] [--select NAME] [DIRECTORY]`,
+`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH] [--music PATH] [--select NAME] [DIRECTORY]`,
 with a 560 by 420 content area. Native windows and Wayland build the same
 application. The [launcher guide](RUNNING_THE_DESKTOP.md#quick-guide) lists
 the keyboard commands in both desktop languages.
@@ -838,8 +839,9 @@ entry and the top visible entry follow their names independently, and
 edits in the name and path fields survive. Moving or removing the directory
 itself gives the usual missing-directory view at the original path.
 
-Open checks content. Files previews archives and sends pictures to the
-viewer. It accepts UTF-8 text up to 10 MiB with tabs, line endings and
+Open checks content. Files previews archives, sends pictures to the viewer
+and opens audio in Music using the signatures in `lib/media/probe.c`.
+It accepts UTF-8 text up to 10 MiB with tabs, line endings and
 form feeds but no other control characters. The default text and log
 readers in Settings choose between Text Editor and Logs after this check.
 Files reports unsupported content and oversized text. Text Editor and
@@ -908,6 +910,75 @@ interlacing, JPEGs from Java ImageIO, GIF, BMP and PNM files with their
 expected pixels, truncates and mutates them (PNG also behind a corrected
 checksum) and feeds them to `tests/desktop/image_tests.c`.
 `tests/desktop/viewer_tests.c` drives the real `main.c` with its worker.
+
+## wlmusic (apps/gui/music)
+
+Run `wlmusic [--size WxH] [--font-dir DIR] [FILE | FOLDER]` or open a track
+in Files. The default content area is 608 × 400. The path field accepts
+a file or folder. Music scans up to 8,192 directory entries without
+recursing, keeps up to 128 supported tracks and shows them in filename
+order. Adding the first track starts playback.
+
+| Action | Keys | Mouse |
+| --- | --- | --- |
+| Add a file or folder | Ctrl+O, the path, Enter | Add |
+| Play or pause | Space or the media keys | Play or Pause |
+| Previous or next track, wrapping at the ends | Page Up, Page Down, the media keys | Prev, Next |
+| Seek | Left or Right by 5 s | click or drag the timeline |
+| Choose, play, remove a track | Up, Down, Enter, Delete | click, double click, Remove |
+| Move a track | | drag |
+| Repeat the queue, shuffle what follows | R, S | Repeat, Shuffle |
+| Volume of this program | - and = | − and + |
+| Close | Ctrl+Q | the frame |
+
+The focused window receives the media keys. The volume keys control
+the mixer. Shuffle moves the current track to the front and shuffles the
+rest once. The window reads `~/.config/okgui/music-queue` when started
+without a path. It restores the queue paused, omits missing files and
+saves changes at exit. Starting with a path leaves that file alone.
+
+Only the native desktop runs audiod. A file worker reads folders, tags
+and covers. A decoder thread fills a ring of up to 100 packets, each
+holding up to 20 ms. A second thread sends samples through libokaudio
+once 25 packets are ready or the queue ends. Consecutive tracks use
+one stream. Pausing closes it and retains up to four packets to
+compensate for discarded audio. The exact device position can differ.
+The window watches a nonblocking pipe for playback updates. It can
+still handle input while a write or drain waits on the mixer.
+
+### Formats (lib/media)
+
+The decoders identify files by content and use integer arithmetic.
+
+| Format | Supported | Not supported |
+| --- | --- | --- |
+| WAV | PCM of 8 to 64 bits, float of 32 and 64 bits, extensible headers, streams without a true length | compressed WAV |
+| FLAC (RFC 9639) | 4 to 32 bits, all predictors and channel modes, CRC of every frame | Ogg FLAC |
+| MP3 | MPEG 1, 2 and 2.5 layer III, variable rate, joint and intensity stereo, encoder delay and padding from the Info header | layers I and II, free format |
+| Ogg Vorbis I | mono and stereo, both floors and all residues, blocks to 8192, first and last granule | more channels, chained streams after the first |
+
+WAV and FLAC accept up to eight channels and play the first two.
+Music reads WAV LIST/INFO, Vorbis comments, ID3v1 and ID3v2.2–2.4.
+It filters control characters and directional overrides, bounds the
+UTF-8 text and falls back to the filename. Only import attempts cover
+decoding through `lib/image`. The playback worker skips the artwork.
+
+Files are limited to 64 GiB and sample rates to 384 kHz. The reader uses
+a 32 KiB window. Metadata has a 4 MiB budget per tag format. Vorbis
+limits packets to 4 MiB and codebooks to 262,144 nodes and 524,288 values.
+Recoverable frame damage can insert silence. Seeking uses byte offsets
+for PCM, a sparse frame index and reservoir reconstruction for MP3, and
+bisection for FLAC and Vorbis. The timeline requires a known duration.
+`media_play` passes 48 kHz samples through and converts other rates
+with a windowed sinc filter.
+
+`tests/desktop/media_tests.py` checks samples, seeking, tags, damage
+and conversion using generated streams and short encoded test tones.
+Some Ogg mutations recompute the page checksum to exercise packet
+parsing. `tests/desktop/music_tests.c` covers controls, queue state,
+edits during playback and a mixer that can stall or refuse a stream.
+The [guest check](qualification/DESKTOP_AUDIO.md#music-from-files)
+opens a file and compares the QEMU capture.
 
 ## wlshot (apps/gui/screenshot)
 
@@ -1245,10 +1316,10 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
-`wlshot`, `wlcalc`, `wlabout`, `wlviewer`, `wlpkg`,
+`wlshot`, `wlcalc`, `wlabout`, `wlviewer`, `wlmusic`, `wlpkg`,
 `wldisks`, `diskctl`, `disk-worker`, `wldesktop`, `wlgreeter`, `desktop-settings`, `admin`, `passwd` and the setup-only
-`wlinstall`. Wayland adds `wlime` for 21 programs. Native adds `pinyin`,
-`audiod`, `audioctl` and `wavplay` for 24. They use the Linux personality
+`wlinstall`. Wayland adds `wlime` for 22 programs. Native adds `pinyin`,
+`audiod`, `audioctl` and `wavplay` for 25. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
 

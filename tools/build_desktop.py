@@ -70,7 +70,7 @@ FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
 COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
-                   "wlshot", "wlcalc", "wlabout", "wlviewer", "wlpkg", "wldisks", "diskctl", "disk-worker", "admin", "passwd", "wlinstall")
+                   "wlshot", "wlcalc", "wlabout", "wlviewer", "wlmusic", "wlpkg", "wldisks", "diskctl", "disk-worker", "admin", "passwd", "wlinstall")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
 AUDIO = ROOT / "lib/audio"
 AUDIO_CLIENT = [AUDIO / "client.c"]
@@ -110,6 +110,12 @@ TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
 EDITOR_CORE = [ROOT / "apps/gui/editor" / name for name in ("editor.c", "syntax.c")]
 EDITOR_MAIN = ROOT / "apps/gui/editor/main.c"
+MEDIA_PROBE = ROOT / "lib/media/probe.c"
+MEDIA = [ROOT / "lib/media" / name for name in ("media.c", "resample.c", "tags.c", "wave.c", "flac.c", "mp3.c", "vorbis.c")]
+MUSIC_CORE = [ROOT / "apps/gui/music" / name for name in ("music.c", "queue.c", "player.c")]
+MUSIC_MAIN = ROOT / "apps/gui/music/main.c"
+MUSIC_TEST = ROOT / "tests/desktop/music_tests.c"
+MEDIA_TEST = ROOT / "tests/desktop/media_tests.c"
 IMAGE_PROBE = ROOT / "lib/image/probe.c"
 IMAGE = [ROOT / "lib/image" / name for name in ("image.c", "inflate.c", "png.c", "jpeg.c", "gif.c")]
 VIEWER_CORE = [ROOT / "apps/gui/viewer/viewer.c"]
@@ -178,7 +184,8 @@ HEADERS = [*startup_flags.INPUTS, ROOT / "apps/gui/media.h", ROOT / "apps/gui/de
            ROOT / "apps/gui/desktop/programs.h",
            ROOT / "apps/gui/session/shot.h", ROOT / "lib/image/png_encode.h",
            ROOT / "apps/gui/screenshot/shot.h", ROOT / "apps/gui/screenshot/shortcut.h",
-           ROOT / "apps/gui/viewer/viewer.h",
+           ROOT / "apps/gui/viewer/viewer.h", ROOT / "apps/gui/music/music.h",
+           *[ROOT / "lib/media" / name for name in ("media.h", "internal.h", "layer3.h")],
            *[ROOT / "lib/image" / name for name in ("image.h", "internal.h", "inflate.h")],
            *[ROOT / "apps/gui/ime" / name for name in ("dict.h", "learn.h", "engine.h", "panel.h", "store.h", "indicator.h")]]
 CXX_SHIM = ROOT / "tools/desktop/cxx"
@@ -328,7 +335,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                                                   generated / "virtual-keyboard-unstable-v1-protocol.c"],
                                  gui_flags)
     app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "taskmgr", "session",
-                                                                         "calc", "viewer",
+                                                                         "calc", "viewer", "music",
                                                                          "greeter", "desktop", "ime")]
     terminal_core = builder.objects("terminal-core", TERMINAL_CORE, app_flags)
     editor_core = builder.objects("editor-core", EDITOR_CORE, app_flags)
@@ -343,7 +350,11 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     viewer_model = builder.objects("viewer-core", VIEWER_CORE, app_flags)
     viewer_core = viewer_model + probe + image
     viewer = builder.objects("viewer", [VIEWER_MAIN], app_flags)
-    files_core = builder.objects("files-core", FILES_CORE, app_flags) + probe + image
+    media_probe = builder.objects("media-probe", [MEDIA_PROBE], app_flags)
+    media = builder.objects("media", MEDIA, app_flags) + media_probe + image + probe
+    music_core = builder.objects("music-core", MUSIC_CORE, app_flags) + media
+    music = builder.objects("music", [MUSIC_MAIN], app_flags)
+    files_core = builder.objects("files-core", FILES_CORE, app_flags) + probe + image + media_probe
     logs_core = builder.objects("logs-core", LOGS_CORE, app_flags)
     files = builder.objects("files", [FILES_MAIN], app_flags)
     logs = builder.objects("logs", [LOGS_MAIN], app_flags)
@@ -389,6 +400,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wledit": builder.link("wledit", editor + editor_core, toolkit, system),
         "wlfiles": builder.link("wlfiles", files + files_core, toolkit, system),
         "wlshot": builder.link("wlshot", shot + shot_core, toolkit, system),
+        "wlmusic": builder.link("wlmusic", music + music_core, toolkit, system),
         "wlviewer": builder.link("wlviewer", viewer + viewer_core, toolkit, system),
         "wllogs": builder.link("wllogs", logs + logs_core, toolkit, system),
         "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
@@ -473,6 +485,11 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
             [*system, "-Wl,--wrap=syscall,--wrap=fsync,--wrap=statvfs,--wrap=write,--wrap=geteuid,--wrap=unlinkat,--wrap=fchown"])
         viewer_test = builder.objects("viewer-tests", [ROOT / "tests/desktop/viewer_tests.c"], app_flags)
         programs["viewer_tests"] = builder.link("viewer_tests", viewer_test + viewer_core, toolkit, system)
+        music_test = builder.objects("music-tests", [MUSIC_TEST], app_flags)
+        programs["music_tests"] = builder.link("music_tests", music_test + music_core + core, headless,
+                                               [*system, "-Wl,--wrap=audio_open,--wrap=audio_write,--wrap=audio_drop,--wrap=audio_drain"])
+        media_test = builder.objects("media-tests", [MEDIA_TEST], app_flags)
+        programs["media_tests"] = builder.link("media_tests", media_test + media, [], system)
         image_test = builder.objects("image-tests", [ROOT / "tests/desktop/image_tests.c"], app_flags)
         programs["image_tests"] = builder.link("image_tests", image_test + image + probe, [], system)
         task_test = builder.objects("task-client", [ROOT / "tests/desktop/task_client_tests.c"], app_flags)
@@ -499,7 +516,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                               ("wlshot", shot + shot_core), ("wlabout", about + kit + image + probe),
                               ("wlinstall", installer),
                               ("wlfiles", files + files_core), ("wllogs", logs + logs_core),
-                              ("wlviewer", viewer + viewer_core),
+                              ("wlviewer", viewer + viewer_core), ("wlmusic", music + music_core),
                               ("wlsettings", prefs + prefs_core), ("wltasks", tasks + tasks_core),
                               ("wlcalc", calc + calc_core), ("wlpkg", pkg),
                               ("wlgreeter", greeter + greeter_core), ("wldesktop", desktop + shell_core)):
@@ -541,6 +558,7 @@ def launcher_files() -> list[Path]:
         "files",
         "help",
         "logs",
+        "music",
         "pkg",
         "screenshot",
         "settings",
@@ -561,7 +579,7 @@ def source_hashes(native: bool = False, stage_pin=None) -> dict:
                  *[path for sources in AUDIO_PROGRAMS.values() for path in sources],
                  *[ROOT / "apps/audiod" / name for name in ("mixer.h", "output.h", "store.h")],
                  *PKG_CORE, PKG_MAIN, PKG_CLIENT, *SHOT_CORE, SHOT_MAIN,
-                 *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE,
+                 *MUSIC_CORE, MUSIC_MAIN, MEDIA_PROBE, *MEDIA, *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE,
                  *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
                  *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native/desktop_keys.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
@@ -574,12 +592,12 @@ def source_hashes(native: bool = False, stage_pin=None) -> dict:
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
-    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
+    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *MUSIC_CORE, MUSIC_MAIN, MEDIA_PROBE, *MEDIA, *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SETUP_FILES,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), GUIDE, GUIDE_ZH, NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
              Path(freetype_sources.__file__).resolve(),
-             *ports.tree_files(SAMPLES), *HOST_TESTS, PROGRAM_TEST, RECORDINGS, ROOT / "tests/desktop/layer_client_tests.c", REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
+             *ports.tree_files(SAMPLES), *HOST_TESTS, MUSIC_TEST, MEDIA_TEST, PROGRAM_TEST, RECORDINGS, ROOT / "tests/desktop/layer_client_tests.c", REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),
              *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS],
              wl.PROTOCOL_PINS, wl.INPUT_METHOD, wl.VIRTUAL_KEYBOARD]

@@ -24,10 +24,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-APPLICATIONS = ("wldisks", "wlabout", "wlinstall", "wlshot", "wlcalc", "wlviewer", "wlpkg",
+APPLICATIONS = ("wldisks", "wlabout", "wlinstall", "wlshot", "wlcalc", "wlviewer", "wlmusic", "wlpkg",
                 "wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks")
 SHELL = ("wlgreeter", "wldesktop")
 SEEDS, STEPS = 6, 800
@@ -50,6 +51,14 @@ def arguments(program: str, seed: int, work: Path) -> tuple[list[str], dict]:
     if program == "wlviewer":
         (work / "view.ppm").write_bytes((ROOT / "apps/gui/samples/ridge.ppm").read_bytes())
         return ["view.ppm"], {}
+    if program == "wlmusic":
+        (work / "songs").mkdir()
+        for n in range(20):
+            data = bytes(1600 * n)
+            head = b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16) + b"data"
+            (work / "songs" / f"{n:02d} {'中文' * (n % 3)} song.wav").write_bytes(
+                b"RIFF" + struct.pack("<I", len(data) + 36) + head + struct.pack("<I", len(data)) + data)
+        return ["songs"], {}
     if program == "wllogs":
         (work / "log0").write_text("hello\n")
         (work / "log1").write_text("b\n")

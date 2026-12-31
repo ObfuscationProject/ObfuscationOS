@@ -235,7 +235,7 @@ class BackendTests(unittest.TestCase):
             links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
             for name in ("wlfiles", "reference", "files_client_tests"):
                 for path in ("apps/gui/files/operations.c", "apps/gui/files/view.c", "lib/archive/archive.c",
-                             "lib/image/inflate.c", "lib/image/image.c"):
+                             "lib/image/inflate.c", "lib/image/image.c", "lib/media/probe.c"):
                     self.assertEqual(links[name].count(ROOT / path), 1)
             self.assertIn(ROOT / "lib/archive/archive.c", links["archive_tests"])
             self.assertIn(ROOT / "apps/gui/files/operations.c", links["files_operations_tests"])
@@ -479,15 +479,16 @@ class AdmissionTests(unittest.TestCase):
                 out = build / "out"
                 (out / "bin").mkdir(parents=True)
                 files = {}
-                names = ["wlshot", "wlpkg", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
+                names = ["wlshot", "wlpkg", "wlmusic", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
                 entry = build_desktop.ENTRIES / "screenshot.desktop"
                 sources = {f"apps/gui/entries/{name}.desktop": build_desktop.wl.digest(build_desktop.ENTRIES / f"{name}.desktop")
-                           for name in ("pkg", "screenshot")}
+                           for name in ("pkg", "screenshot", "music")}
                 builds = {"compositor": None, "desktop": {"programs": names, "files": files, "sources": sources}}
                 with self.assertRaisesRegex(SystemExit, "launcher: .*pkg.desktop"):
                     stage_rootfs.stage_desktop(out, args, builds)
                 for name, data in (("stage/bin/wlshot", b"\x7fELF\x01\x01\x01\x03\x00"),
                                    ("stage/bin/wlpkg", b"\x7fELF\x01\x01\x01\x03\x00"),
+                                   ("stage/share/applications/music.desktop", (build_desktop.ENTRIES / "music.desktop").read_bytes()),
                                    ("stage/share/applications/pkg.desktop", (build_desktop.ENTRIES / "pkg.desktop").read_bytes()),
                                    ("stage/share/applications/screenshot.desktop",
                                     entry.read_bytes())):
@@ -507,6 +508,7 @@ class AdmissionTests(unittest.TestCase):
                     stage_rootfs.stage_desktop(out, args, builds)
                 self.assertIn("EXEC=/bin/wlpkg", (out / "usr/share/applications/pkg.desktop").read_text())
                 self.assertEqual((out / "bin/wlpkg").stat().st_mode & 0o777, 0o755)
+                self.assertIn("EXEC=/bin/wlmusic", (out / "usr/share/applications/music.desktop").read_text())
                 self.assertIn("EXEC=/bin/wlshot", (out / "usr/share/applications/screenshot.desktop").read_text())
                 for name in names:
                     self.assertEqual((out / "bin" / name).stat().st_mode & 0o777, 0o755)
@@ -939,11 +941,11 @@ class RegistryTests(unittest.TestCase):
                          {"kernel", "okgui", "toolchain", "native", "linux"})
         self.assertEqual({i for i, k in kinds.items() if k == "reserved"}, {"maliang"})
         # An app either has a fun name in both languages or is plain only (the name fields repeat the plain
-        # ones); the desktop and Disks are plain-only.
+        # ones); the desktop, Disks and Music are plain-only.
         apps = [entry for entry in entries if entry[1] == "app"]
         for entry in apps:
             self.assertEqual(entry[2] == entry[4], entry[3] == entry[5], entry[0])
-        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop", "disks"})
+        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop", "disks", "music"})
         self.assertEqual(kinds.get("desktop"), "app")
         self.assertEqual(next(e for e in entries if e[0] == "desktop")[2:], ["桌面", "Desktop", "桌面", "Desktop"])
         cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
@@ -957,7 +959,7 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual({ord(c) for c in field if ord(c) >= 0x2E80} - cjk, set(), field)
         naming = (ROOT / "docs/NAMING.md").read_text(encoding="utf-8")
         for entry in entries:
-            if entry[0] in ("desktop", "disks"):
+            if entry[0] in ("desktop", "disks", "music"):
                 self.assertIn(f"| {entry[0]} | app | {entry[4]} / {entry[5]} | none (plain only) |", naming)
                 continue
             if entry[1] == "app":
@@ -1011,7 +1013,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_files_readers(self):
         text = "OK_FILES ready window=560x420 font=15 path=2f language=1 title=46\n"
-        for reader, error, result in (("logs", 0, -5), ("view", 0, -1), ("open", 0, 0), ("logs", 12, 12)):
+        for reader, error, result in (("logs", 0, -5), ("play", 0, -6), ("view", 0, -1), ("open", 0, 0), ("logs", 12, 12)):
             script, summary = ds.app_script(text + f"OK_FILES io={reader} path=2f61 to=- result={error}\n", "OK_FILES")
             self.assertEqual(script[-1], f"op {result}")
             self.assertEqual(summary["io"][0]["result"], error)

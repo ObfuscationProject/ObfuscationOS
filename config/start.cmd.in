@@ -31,14 +31,34 @@ set "display="
 "%QEMU%" -display help >"%probe%\display" 2>&1
 for /f "usebackq" %%D in ("%probe%\display") do for %%B in (gtk sdl cocoa) do if "%%D"=="%%B" set "display=%%B"
 if not defined display goto graphical
+set "sound="
+"%QEMU%" -device help >"%probe%\devices" 2>&1
+findstr /l /c:"@SOUND_DEVICE@" "%probe%\devices" >nul || goto network
+set "driver=none"
+"%QEMU%" -audiodev help >"%probe%\audio" 2>&1
+>"%probe%\quit" echo quit
+for %%D in (dsound sdl) do (
+    findstr /x /l /c:"%%D" "%probe%\audio" >nul && (
+        "%QEMU%" -machine none -nodefaults -display none -S -monitor stdio -audiodev %%D,id=a0 <"%probe%\quit" >nul 2>&1
+        if not errorlevel 1 (
+            set "driver=%%D"
+            goto sound
+        )
+    )
+)
+:sound
+set "sound=@SOUND@"
+:network
+if "%OK_OFFLINE%"=="1" goto offline
 "%QEMU%" -netdev help >"%probe%\netdev" 2>&1
 for /f "usebackq" %%B in ("%probe%\netdev") do if "%%B"=="user" goto online
-echo This QEMU has no user networking. Starting offline. 1>&2
-"%QEMU%" -display %display% @OFFLINE@ %*
+:offline
+echo Starting offline. 1>&2
+"%QEMU%" -display %display% @OFFLINE@ %sound% %*
 set "rc=%errorlevel%"
 goto done
 :online
-"%QEMU%" -display %display% @ONLINE@ %*
+"%QEMU%" -display %display% @ONLINE@ @ONLINE_SOUND@%*
 set "rc=%errorlevel%"
 goto done
 :missing

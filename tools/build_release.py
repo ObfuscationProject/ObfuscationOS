@@ -28,6 +28,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 from qemu_desktop import desktop_command  # noqa: E402
+from qemu_distro import sound_args  # noqa: E402
 from mips64_softfp import PIN as SOFTFP_PIN  # noqa: E402
 import wayland_stage  # noqa: E402
 import upgrade  # noqa: E402
@@ -192,6 +193,13 @@ def render(name: str, arch: str, **values: str) -> str:
     major, minor = QEMU_NEEDED.get(arch, ("8", "2"))
     values.update(VERSION=VERSION, ARCH=arch, QEMU=command[0], RAM=ram[:-1] + " " + ram[-1] + "iB",
                   MIN=f"{major}.{minor}", MAJOR=major, MINOR=minor)
+    # The network card occupies the last virtio-mmio slot on RISC-V.
+    if name in ("start.sh.in", "start.cmd.in"):
+        _, backend, _, device = sound_args(arch, "none", None)
+        driver, sound = ("$driver", "$sound ") if name == "start.sh.in" else ("%driver%", "%sound% ")
+        audio = "-audiodev " + driver + backend.removeprefix("none") + " -device " + device
+        values.update(SOUND_DEVICE=device.split(",")[0], SOUND=audio,
+                      ONLINE_SOUND="" if arch in ("rv32", "rv64") else sound)
     text = (ROOT / "config" / name).read_text(encoding="utf-8")
     return re.sub(r"@([A-Z_]+)@", lambda match: values[match[1]], text)
 

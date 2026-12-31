@@ -144,7 +144,7 @@ The network needs a QEMU with user networking. If it is missing, the
 launcher reports that the machine is offline. If the host has another
 QEMU, name it: `--qemu=/usr/bin/qemu-system-x86_64`.
 
-Sound is opt-in. Both `xmake qemu-desktop` and `xmake qemu-distro` take
+Sound is opt-in for development images. Both `xmake qemu-desktop` and `xmake qemu-distro` take
 `--sound=none` for a silent device, `--sound=sdl` to select an installed
 host backend or `--sound-wav=FILE` to capture stereo at 48 kHz. Use
 [QEMU 8.2 or newer](https://www.qemu.org/2023/12/20/qemu-8-2-0/) with the
@@ -185,7 +185,7 @@ console switches to the login prompt automatically.
    Chinese. The initial choice sets the system language.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-   Picture Viewer, Disks, Package Manager, About and Help. Use the page buttons,
+   Picture Viewer, Music, Disks, Package Manager, About and Help. Use the page buttons,
    scroll or use Page Up and Page Down to change pages. Click an entry or choose
    one with the arrow keys and Enter. Every window has
    a button in the panel; clicking
@@ -203,10 +203,13 @@ console switches to the login prompt automatically.
    Each side can have up to 16,384 pixels. Large pictures are scaled down.
    The wheel zooms at the pointer, dragging moves, Page Up and Page Down show
    the folder's other pictures, R rotates the view, F fits, 1 is actual size.
-7. **A program that hangs** may still be saving a file. Wait, then select it
+7. **Music** opens WAV, FLAC, MP3 and Ogg Vorbis from Files. In Music press
+   Ctrl+O, type a file or folder path and press Enter. Space pauses or resumes,
+   Page Up and Page Down switch tracks, Left and Right seek and - and + change volume.
+8. **A program that hangs** may still be saving a file. Wait, then select it
    in Task Manager and choose **End task**. Confirm the name. Use **Force end**
    only if you can afford to lose unsaved changes.
-8. **Shut down from the panel.** Save work first. Choose **Ask to close**
+9. **Shut down from the panel.** Save work first. Choose **Ask to close**
    if offered. Check for unsaved work before forcing any program to exit.
    Wait for shutdown. Closing the QEMU window cuts power.
 
@@ -392,7 +395,7 @@ IPv6 Auto and On accept router advertisements. Check Status after saving.
 
 In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.
 
-The release launcher starts without sound.
+In Music use Ctrl+O to add a folder, Space to play or pause and Left or Right to seek.
 
 9 / Keyboard and languages
 

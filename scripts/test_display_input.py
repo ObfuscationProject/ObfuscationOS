@@ -87,11 +87,40 @@ def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, na
     return [*command, "-qmp", f"unix:{qmp},server=on,wait=off"]
 
 
+class QmpPipes:
+    """A QMP channel for QEMU's pipe backend on hosts without local sockets."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        for suffix in (".in", ".out"):
+            os.mkfifo(str(path) + suffix, 0o600)
+        self.reader = os.open(str(path) + ".out", os.O_RDWR)
+        self.writer = os.open(str(path) + ".in", os.O_RDWR)
+
+    def close(self):
+        os.close(self.reader)
+        os.close(self.writer)
+
+    def settimeout(self, seconds: float):
+        self.timeout = seconds
+
+    def recv(self, size: int) -> bytes:
+        if not select.select([self.reader], [], [], self.timeout)[0]:
+            raise TimeoutError
+        return os.read(self.reader, size)
+
+    def sendall(self, data: bytes):
+        while data:
+            if not select.select([], [self.writer], [], self.timeout)[1]:
+                raise TimeoutError
+            data = data[os.write(self.writer, data):]
+
+
 class Qmp:
     REPLY_SECONDS = 120.0  # One answer, also of a QEMU that waits for its disk.
     GRACE_SECONDS = 5.0  # After the deadline, for a last question or `quit`.
 
-    def __init__(self, path: Path, deadline: float, process: subprocess.Popen | None = None):
+    def __init__(self, path: Path | QmpPipes, deadline: float, process: subprocess.Popen | None = None):
         self.deadline = deadline
         self.socket = self.connect(path, deadline, process)
         self.buffer = b""
@@ -102,6 +131,8 @@ class Qmp:
 
     @staticmethod
     def connect(path, deadline, process):
+        if isinstance(path, QmpPipes):
+            return path
         while True:
             if process is not None and process.poll() is not None:
                 output = (process.stdout.read() if process.stdout else b"").decode(errors="replace").strip()

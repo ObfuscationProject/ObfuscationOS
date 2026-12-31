@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "../../../lib/image/image.h"
+#include "../../../lib/media/media.h"
 #include "files.h"
 
 #include <errno.h>
@@ -49,6 +50,11 @@ int files_probe(const char* path)
         if (!total && image_probe(bytes, used))
         {
             result = FILES_PICTURE;
+            break;
+        }
+        if (!total && media_probe(fd))
+        {
+            result = FILES_MUSIC;
             break;
         }
         total += used;

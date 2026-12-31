@@ -45,7 +45,7 @@ def main():
         subprocess.run([model], check=True, timeout=10)
         entries = {"wlterm": desktop.TERMINAL_MAIN, "wledit": desktop.EDITOR_MAIN, "wlfiles": desktop.FILES_MAIN,
                    "wlshot": desktop.SHOT_MAIN,
-                   "wlviewer": desktop.VIEWER_MAIN,
+                   "wlviewer": desktop.VIEWER_MAIN, "wlmusic": desktop.MUSIC_MAIN,
                    "wllogs": desktop.LOGS_MAIN, "wlsettings": desktop.PREFS_MAIN, "wltasks": desktop.TASKS_MAIN,
                    "wlabout": desktop.ABOUT_MAIN, "wlinstall": desktop.SETUP / "main.c",
                    "wlcalc": desktop.CALC_MAIN, "wlpkg": desktop.PKG_MAIN,

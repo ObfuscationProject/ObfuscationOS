@@ -1,0 +1,5 @@
+# Launcher entry (docs/plans/DESKTOP_CONTRACT.md).
+ID=music
+EXEC=/bin/wlmusic
+NAME_KEY=music
+ORDER=82

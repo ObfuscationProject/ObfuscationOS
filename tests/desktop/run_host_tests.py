@@ -33,6 +33,8 @@ tests and the reference renderer with the host compilers
              durable save), Ctrl+Q; reopen and compare; open the CJK sample
              through Ctrl+O; every frame replayed by the reference;
   viewer     image format and mutation tests, controls and reference frames
+  music      audio formats, conversion and mutation tests, the queue, the
+             window and gapless playback into a model mixer;
   ime        unit tests of the pinyin engine (tests/desktop/ime_tests.c), then
              wlime with the editor and the terminal in one session: a sentence
              composed in the editor with its candidate window at the caret, a
@@ -1218,6 +1220,8 @@ def main() -> int:
         run([str(tools["bin"] / "logs_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "viewer_tests"), str(tools["fonts"]), str(tools["share"] / "desktop-apps/ridge.ppm")], log, cwd=out)
         run([sys.executable, str(ROOT / "tests/desktop/image_tests.py"), str(tools["bin"] / "image_tests")], log, cwd=out)
+        run([sys.executable, str(ROOT / "tests/desktop/media_tests.py"), str(tools["bin"] / "media_tests")], log, cwd=out)
+        run([str(tools["bin"] / "music_tests"), str(tools["fonts"])], log, cwd=out)
         programs = repaint_programs.APPLICATIONS
         if native:
             scratch = out / "shell"

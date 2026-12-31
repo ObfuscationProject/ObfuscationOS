@@ -910,12 +910,7 @@ static void opened(void* context, int start_error)
         int result = app->io.open ? app->io.open(app->io.context, r->from) : r->error;
         if (result == ENOTSUP)
         {
-            snprintf(
-                message,
-                sizeof(message),
-                "%s",
-                gui_text("Neither text nor a supported picture", "不是文本或支持的图片")
-            );
+            snprintf(message, sizeof(message), "%s", gui_text("Unsupported file type", "不支持此文件类型"));
         }
         else if (result > 0)
         {
@@ -944,6 +939,7 @@ static void opened(void* context, int start_error)
                 message,
                 sizeof(message),
                 result == FILES_PICTURE ? gui_text("Opened picture %s", "已打开图片 %s")
+                : result == FILES_MUSIC ? gui_text("Opened %s in Music", "已在音乐中打开 %s")
                 : result == FILES_LOGS  ? gui_text("Opened %s in Logs", "已在日志中打开 %s")
                                         : gui_text("Opened %s in the editor", "已在编辑器中打开 %s"),
                 r->name

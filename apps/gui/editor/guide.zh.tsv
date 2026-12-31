@@ -57,7 +57,7 @@ Settings > Network saves for all users. Leave IPv4 blank for DHCP or include /pr
 IPv6 Auto and On accept router advertisements. Check Status after saving.	IPv6 自动或开启时接收路由通告。保存后检查状态。
 8 / Sound	8 / 声音
 In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.	设置中选声音、总音量。用 -5%、+5%、静音切换和测试声音。
-The release launcher starts without sound.	发行版启动脚本默认无声。
+In Music use Ctrl+O to add a folder, Space to play or pause and Left or Right to seek.	在音乐中按 Ctrl+O 添加文件夹，Space 播放或暂停，左右键快退或快进。
 9 / Keyboard and languages	9 / 键盘与语言
 In Settings > Language, Auto follows the system. Reopen apps.	设置中语言选自动跟随系统。重开应用生效。
 Ctrl+Space toggles pinyin. Type nihao. Space accepts the highlight. Keys 1-7 choose words.	Ctrl+Space 切换拼音。输入 nihao。Space 选高亮项或按 1-7 选词。

@@ -162,6 +162,11 @@ shortcuts. The end of Help lists the current bindings.
 - **Calculator** accepts expressions. Try `0.1+0.2` and press Enter.
 - **Picture Viewer** opens pictures. Scroll to zoom. Press F to fit.
   R turns the view without changing the file.
+- **Music** plays WAV, FLAC, Ogg Vorbis and MP3 on the native desktop.
+  Open a track in Files or press Ctrl+O in Music, type a folder path
+  and press Enter. Use Up and Down to choose a track and Enter to play.
+  Space pauses or resumes. Page Up and Page Down switch tracks. Left
+  and Right seek five seconds. Use - and + to adjust Music's volume.
 - **Screenshot** on native windows saves PNG files in your Pictures
   folder. Choose **Whole screen**, **Active window** or **Rectangle**,
   then **Capture**. For a rectangle, drag in the preview and save it.
@@ -340,7 +345,7 @@ Wait for shutdown. Closing the QEMU window cuts power.
 | Setup stopped | Resume with the same name and password. For an unfinished disk installation see [installer recovery](INSTALLING.md#if-something-goes-wrong). |
 | No network | Check the launcher for an offline message. Wait for DHCP. Check **Status** and try `ip addr` and `ip route` in Terminal if installed. |
 | Wrong time | Check **Settings → System → Date and time**. **Sync now** needs a configured time server. With a reachable server use `admin sntp SERVER`. The initial clock can be wrong on ppc and loongarch64. See [Change the time zone](#change-the-time-zone). |
-| No sound | The release launcher starts without a sound device. On a native build with playback, check **Settings → Sound** and try **Test sound**. |
+| No sound | The launcher falls back to silence if QEMU cannot use host audio. On RISC-V set `OK_OFFLINE=1` before starting for sound. Check **Settings → Sound** and try **Test sound**. |
 | An app hangs or closes | Let saves finish. Check the name in **Task Manager** before **End task**. Use **Force end** only if you can lose the work. After a crash try **Open again** and check the saved file. |
 | A stick is missing or busy | Check boot attachment and format. Close programs using the drive. Refresh Disks. If unmount fails, keep the drive connected. |
 | A package change was interrupted | Use **Repair** if offered. If startup allows only the serial login, log in as the administrator, run `pkg recover` and check the result before rebooting. |

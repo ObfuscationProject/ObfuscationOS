@@ -71,7 +71,7 @@ per component, six tab-separated fields: id, kind, name zh, name en, plain
 zh, plain en. For an `app` the name fields are its fun name and the plain
 fields its plain name; for a `platform` or `reserved` entry the name fields
 are the proper name and the plain fields its description. A plain-only
-`app` (the desktop or Disks) repeats its plain name in the name fields, so it reads
+`app` (the desktop, Disks or Music) repeats its plain name in the name fields, so it reads
 the same in both modes; the parser needs no special case. okgui reads it
 (`gui_display_name`, `gui_display_name_as`, `gui_display_description`,
 `gui_name_kind_of`; lib/gui/names.c). The panel and launcher
@@ -156,6 +156,7 @@ language and names.
 | calc | app | 计算器 / Calculator | 鸡算器 / CalcYouLater | 鸡 (chicken) sounds like 计 in 计算器. “Calc you later” plays on “catch you later”. |
 | screenshot | app | 截图 / Screenshot | 截胡 / Screen Snatch | 截胡 means snatching a win in mahjong and shares 截 with 截图. Screen Snatch plays on grabbing a screen. |
 | viewer | app | 图片查看器 / Picture Viewer | 图谋不轨 / Picture Fewer | 图 (picture) starts 图谋不轨 (up to no good). “Fewer” rhymes with “Viewer” and promises fewer pictures. |
+| music | app | 音乐 / Music | none (plain only) | |
 | logs | app | 日志 / Logs | 小呓 / Sleeptalk | 呓, talking in one's sleep: what the system mutters while it runs; "Sleeptalk" likewise. |
 | statusbar | app | 状态栏 / Status Bar | 装态栏 / Status Bluff | 状态栏 with 装, "to pretend"; "Status Bluff" for Status Bar. |
 | greeter | app | 欢迎 / Welcome | 哄迎 / Welcon | 欢迎 (welcome) with 哄, the coaxing of 哄蒙; "Welcon" = welcome + con. |
@@ -166,7 +167,7 @@ through the joke.
 
 ## Window titles and checks
 
-wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlabout, wlviewer, wlpkg, wldisks, wltasks, wlinstall and wlsettings set their window titles from
+wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlabout, wlviewer, wlmusic, wlpkg, wldisks, wltasks, wlinstall and wlsettings set their window titles from
 the registry (the terminal also draws it in its header). The fonts cover
 every registry character (tools/build_desktop.py adds them to the CJK
 subset; a name outside GB 2312 needs no other step). Tests:

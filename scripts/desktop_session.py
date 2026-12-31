@@ -503,7 +503,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(-?\d+)$", body)
             result = int(m.group(4))
             if marker == "OK_FILES" and not result:
-                result = {"view": -1, "logs": -5}.get(m.group(1), 0)
+                result = {"view": -1, "logs": -5, "play": -6}.get(m.group(1), 0)
             lines.append(f"op {result}")
             io.append({"op": m.group(1), "path": bytes.fromhex(m.group(2)).decode(errors="replace"),
                        "to": "" if m.group(3) == "-" else bytes.fromhex(m.group(3)).decode(errors="replace"),

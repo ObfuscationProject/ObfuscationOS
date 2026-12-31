@@ -67,7 +67,7 @@ Use
 - Click Desktop on the left of the panel. Open Help for the handbook.
   Page Up and Page Down move through the launcher. It includes Terminal,
   Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-  Picture Viewer, Disks, Package Manager and About.
+  Picture Viewer, Music, Disks, Package Manager and About.
 - Ctrl+Space switches pinyin input on and off.
 - Ctrl+C and Ctrl+V copy and paste; in the terminal, with Shift as well.
 - `admin COMMAND` in the terminal runs a command as the administrator, `admin`
@@ -108,8 +108,12 @@ Known limits
   give it. Other devices, and real computers, are not supported yet.
 - A program you start can do all that you can: read your files, and read what
   you type in a terminal, the administrator's password included.
-- The launchers start without a sound device. Expect no web browser,
-  printing or graphics acceleration.
+- Open WAV, FLAC, MP3 or Ogg Vorbis in Files. In Music use Ctrl+O to add
+  a folder, Space to pause and Left or Right to seek.
+- The launchers use Virtio sound when available and fall back to silence
+  when no host audio backend starts. On rv32 and rv64 the network uses
+  the last device slot. Set OK_OFFLINE=1 before starting for sound there.
+- Expect no web browser, printing or graphics acceleration.
 - The display starts at 1024x768. See Display in Settings for available sizes.
 - The network is IPv4 and IPv6 over QEMU's own network. Without QEMU user
   networking the machine starts offline.
