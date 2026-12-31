@@ -396,7 +396,7 @@ class ProfileTests(unittest.TestCase):
             work.mkdir()
             app_build.clean_environment()
             source = sdk_port.unpack(port, root, work) / "main.c"
-            sdk = dict(toolchain=dict(linux_target="x86_64-linux-musl"), mode="debug", cxx=None)
+            sdk = dict(toolchain=dict(linux_target="x86_64-linux-musl"), arch="x86_64", mode="debug", cxx=None)
             env = sdk_port.Builder(root, sdk, {}, work).env
             self.assertEqual(source.stat().st_mtime, int(env["SOURCE_DATE_EPOCH"]))
             self.assertEqual(env["TZ"], "UTC0")
@@ -445,7 +445,7 @@ class ProfileTests(unittest.TestCase):
             tree = sdk_port.unpack(dict(port, skip_symlinks=["sample-1/README"]), root, work)
             self.assertEqual([path.name for path in tree.iterdir()], ["README.md"])
 
-            sdk = dict(toolchain=dict(linux_target="x86_64-linux-musl"), mode="debug", cxx=None)
+            sdk = dict(toolchain=dict(linux_target="x86_64-linux-musl"), arch="x86_64", mode="debug", cxx=None)
             builder = sdk_port.Builder(root, sdk, {}, work)
             write(root / app_sdk.USR / "share/licenses/musl/COPYRIGHT", "notice")
             project = dict(name="demo", version="1", exports=["demo"], system="recipe", summary="sample")

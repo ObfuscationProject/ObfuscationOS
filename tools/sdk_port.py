@@ -66,6 +66,7 @@ class Builder:
         self.sdk_root = root
         self.out = out
         self.inputs = {}
+        self.arch, self.mode = sdk["arch"], sdk["mode"]
         self.linux_target = sdk["toolchain"]["linux_target"]
         self.flags = ["-std=gnu11", "-O2", "-ffunction-sections", "-fdata-sections"]
         if sdk["mode"] == "debug":
