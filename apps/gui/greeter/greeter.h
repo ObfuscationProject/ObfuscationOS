@@ -75,6 +75,8 @@ typedef struct gr_app
     int caps;
     unsigned session; /* lock: the session to open */
     char users[GR_MAX_USERS][SC_NAME];
+    unsigned uid[GR_MAX_USERS], pending_uid[GR_MAX_USERS];
+    gui_locale (*language)(unsigned uid, int last, gui_locale fallback);
     int user_count, user, pending_users;
     char snapshot[GR_MAX_USERS][SC_NAME];
     int retry_users, loading, refresh_in, editing, watched;

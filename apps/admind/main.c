@@ -13,6 +13,7 @@
 #include "../init/native_control_client.h"
 #include "../lib/child_events.h"
 #include "../lib/startup.h"
+#include "../logging/logging.h"
 #include "../login/lock.h"
 #include "../login/store.h"
 #include "../login/system_users.h"
@@ -419,6 +420,73 @@ static const char* forward_control(const char* control)
     return error;
 }
 
+_Static_assert(AD_LOG_MAX == LG_LIMIT, "one generation of the service log");
+
+static int log_directory(int parent, const char* name, int private)
+{
+    int dir = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (dir >= 0
+        && (fstat(dir, &st) || !S_ISDIR(st.st_mode) || st.st_uid || st.st_gid || (st.st_mode & 07022)
+            || (private && (st.st_mode & 07777) != 0700)))
+    {
+        close(dir);
+        return -1;
+    }
+    return dir;
+}
+
+static void log_snapshot(int client, int previous)
+{
+    static char reply[AD_LOG_HEADER + AD_LOG_MAX] = "LOG1";
+    int var = log_directory(AT_FDCWD, "/var", 0);
+    int dir = var < 0 ? -1 : log_directory(var, "log", 1);
+    int fd =
+        dir < 0 ? -1 : openat(dir, previous ? LG_PREVIOUS : LG_CURRENT, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (dir >= 0)
+    {
+        close(dir);
+    }
+    if (var >= 0)
+    {
+        close(var);
+    }
+    struct stat st;
+    int valid = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && !st.st_uid && !st.st_gid
+                && (st.st_mode & 07777) == 0600 && st.st_nlink == 1 && st.st_size >= 0 && st.st_size <= AD_LOG_MAX;
+    size_t used = 0;
+    while (valid && used < (size_t)st.st_size)
+    {
+        ssize_t n = read(fd, reply + AD_LOG_HEADER + used, (size_t)st.st_size - used);
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n <= 0)
+        {
+            valid = 0;
+            break;
+        }
+        used += (size_t)n;
+    }
+    if (fd >= 0)
+    {
+        close(fd);
+    }
+    uint64_t now;
+    if (valid && !st_clock(&now))
+    {
+        reply[4] = (char)(used >> 8);
+        reply[5] = (char)used;
+        (void)st_send_all(client, reply, AD_LOG_HEADER + used, now + REQUEST_MS);
+    }
+    else
+    {
+        answer(client, AD_ERROR, 0, "log");
+    }
+    ok_password_clear(reply + AD_LOG_HEADER, used);
+}
+
 static void serve(int fd, uint32_t uid)
 {
     static char bytes[AD_BYTES];
@@ -469,7 +537,17 @@ static void serve(int fd, uint32_t uid)
     {
         /* Authentication can outlast the requesting window. */
         char extra;
-        const char* error = st_receive(fd, &extra, 1) < 0 && errno == EAGAIN ? forward_control(command) : "failed";
+        if (st_receive(fd, &extra, 1) >= 0 || errno != EAGAIN)
+        {
+            answer(fd, AD_ERROR, 0, "failed");
+            return;
+        }
+        if (!strcmp(command, AD_LOG_CURRENT) || !strcmp(command, AD_LOG_PREVIOUS))
+        {
+            log_snapshot(fd, !strcmp(command, AD_LOG_PREVIOUS));
+            return;
+        }
+        const char* error = forward_control(command);
         answer(fd, error ? AD_ERROR : AD_OK, 0, error);
         return;
     }

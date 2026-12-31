@@ -25,6 +25,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* CONTROL with either exact selector returns "LOG1", a two-byte
+ * big-endian count, then that many bytes, or a normal ERROR line. */
+#define AD_LOG_CURRENT "LOG CURRENT"
+#define AD_LOG_PREVIOUS "LOG PREVIOUS"
+#define AD_LOG_MAX 8192u
+#define AD_LOG_HEADER 6u
+
 #ifndef AD_PATH
 #define AD_PATH "/run/admin.sock"
 #endif

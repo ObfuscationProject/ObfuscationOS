@@ -45,7 +45,19 @@ static void linked_document(void)
     gui_document_close(doc);
     assert(!gui_document_open(&doc, "link", 32, &data, &length));
     free(data);
+    assert(!chmod(".", 0700));
     assert(!link("note", "other"));
+    assert(!gui_document_save(doc, "link", "longer", 6));
+    assert(!gui_read_file("other", 32, &data, &length) && !strcmp(data, "longer"));
+    free(data);
+    assert(!gui_document_save(doc, "link", "ok", 2));
+    assert(!gui_document_changed(doc, "link"));
+    assert(!chmod(".", 0770));
+    assert(gui_document_save(doc, "link", "lost", 4) == EMLINK);
+    assert(!chmod(".", 0700));
+    assert(!gui_read_file("other", 32, &data, &length) && !strcmp(data, "ok"));
+    free(data);
+    assert(!stat("note", &status) && status.st_nlink == 2);
     assert(!unlink("link") && !symlink("other", "link"));
     assert(gui_document_save(doc, "link", "lost", 4) == ESTALE);
     assert(!unlink("link") && !symlink("note", "link"));
@@ -66,7 +78,9 @@ static void linked_document(void)
 
 int main(void)
 {
+    assert(!mkdir("linked-documents", 0700) && !chdir("linked-documents"));
     linked_document();
+    assert(!chdir("..") && !rmdir("linked-documents"));
     char name[] = "document-XXXXXX";
     int fd = mkstemp(name);
     assert(fd >= 0);

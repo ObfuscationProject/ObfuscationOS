@@ -513,9 +513,20 @@ static void test_save_from_text(gui_fontset* fonts)
         assert(!gui_read_file("original", 32, &text, &length) && !strcmp(text, named ? "aa" : "a"));
         free(text);
         assert(access("unwanted", F_OK) && errno == ENOENT);
+        if (!named)
+        {
+            assert(!link("original", "alias"));
+        }
     }
+    editor_disk_changed(&ed);
+    editor_undo(&ed);
+    assert(ed.dirty && !strcmp(ed.data, "a"));
+    char* other;
+    size_t size;
+    assert(!gui_read_file("alias", 32, &other, &size) && !strcmp(other, "aa"));
+    free(other);
     editor_free(&ed);
-    assert(!unlink("original"));
+    assert(!unlink("alias") && !unlink("original"));
 }
 
 static void test_refused_save_as(gui_fontset* fonts)

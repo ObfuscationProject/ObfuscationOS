@@ -702,8 +702,8 @@ def ordinary_account(g: Guest) -> None:
     wait(r"oksh> ", "an administrator's program in the background")
 
 
-def log_out(g: Guest) -> None:
-    login = r"mode=login message=none .*users=3 .* locale=0 style=0 wallpaper=0 "
+def log_out(g: Guest, locale: int) -> None:
+    login = rf"mode=login message=none .*users=3 .* locale={locale} style=0 wallpaper=0 "
     ended = r"^OK_SESSIOND event=ended id=\d+ leader=\d+ runtime="
     before, ends = g.count(login), g.count(ended)
     gate.power(g, 1, "log out", True)
@@ -727,7 +727,7 @@ def log_in(g: Guest, name: str, password: str, session: int) -> None:
 
 
 def ordinary(g: Guest) -> dict:
-    log_out(g)
+    log_out(g, 1)
     g.screen("login", {"greeter": (0, 0)}, [f"users {','.join(USERS)}", "dots 0 0"])
     log_in(g, ORDINARY, RESET, 2)
     started(g, "terminal", "OK_TERM")
@@ -758,7 +758,7 @@ def ordinary(g: Guest) -> dict:
 
 
 def again(g: Guest) -> None:
-    log_out(g)
+    log_out(g, 0)
     log_in(g, USER, CHANGED, 3)
     g.powered_off()
 
@@ -798,7 +798,7 @@ def recovery(g: Guest) -> None:
 def second_boot(g: Guest) -> dict:
     ready = g.expect(r"^OK_GREETER ready output=(\d+)x(\d+)", "the greeter")
     g.mode = (int(ready.group(1)), int(ready.group(2)))
-    g.expect(r"mode=login message=none .*users=3 .* locale=0 style=0 wallpaper=0 ", "the login screen")
+    g.expect(r"mode=login message=none .*users=3 .* locale=1 style=0 wallpaper=0 ", "the login screen")
     g.use_tablet()
     log_in(g, USER, CHANGED, 1)
     g.loaded = 0

@@ -215,8 +215,9 @@ console switches to the login prompt automatically.
 
 Language, wallpaper and the style of the programs' names are in Settings and
 hold for your account. The lock screen follows those choices. The login
-screen uses the system settings. Change its language with
-`admin desktop-settings locale zh` (or `en`).
+screen starts in the language of the last desktop. Selecting a user
+switches to that user's language. The fallback is the system language,
+set with `admin desktop-settings locale zh` (or `en`).
 
 On watched folders, Files updates the list as other programs work, and
 Picture Viewer shows a replacement picture automatically. Text Editor
@@ -262,7 +263,7 @@ Use 1-128 printable ASCII characters. Ctrl+U clears the field.
 
 If asked, choose Use DHCP or Skip network.
 
-Later select your name, type your password and choose Log in or Unlock.
+Select your name. Type your password to log in or unlock.
 
 2 / Desktop
 
@@ -395,7 +396,7 @@ IPv6 Auto and On accept router advertisements. Check Status after saving.
 
 In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.
 
-In Music use Ctrl+O to add a folder, Space to play or pause and Left or Right to seek.
+Music: Ctrl+O adds a folder, Space plays or pauses, Left or Right seeks.
 
 9 / Keyboard and languages
 
@@ -434,7 +435,9 @@ requests End task. Ctrl+P stops or continues a task.
 Ctrl+S opens Services. Tab to Start or Stop. Give the administrator
 password if asked. Esc returns.
 
-Wait for saves. Verify the name before End task.
+Logs: Ctrl+U opens the system log (admin password).
+
+Save first. Check the name before End task.
 
 Use Force end last. It risks data loss.
 

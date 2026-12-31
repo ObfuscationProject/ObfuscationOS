@@ -213,7 +213,7 @@ static int login_choose_password(
 }
 
 /* 0, LOGIN_ENROLLED_ELSEWHERE, or -1. */
-static int login_enroll(struct ok_account_store* store, uint32_t epoch)
+static int login_enroll(struct ok_account_store* store, struct ok_users_store* users, uint32_t epoch)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     struct ok_account next = {.state = OK_ACCOUNT_ACTIVE};
@@ -269,7 +269,17 @@ static int login_enroll(struct ok_account_store* store, uint32_t epoch)
     }
     /* Commit also compares the database with the one observed before the
      * prompts. */
-    result = ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_account_store_commit(store, &next) < 0 ? -1 : 0;
+    struct ok_account_store now = {.directory = -1};
+    result = -1;
+    if (!ok_account_lock(&lock, LOGIN_LOCK_MS) && !ok_account_store_open(&now))
+    {
+        /* A graphical enrollment can have been interrupted during the prompt. */
+        if (now.account.state == OK_ACCOUNT_UNCONFIGURED && !ok_login_discard_first(users))
+        {
+            result = ok_account_store_commit(store, &next) < 0 ? -1 : 0;
+        }
+        (void)ok_account_store_close(&now);
+    }
 done:
     ok_account_unlock(&lock);
     ok_password_clear(&next, sizeof(next));
@@ -368,8 +378,19 @@ static int login_add_user(struct ok_users_store* users, uint32_t epoch)
     }
     /* A complete protected ADD is durable before the first home mutation. */
     if (!users->ready || !users->recovering || users->recovery_kind != OK_USERS_ADD
-        || users->change_index >= users->users.count
-        || ok_login_home_prepare(&users->users.entries[users->change_index]) < 0 || ok_users_store_recover(users) < 0)
+        || users->change_index >= users->users.count)
+    {
+        goto done;
+    }
+    if (ok_login_home_prepare(&users->users.entries[users->change_index]) < 0)
+    {
+        if (!ok_login_home_discard(&prepared))
+        {
+            (void)ok_users_store_cancel_add(users);
+        }
+        goto done;
+    }
+    if (ok_users_store_recover(users) < 0)
     {
         goto done;
     }
@@ -494,7 +515,9 @@ static int login_authenticate(
         int administrator = name_status == OK_LOGIN_INPUT_OK && name_size == strlen(store->account.name)
                             && !memcmp(name, store->account.name, name_size);
         int matched = name_status == OK_LOGIN_INPUT_OK && usable && verified == 1 && (administrator || selected >= 0);
-        if (selected >= 0 && (command == 2 || store->recovering || store->account.state != OK_ACCOUNT_ACTIVE || adding))
+        if (selected >= 0
+            && (command == 2 || store->recovering || store->account.state != OK_ACCOUNT_ACTIVE
+                || (adding && (command || users->change_index == (uint32_t)selected))))
         {
             matched = 0;
         }
@@ -555,7 +578,15 @@ static int login_authenticate(
                     goto done;
                 }
             }
-            else if (ok_login_home_prepare(addition) < 0 || ok_users_store_recover(users) < 0)
+            else if (ok_login_home_prepare(addition) < 0)
+            {
+                if (errno != ENOSPC || ok_login_home_confirm_absent(addition) || ok_users_store_cancel_add(users))
+                {
+                    goto done;
+                }
+                command = 3;
+            }
+            else if (ok_users_store_recover(users) < 0)
             {
                 goto done;
             }
@@ -744,7 +775,7 @@ int main(int argc, char** argv, char** environment)
     STARTUP("login", "ready");
     if (store.account.state == OK_ACCOUNT_UNCONFIGURED)
     {
-        int enrolled = login_enroll(&store, epoch);
+        int enrolled = login_enroll(&store, &users, epoch);
         if (enrolled == LOGIN_ENROLLED_ELSEWHERE)
         {
             /* The console's service starts the login again. */

@@ -402,7 +402,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wlshot": builder.link("wlshot", shot + shot_core, toolkit, system),
         "wlmusic": builder.link("wlmusic", music + music_core, toolkit, system),
         "wlviewer": builder.link("wlviewer", viewer + viewer_core, toolkit, system),
-        "wllogs": builder.link("wllogs", logs + logs_core, toolkit, system),
+        "wllogs": builder.link("wllogs", logs + logs_core + password_client, toolkit, system),
         "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
     }
     programs.update({
@@ -495,7 +495,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         task_test = builder.objects("task-client", [ROOT / "tests/desktop/task_client_tests.c"], app_flags)
         programs["task_client_tests"] = builder.link("task_client_tests", task_test + tasks_core + password_client, toolkit, system)
         log_test = builder.objects("log-client", [ROOT / "tests/desktop/logs_client_tests.c"], app_flags)
-        programs["logs_client_tests"] = builder.link("logs_client_tests", log_test + logs_core, toolkit, system)
+        programs["logs_client_tests"] = builder.link("logs_client_tests", log_test + logs_core + password_client, toolkit, system)
         shell_test = builder.objects("desktop-client", [ROOT / "tests/desktop/desktop_client_tests.c"], app_flags)
         programs["desktop_client_tests"] = builder.link(
             "desktop_client_tests", shell_test + shell_core + desktop[1:], toolkit, system)
@@ -515,7 +515,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         for name, objects in (("wldisks", disk_gui + media + kit), ("wlterm", terminal + terminal_core), ("wledit", editor + editor_core),
                               ("wlshot", shot + shot_core), ("wlabout", about + kit + image + probe),
                               ("wlinstall", installer),
-                              ("wlfiles", files + files_core), ("wllogs", logs + logs_core),
+                              ("wlfiles", files + files_core), ("wllogs", logs + logs_core + password_client),
                               ("wlviewer", viewer + viewer_core), ("wlmusic", music + music_core),
                               ("wlsettings", prefs + prefs_core), ("wltasks", tasks + tasks_core),
                               ("wlcalc", calc + calc_core), ("wlpkg", pkg),

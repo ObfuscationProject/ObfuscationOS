@@ -644,6 +644,14 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   target directory. It leaves the links intact and reports a conflict
   on redirection. A file created by someone else after opening a new
   document also causes a conflict. Reload to accept a changed destination.
+  For a document with multiple hard links, the editor locks the directory
+  and inode, then syncs a private `.okedit-backup-INODE` and its directory
+  before writing the shared inode. The file and its directory must belong
+  to the caller and disallow group and other writes. Failure before that
+  write leaves the text untouched. A write or sync failure triggers rollback.
+  If recovery cannot be confirmed, keep the backup and use Save As.
+  Readers can observe intermediate writes. Noncooperating writers are
+  outside these locks.
   Settings and learned words refuse final symbolic links.
   A failed Save to the current path invalidates the clean undo position
   until a successful save or open. Publication may already have succeeded.
@@ -1027,7 +1035,10 @@ nonblocking and check the open descriptor. Only the two kernel log paths
 admit streams. An idle FIFO or terminal cannot hold up a document load,
 a copy or the log viewer. The system log
 is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
-decoded to sequence, time, PID and payload.
+decoded to sequence, time, PID and payload. On the current and previous
+system log, Ctrl+U asks for the administrator password to read one
+[snapshot](ADMIN.md). Follow pauses. Each new privileged read needs
+another password. Replay omits password input and private frame digests.
 
 Ctrl+F or **Find** opens Find and Filter together. Ctrl+L focuses Filter.
 Filter keeps only displayed lines containing its text. Find searches

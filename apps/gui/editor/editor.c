@@ -1949,6 +1949,19 @@ static void loaded(void* context, int start_error)
         apply_input(ed);
         return;
     }
+    /* A shared inode reports our own write too. Keep undo and selection
+     * when the reload verified the same bytes. */
+    if (reload && !ed->dirty && !ed->foreign && ed->length == length && (!length || !memcmp(ed->data, data, length)))
+    {
+        gui_document_close(ed->target);
+        ed->target = ed->request.target;
+        free(data);
+        free(ed->request.code.tags);
+        free(ed->request.index);
+        update_status(ed);
+        apply_input(ed);
+        return;
+    }
     if (ed->path[0] && strcmp(ed->path, copy))
     {
         editor_remember(ed);
@@ -2469,6 +2482,20 @@ static void saved(void* context, int start_error)
             ed->dirty ? gui_text("Earlier version written. %lu bytes", "已写入较早的版本。%lu 字节")
                       : gui_text("Saved (probably). %lu bytes", "已保存（大概）。%lu 字节"),
             (unsigned long)ed->request.length
+        );
+    }
+    else if (error == EMLINK || error == ENOTRECOVERABLE)
+    {
+        snprintf(
+            message,
+            sizeof(message),
+            "%s",
+            error == EMLINK
+                ? gui_text("Hard links: cannot save safely. Use Save As.", "硬链接文件无法安全保存，请另存为。")
+                : gui_text(
+                      "Write failed. Keep .okedit-backup-*, use Save As.",
+                      "写入失败。请保留 .okedit-backup-* 并另存为。"
+                  )
         );
     }
     else if (error == ESTALE || error == EEXIST)

@@ -282,8 +282,8 @@ static void check_disk(struct app* app)
     }
     unsigned changes = app->changes;
     app->changes = 0;
-    /* Own saves publish a new inode already pinned by the worker. Writes to
-     * the displayed name still count on filesystems with coarse timestamps. */
+    /* Check even our own in-place writes. A second writer may share the
+     * same size and timestamp on filesystems with coarse timestamps. */
     if (changes && ed->target && ((changes & IN_MODIFY) || gui_document_changed(ed->target, ed->path)))
     {
         gui_report("OK_EDIT ev=%u refresh\n", ++app->events);

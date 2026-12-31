@@ -95,6 +95,10 @@ void gr_begin(gr_app* app, int lock, unsigned session, const char* user, const c
         enter(app, GR_LOCK, GR_NOTHING);
         return;
     }
+    if (app->language)
+    {
+        gui_names_configure(app->system_style, app->language(0, 1, app->system_locale));
+    }
     enter(app, GR_STARTING, GR_NOTHING);
     ask(app, SC_USERS);
 }
@@ -231,6 +235,7 @@ static void apply_users(gr_app* app)
     }
     app->user = selected;
     app->user_count = app->pending_users;
+    memcpy(app->uid, app->pending_uid, sizeof(app->uid));
     memcpy(app->users, app->snapshot, (size_t)app->user_count * SC_NAME);
     enum gr_message message = app->enrollment_error;
     if (app->first_start && app->user_count == 1 && !strcmp(app->users[0], "root"))
@@ -273,6 +278,7 @@ void gr_reply(gr_app* app, const struct sc_reply* reply)
             if (reply->kind == SC_USER && app->pending_users >= 0 && app->pending_users < GR_MAX_USERS
                 && (reply->uid == 0) == (app->pending_users == 0))
             {
+                app->pending_uid[app->pending_users] = reply->uid;
                 memcpy(app->snapshot[app->pending_users++], reply->text, SC_NAME);
             }
             else if (reply->kind == SC_END)
@@ -462,11 +468,34 @@ static void switch_enrollment(gui_widget* widget, int index, void* user)
     enter(app, app->mode == GR_LOGIN ? GR_ENROLL : GR_LOGIN, GR_NOTHING);
 }
 
+static void select_user(gr_app* app, int index)
+{
+    if (app->user != index)
+    {
+        app->user = index;
+        clear_secrets(app);
+        app->message = GR_NOTHING;
+    }
+    if (app->language && index >= 0 && index < app->user_count)
+    {
+        gui_locale previous = gui_names_locale();
+        gui_locale chosen = app->language(app->uid[index], 0, app->system_locale);
+        if (chosen != previous)
+        {
+            gui_names_configure(gui_names_style(), chosen);
+            if (layout(app, 1))
+            {
+                gui_names_configure(gui_names_style(), previous);
+            }
+        }
+    }
+}
+
 static void choose_user(gui_widget* widget, int index, void* user)
 {
     (void)widget;
     gr_app* app = user;
-    app->user = index;
+    select_user(app, index);
     gui_focus(&app->ui, app->secret_field);
 }
 
@@ -943,9 +972,7 @@ static void sync_fields(gr_app* app)
     }
     if (app->user_list && app->user_list->selected != app->user)
     {
-        app->user = app->user_list->selected;
-        gui_secret_clear(&app->secret);
-        app->message = GR_NOTHING;
+        select_user(app, app->user_list->selected);
     }
 }
 
@@ -1187,6 +1214,13 @@ static const char* message_text(const gr_app* app)
         case GR_NO_SERVICE:
             return gui_text("The session service does not answer.", "会话服务没有回应。");
         case GR_REFUSED:
+            if (app->mode == GR_ENROLL)
+            {
+                return gui_text(
+                    "Cannot create account. Check free space and retry.",
+                    "无法创建账户。请检查剩余空间后重试。"
+                );
+            }
             return gui_text("The session service refused this.", "会话服务拒绝了这个请求。");
         case GR_BAD_NAME:
             return gui_text(

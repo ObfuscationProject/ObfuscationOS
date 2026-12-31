@@ -104,6 +104,15 @@ class StageRootfsModeTests(unittest.TestCase):
         for name in ('services.conf', 'services-login.conf'):
             self.assertNotIn(b'mountctl', (ROOT / 'config' / name).read_bytes())
 
+    def test_desktop_prepares_mount_points_before_the_volume_fills(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "etc").mkdir()
+            stage.stage_desktop_session(out, ROOT, None)
+            for name in ("sys", "proc"):
+                self.assertEqual((out / name).stat().st_mode, 0o40755)
+                self.assertFalse(list((out / name).iterdir()))
+
     def test_desktop_follows_system_zone(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)

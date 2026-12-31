@@ -52,13 +52,14 @@ Publication follows home completion. A root-owned 0700 directory or an already e
 can resume this step; unrelated objects fail closed. The convenience `add` API
 requires the caller to have already prepared and persisted the home.
 
-If a full filesystem prevents home creation, enter `:canceladd` at the
-console login prompt and authenticate the administrator. Under the writer
-lock, login revalidates the exact pending addition and predecessor, verifies
-that the home is absent and syncs `/home`. It rechecks the transaction before
-removing `.users.next` and syncing `/etc`. The published registry stays in
-place. Any existing object, including a partially prepared home, prevents
-cancellation. Ordinary administrator login still tries to finish the addition.
+A failed home creation during an ADD rolls back the new, empty directory
+and the matching staging record under the writer lock. Cleanup checks
+the exact principal, directory mode and owner. It never recurses.
+Previously published users can still sign in during an interrupted ADD.
+An administrator login finishes a pending addition. If the disk is full
+and the home is durably absent, login drops the pending addition instead.
+The console command `:canceladd` remains available for an administrator
+to withdraw an addition whose home has never been created.
 
 Both files must be root:root, mode 0600, regular, single-link files beneath
 checked root-owned directories. Symlinks, FIFOs and wrong metadata fail.
@@ -161,8 +162,12 @@ interruption after staging.
 The first start at the graphical login makes the administrator `root` and one
 ordinary user with one password; the console's own enrollment ("Create the
 first administrator") makes the administrator alone, under a name of choice.
-If the machine stops after publishing `root` but before staging the first user,
-the greeter offers **Create account** alongside root login. The current root
+Graphical setup stages the first user and syncs the home before selecting
+root. A failed setup with no selected administrator leaves the form
+available. The next enrollment, graphical or console, first reclaims
+any interrupted single ADD and its empty home. After root selection
+an interrupted publication can be completed by signing in as root.
+For a machine with root alone, the greeter offers **Create account** alongside root login. The current root
 password authorizes that first addition and becomes the new user's initial
 password. A published registry or a pending change prevents a new addition
 through this path. Log in as root to complete an already staged ADD.
@@ -176,8 +181,7 @@ through the setup helper.
 
 The login interface exposes `:useradd` for administrator-authenticated creation
 and `:passwd` for the selected account's password rotation. Ordinary sessions
-remain unavailable during administrator activation/recovery or a staged ADD.
-A staged ROTATE can be published only by authenticating its selected new
+require active administrator credentials. A staged ROTATE can be published only by authenticating its selected new
 credentials; unrelated successful logins leave it pending. The UID allocator
 starts at 1000 and skips all registry and configured service UID/GID values.
 The home helper keeps `/home` root-owned, upgrades a legacy 0700 parent to 0755,

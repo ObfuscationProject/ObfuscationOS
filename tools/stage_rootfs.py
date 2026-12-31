@@ -236,6 +236,10 @@ def stage_desktop_session(out: Path, project: Path, stand_in: Path | None) -> No
     """The graphical service graph's device policy, and with a stand-in the
     programs scripts/test_desktop_services.py runs in the session's place."""
     if not stand_in:
+        # An exhausted desktop volume must still boot to the account form.
+        for name in ("sys", "proc"):
+            (out / name).mkdir()
+            (out / name).chmod(0o755)
         stage_time_zone(out)
     policy = out / "etc/devd.conf"
     policy.write_bytes((project / "config/devd-desktop.conf").read_bytes())

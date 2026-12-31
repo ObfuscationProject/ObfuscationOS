@@ -21,12 +21,16 @@
  *   OK_LOGS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../../admind/protocol.h"
+#include "../../passwd/client.h"
 #include "filejob.h"
 #include "gui.h"
 #include "logs.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -50,6 +54,9 @@ struct app
     unsigned events, drawn_events;
     int drawn_source, drawn_lines;
     int interval, ticks;
+    struct pw_call auth;
+    uint64_t deadline;
+    unsigned char response[AD_LOG_HEADER + AD_LOG_MAX + 1];
 };
 
 static int fail(const char* step)
@@ -152,7 +159,7 @@ static void real_failed(void* context, const char* step, int error)
 
 static void follow_timer(struct app* app)
 {
-    int ticks = !app->logs.follow ? 0 : app->logs.error ? app->logs.pause : 1;
+    int ticks = app->logs.checking ? 1 : !app->logs.follow ? 0 : app->logs.error ? app->logs.pause : 1;
     if (ticks != app->ticks)
     {
         app->ticks = ticks;
@@ -181,13 +188,68 @@ static void after_event(struct app* app)
 static void report_completion(void* user)
 {
     struct app* app = user;
-    report_log(&app->logs.request);
+    if (!app->logs.private)
+    {
+        report_log(&app->logs.request);
+    }
     gui_report("OK_LOGS ev=%u complete\n", ++app->events);
+}
+
+static int authenticate(void* context, int previous, const gui_secret* secret)
+{
+    struct app* app = context;
+    if (pw_control(&app->auth, previous ? AD_LOG_PREVIOUS : AD_LOG_CURRENT, secret) != PW_WAITING)
+    {
+        return -1;
+    }
+    if (gui_window_watch(app->window, app->auth.fd, POLLIN))
+    {
+        close(app->auth.fd);
+        app->auth.fd = -1;
+        return -1;
+    }
+    app->deadline = gui_now_ms() + PW_TIMEOUT_MS;
+    return 0;
+}
+
+static void end_snapshot(struct app* app, int complete)
+{
+    unsigned char* b = app->response;
+    size_t n = app->auth.used;
+    static const char denied[] = "OKADMIN1 ERROR code=denied\n";
+    int valid = complete && n >= AD_LOG_HEADER && n <= AD_LOG_HEADER + AD_LOG_MAX && !memcmp(b, "LOG1", 4)
+                && n == AD_LOG_HEADER + 256u * b[4] + b[5];
+    gui_window_unwatch(app->window, app->auth.fd);
+    close(app->auth.fd);
+    app->auth.fd = -1;
+    logs_snapshot(
+        &app->logs,
+        valid ? (char*)b + AD_LOG_HEADER : NULL,
+        valid ? n - AD_LOG_HEADER : 0,
+        n == sizeof(denied) - 1 && !memcmp(b, denied, n)
+    );
+    gui_wipe(b, sizeof(app->response));
+    gui_report("OK_LOGS snapshot=%s\n", valid ? "read" : "failed");
+    after_event(app);
 }
 
 static void ready(void* user, int fd, short events)
 {
     struct app* app = user;
+    if (app->logs.checking && fd == app->auth.fd)
+    {
+        size_t left = sizeof(app->response) - app->auth.used;
+        ssize_t n = recv(fd, app->response + app->auth.used, left, 0);
+        if (n > 0)
+        {
+            app->auth.used += (size_t)n;
+        }
+        else if (!n || (errno != EINTR && errno != EAGAIN))
+        {
+            end_snapshot(app, !n);
+        }
+        return;
+    }
     if (gui_file_finished(&app->job, fd, events))
     {
         gui_io_complete(app->logs.io.queue, app->job.work);
@@ -198,13 +260,16 @@ static void ready(void* user, int fd, short events)
 static void key(void* user, const gui_key* key_event)
 {
     struct app* app = user;
-    gui_report(
-        "OK_LOGS ev=%u key=%u mods=%u pressed=%d\n",
-        ++app->events,
-        key_event->code,
-        key_event->mods,
-        key_event->pressed
-    );
+    if (!app->logs.private)
+    {
+        gui_report(
+            "OK_LOGS ev=%u key=%u mods=%u pressed=%d\n",
+            ++app->events,
+            key_event->code,
+            key_event->mods,
+            key_event->pressed
+        );
+    }
     logs_key(&app->logs, key_event);
     after_event(app);
 }
@@ -215,6 +280,10 @@ static void focus(void* user, int focused)
     if (focused == app->chrome.focused)
     {
         return;
+    }
+    if (!focused)
+    {
+        logs_cancel(&app->logs);
     }
     app->chrome.focused = focused;
     gui_window_redraw(app->window);
@@ -260,7 +329,14 @@ static int text_state(void* user, gui_text_state* out)
 static void text_edit(void* user, const gui_text_edit* edit)
 {
     struct app* app = user;
-    gui_report_text("OK_LOGS", ++app->events, edit);
+    if (app->logs.password->visible || app->logs.checking)
+    {
+        return;
+    }
+    if (!app->logs.private)
+    {
+        gui_report_text("OK_LOGS", ++app->events, edit);
+    }
     logs_text_edit(&app->logs, edit);
     after_event(app);
 }
@@ -275,7 +351,7 @@ static int copy_text(void* user, const char* text, size_t length)
 static void paste(void* user, const char* text, size_t length, int error)
 {
     struct app* app = user;
-    if (error)
+    if (error || app->logs.password->visible || app->logs.checking)
     {
         app->logs.ui.paste_target = -1;
         return;
@@ -284,15 +360,18 @@ static void paste(void* user, const char* text, size_t length, int error)
     {
         length = gui_cluster_floor(text, length, GUI_ENTRY_LIMIT);
     }
-    char* hex = hex_of(text, length);
-    gui_report(
-        "OK_LOGS ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
-        ++app->events,
-        hex && length ? hex : "-",
-        (unsigned long)length,
-        gui_fnv1a(text, length)
-    );
-    free(hex);
+    if (!app->logs.private)
+    {
+        char* hex = hex_of(text, length);
+        gui_report(
+            "OK_LOGS ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
+            ++app->events,
+            hex && length ? hex : "-",
+            (unsigned long)length,
+            gui_fnv1a(text, length)
+        );
+        free(hex);
+    }
     logs_paste(&app->logs, text, length);
     after_event(app);
 }
@@ -308,6 +387,14 @@ static void wheel(void* user, int x, int y, int steps)
 static void timer(void* user)
 {
     struct app* app = user;
+    if (app->logs.checking)
+    {
+        if (gui_now_ms() >= app->deadline)
+        {
+            end_snapshot(app, 0);
+        }
+        return;
+    }
     if (!app->logs.follow || app->logs.pending)
     {
         return;
@@ -338,6 +425,11 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct app* app = user;
+    if (app->logs.private)
+    {
+        gui_report("OK_LOGS private-frame=%u digest=-\n", frame);
+        return;
+    }
     gui_report(
         "OK_LOGS frame=%u events=%u source=%d lines=%d focus=%d digest=0x%08x\n",
         frame,
@@ -413,6 +505,8 @@ int main(int argc, char** argv)
         errno = ENOMEM;
         return fail("init");
     }
+    app.logs.authenticate = authenticate;
+    app.auth.fd = -1;
     char listed[LOGS_MAX_SOURCES * (2 * LOGS_PATH_MAX + 1)] = "";
     for (int index = 0; index < file_count; ++index)
     {
@@ -480,6 +574,10 @@ int main(int argc, char** argv)
     if (status && !ended)
     {
         fail("dispatch");
+    }
+    if (app.auth.fd >= 0)
+    {
+        close(app.auth.fd);
     }
     gui_file_stop(&app.job);
     gui_window_close(app.window);

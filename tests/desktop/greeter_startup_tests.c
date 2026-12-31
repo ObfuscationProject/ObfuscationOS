@@ -83,6 +83,11 @@ static void send_reply(int fd, const char* reply)
     assert(write(fd, reply, strlen(reply)) == (ssize_t)strlen(reply));
 }
 
+static gui_locale language(unsigned uid, int last, gui_locale fallback)
+{
+    return last || uid == 1000 ? GUI_LOCALE_ZH : fallback;
+}
+
 static void check(gui_font_data* fonts, const char* snapshot, int lock, enum gr_mode expected)
 {
     static struct greeter g;
@@ -99,6 +104,10 @@ static void check(gui_font_data* fonts, const char* snapshot, int lock, enum gr_
         send_reply(users_writer, snapshot);
     }
     assert(!gr_init(&g.app, fonts, 1024, 768, 0));
+    if (expected == GR_LOGIN)
+    {
+        g.app.language = language;
+    }
     gr_begin(&g.app, 0, 0, NULL, NULL);
     first_tick(&g);
     assert(requests == 2);
@@ -137,6 +146,17 @@ static void check(gui_font_data* fonts, const char* snapshot, int lock, enum gr_
     presented(&g, 3, 0);
     if (expected == GR_LOGIN)
     {
+        assert(gui_names_locale() == GUI_LOCALE_ZH);
+        if (g.app.user_count == 2)
+        {
+            gui_focus(&g.app.ui, g.app.user_list);
+            g.app.secret.length = 1;
+            gr_key(&g.app, &(gui_key){.sym = GUI_KEY_UP, .pressed = 1});
+            assert(!g.app.secret.length && gui_names_locale() == GUI_LOCALE_EN);
+            gr_key(&g.app, &(gui_key){.sym = GUI_KEY_DOWN, .pressed = 1});
+            assert(gui_names_locale() == GUI_LOCALE_ZH);
+            gui_focus(&g.app.ui, g.app.secret_field);
+        }
         g.app.secret.bytes[0] = 'x';
         g.app.secret.length = 1;
         gr_key(&g.app, &(gui_key){.sym = GUI_KEY_ENTER, .pressed = 1});
@@ -170,6 +190,8 @@ int main(int argc, char** argv)
     gui_font_data* fonts = gui_font_data_load(argv[1]);
     assert(fonts);
     check(fonts, "END\n", 0, GR_ENROLL);
+    check(fonts, "USER uid=0 name=root\nUSER uid=1000 name=bob\nEND\n", 0, GR_LOGIN);
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
     check(fonts, "USER uid=0 name=root\nEND\n", 0, GR_LOGIN);
     check(fonts, "USER uid=0 name=root\n", 0, GR_STARTING);
     check(fonts, "END\n", 1, GR_LOCK);

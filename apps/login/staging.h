@@ -99,16 +99,23 @@ static int stage_record(
     {
         goto done;
     }
-    if (close(descriptor) < 0 || renameat(directory, draft, directory, staging) < 0
-        || ok_sync_persistent(directory) < 0)
+    if (close(descriptor) < 0 || renameat(directory, draft, directory, staging) < 0)
     {
-        return uncertain;
+        descriptor = -1;
+        goto done;
     }
-    return 0;
+    return ok_sync_persistent(directory) < 0 ? uncertain : 0;
 done:
 {
     int saved = errno;
-    close(descriptor);
+    if (descriptor >= 0)
+    {
+        close(descriptor);
+    }
+    if (saved == ENOSPC)
+    {
+        (void)discard_draft(directory, draft);
+    }
     errno = saved;
     return uncertain;
 }

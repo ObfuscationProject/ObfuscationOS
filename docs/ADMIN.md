@@ -143,6 +143,16 @@ chain (`devd`, `seatd`, `sessiond`, `compositor`) and the recovery console
 the desktop service graph. This keeps a way to restart services available.
 START and the root console's direct `service-ctl` interface are unchanged.
 
+Logs uses `OKADMIN1 CONTROL secret=HEX LOG CURRENT` or
+`OKADMIN1 CONTROL secret=HEX LOG PREVIOUS` with one final newline.
+Each request authenticates separately. Only UID 0 can use `-`.
+The worker accepts no path, offset, count or extra argument. It opens
+`/var/log/system.log` or `/var/log/system.prev` without following links,
+checks protected root-owned directories (0700 for log) and requires a
+single-link regular root:root file of mode 0600 and size 0–8192.
+Success returns the four bytes `LOG1`, a two-byte big-endian length and
+exactly that many bytes. Failure returns the standard error line.
+
 Keep the connection open for the reply. An explicit refusal reports
 failure. A lost or invalid reply after submission can leave the outcome
 unknown (`ERROR code=uncertain`). Check the current state before retrying.
@@ -156,8 +166,6 @@ unknown (`ERROR code=uncertain`). Check the current state before retrying.
   commands and no time during which the password is remembered.
 - Only the desktop's image has it. Elsewhere log in as the administrator on the
   console.
-- Logs shows an ordinary user that the system log is the administrator's.
-  `admin cat /var/log/system.log` prints its records as they are stored.
 - Programs with windows cannot be started with it: the session's display belongs
   to the ordinary user.
 - A hidden prompt *inside* an administrator's shell is not recognised as one by the

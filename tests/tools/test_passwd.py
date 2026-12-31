@@ -97,6 +97,41 @@ class PasswordWorker(unittest.TestCase):
         self.put(self.admin, self.administrator.replace(bytes(range(32)).hex().encode(), verifier(b"abc").hex().encode()))
         self.request(1000, b"CONTROL secret=616263 OK_INIT_CONTROL 1 STOP admind", "required", "protected")
 
+    def test_bounded_log_snapshots(self):
+        log = self.root / "var/log"
+        log.mkdir(parents=True, mode=0o700)
+        current = log / "system.log"
+        previous = log / "system.prev"
+        self.put(current, b"x" * 8192)
+        self.put(previous, b"old")
+        prefix = b"CONTROL secret=- LOG "
+        for target in (b"", b"CURRENT ", b"CURRENT /etc/accounts.db", b"../users.db",
+                       b"PREVIOUS.2", b"CURRENT 8193", b"current"):
+            self.request(0, prefix + target, "failed")
+        self.request(1000, prefix + b"CURRENT", "invalid")
+        self.request(0, prefix + b"CURRENT", "failed", "closed")
+        self.put(self.admin, self.administrator.replace(bytes(range(32)).hex().encode(), verifier(b"abc").hex().encode()))
+        self.request(1000, b"CONTROL secret=61 LOG CURRENT", "denied")
+        for which, path in ((b"CURRENT", current), (b"PREVIOUS", previous)):
+            data = path.read_bytes()
+            reply = subprocess.run([self.worker, "1000", ""], cwd=self.root, check=True, capture_output=True,
+                                   input=b"OKADMIN1 CONTROL secret=616263 LOG " + which + b"\n", timeout=30)
+            self.assertEqual(reply.stdout, b"OK_ADMIN event=authenticate uid=1000 result=ok\nLOG1"
+                             + len(data).to_bytes(2, "big") + data)
+        self.put(current, b"x" * 8193)
+        self.request(0, prefix + b"CURRENT", "log")
+        current.unlink()
+        current.symlink_to(previous)
+        self.request(0, prefix + b"CURRENT", "log")
+        current.unlink()
+        os.link(previous, current)
+        self.request(0, prefix + b"PREVIOUS", "log")
+        current.unlink()
+        os.mkfifo(current)
+        self.request(0, prefix + b"CURRENT", "log")
+        previous.chmod(0o644)
+        self.request(0, prefix + b"PREVIOUS", "log")
+
     def test_abandoned_control(self):
         self.request(0, b"CONTROL secret=- OK_INIT_CONTROL 1 STOP timed", "failed", "closed")
 

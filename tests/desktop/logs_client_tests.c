@@ -35,8 +35,24 @@ int main(int argc, char** argv)
     static struct app app;
     logs_io io = {.size = real_size, .read = real_read, .failed = real_failed, .context = &app};
     assert(fonts && !logs_init(&app.logs, fonts, NULL, &io, 600, 420 + GUI_CONTENT_Y));
-    /* Said once in the program's log, however long the window stays open. */
     const int missing = logs_add_file(&app.logs, "/no/such/log");
+    logs_select(&app.logs, 1);
+    gui_key unlock_key = {.pressed = 1, .mods = GUI_MOD_CTRL, .sym = GUI_KEY_CHAR, .utf8 = "u"};
+    logs_key(&app.logs, &unlock_key);
+    assert(app.logs.password->visible && !app.logs.follow && app.logs.private);
+    logs_key(&app.logs, &(gui_key){.pressed = 1, .sym = GUI_KEY_CHAR, .utf8 = "a"});
+    assert(app.logs.secret.length == 1);
+    logs_cancel(&app.logs);
+    assert(!app.logs.secret.length && !app.logs.password->visible);
+    logs_snapshot(&app.logs, "example\n", 8, 0);
+    assert(app.logs.line_count == 1 && !strcmp(app.logs.lines[0], "example"));
+    logs_select(&app.logs, missing);
+    logs_key(&app.logs, &unlock_key);
+    assert(!app.logs.password->visible && !app.logs.line_count);
+    app.logs.follow = 1;
+    messages = 0;
+    app.logs.error = 0;
+    /* Said once in the program's log, however long the window stays open. */
     app.interval = 700;
     logs_select(&app.logs, missing);
     follow_timer(&app);

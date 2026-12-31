@@ -160,6 +160,7 @@ their own scope. Check the implementation before relying on an old limit.
 - [Interactive shell and editor](qualification/INTERACTIVE_TOOLS.md)
 - [Journalled bootstrap metadata](qualification/JOURNALLED_BOOTSTRAP_METADATA.md)
 - [Keyboard use of every program](qualification/KEYBOARD_USE.md)
+- [Daily desktop checks](qualification/DAILY_LIMITS.md)
 - [Kernel SDK31 consumer boundary](qualification/KERNEL_SDK31.md)
 - [Kernel SDK32 designated init contract](qualification/KERNEL_SDK32_INIT.md)
 - [Kernel SDK33 designated init contract](qualification/KERNEL_SDK33_INIT.md)

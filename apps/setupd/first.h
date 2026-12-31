@@ -57,6 +57,7 @@ static inline unsigned setup_save(int directory, const struct setup_request* r, 
     int failed = text_emit(fd, &t) || fchmod(fd, 0644) || persist(fd);
     if (close(fd) || failed || renameat(directory, temp, directory, "settings.conf"))
     {
+        (void)unlinkat(directory, temp, 0);
         return SAVE_FAILED;
     }
     if (r->step == 4 && r->network && unlinkat(directory, "offline", 0) && errno != ENOENT)

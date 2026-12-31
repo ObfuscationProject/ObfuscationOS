@@ -15,7 +15,8 @@
 
 static int overlap, stalled;
 static int foreign, ownership_error, owners, change_mode;
-static ino_t owned;
+static ino_t owned, linked;
+static int failed_syncs;
 static int old_kernel; /* no rename that refuses an occupied name */
 static const char *taken, *newer;
 
@@ -108,6 +109,13 @@ int __real_fsync(int fd);
 
 int __wrap_fsync(int fd)
 {
+    struct stat target;
+    if (failed_syncs && !fstat(fd, &target) && target.st_ino == linked)
+    {
+        --failed_syncs;
+        errno = ENOSPC;
+        return -1;
+    }
     if (change_mode)
     {
         assert(!chmod("note", 0400));
@@ -140,8 +148,39 @@ int __wrap_fsync(int fd)
     return __real_fsync(fd);
 }
 
+static void linked_failure(void)
+{
+    assert(!mkdir("documents", 0700) && !chdir("documents"));
+    put("original", "precious");
+    assert(!link("original", "alias"));
+    struct stat st;
+    assert(!stat("alias", &st));
+    linked = st.st_ino;
+    char backup[64];
+    snprintf(backup, sizeof(backup), ".okedit-backup-%llu", (unsigned long long)linked);
+    gui_document* doc = NULL;
+    char* data;
+    size_t length;
+    assert(!gui_document_open(&doc, "alias", 32, &data, &length));
+    free(data);
+    failed_syncs = 1;
+    assert(gui_document_save(doc, "alias", "new", 3) == ENOSPC);
+    expect("original", "precious");
+    assert(access(backup, F_OK) && errno == ENOENT);
+    failed_syncs = 2;
+    assert(gui_document_save(doc, "alias", "new", 3) == ENOTRECOVERABLE);
+    expect(backup, "precious");
+    assert(!stat(backup, &st) && (st.st_mode & 0777) == 0600);
+    assert(gui_document_save(doc, "alias", "another", 7) != 0);
+    expect(backup, "precious");
+    gui_document_close(doc);
+    assert(!unlink("original") && !unlink("alias") && !unlink(backup));
+    assert(!chdir("..") && !rmdir("documents"));
+}
+
 int main(void)
 {
+    linked_failure();
     char occupied[80];
     snprintf(occupied, sizeof(occupied), ".g%06x00", (unsigned)getpid() & 0xffffff);
     int fd = open(occupied, O_WRONLY | O_CREAT | O_EXCL, 0600);

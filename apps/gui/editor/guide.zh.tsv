@@ -7,7 +7,7 @@ Reserved names include root, display, greeter and audio.	保留名为 root、dis
 Type your password twice. Choose Create account.	口令输两次，选创建账户。
 Use 1-128 printable ASCII characters. Ctrl+U clears the field.	口令用 1-128 个可打印 ASCII 字符。Ctrl+U 清空。
 If asked, choose Use DHCP or Skip network.	若询问网络，选使用 DHCP 或跳过网络配置。
-Later select your name, type your password and choose Log in or Unlock.	下次选用户名，输口令，选登录或解锁。
+Select your name. Type your password to log in or unlock.	选用户名切换语言，输口令登录或解锁。
 2 / Desktop	2 / 桌面
 Desktop lists apps. Page Down and Page Up turn pages. Use arrows and press Enter.	桌面列出应用。Page Down 和 Page Up 翻页。方向键选，Enter 启动。
 Panel buttons raise or minimise windows.	点面板按钮置前，再点最小化。
@@ -57,7 +57,7 @@ Settings > Network saves for all users. Leave IPv4 blank for DHCP or include /pr
 IPv6 Auto and On accept router advertisements. Check Status after saving.	IPv6 自动或开启时接收路由通告。保存后检查状态。
 8 / Sound	8 / 声音
 In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.	设置中选声音、总音量。用 -5%、+5%、静音切换和测试声音。
-In Music use Ctrl+O to add a folder, Space to play or pause and Left or Right to seek.	在音乐中按 Ctrl+O 添加文件夹，Space 播放或暂停，左右键快退或快进。
+Music: Ctrl+O adds a folder, Space plays or pauses, Left or Right seeks.	音乐：Ctrl+O 添加文件夹，Space 播放暂停，左右键移动进度。
 9 / Keyboard and languages	9 / 键盘与语言
 In Settings > Language, Auto follows the system. Reopen apps.	设置中语言选自动跟随系统。重开应用生效。
 Ctrl+Space toggles pinyin. Type nihao. Space accepts the highlight. Keys 1-7 choose words.	Ctrl+Space 切换拼音。输入 nihao。Space 选高亮项或按 1-7 选词。
@@ -72,7 +72,8 @@ Drag in preview and Save. See ~/Pictures for the PNG or choose Show in Files.	�
 11 / Stuck or closed apps	11 / 程序无响应或退出
 In Task Manager Ctrl+T toggles the tree, Ctrl+G cycles CPUs. Delete requests End task. Ctrl+P stops or continues a task.	任务管理器 Ctrl+T 切换树，Ctrl+G 切换处理器。Delete 请求结束任务，Ctrl+P 暂停或继续。
 Ctrl+S opens Services. Tab to Start or Stop. Give the administrator password if asked. Esc returns.	Ctrl+S 打开服务。Tab 到启动或停止，按提示输管理员口令。Esc 返回。
-Wait for saves. Verify the name before End task.	等保存完成，结束任务前核对程序名。
+Logs: Ctrl+U opens the system log (admin password).	日志：Ctrl+U 输管理员口令读系统日志。
+Save first. Check the name before End task.	等保存完成。结束任务前核对名称。
 Use Force end last. It risks data loss.	强制结束可能丢失工作，慎用。
 After crashes use Open again or restart from Desktop. Check saved work.	崩溃后选重新打开或从桌面重启。检查保存的文件。
 12 / Leaving safely	12 / 安全退出
@@ -84,5 +85,5 @@ Back up elsewhere. Only run trusted apps. They can read your files. Real hardwar
 No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.	登录、锁屏和 Wayland 上不能截图。Ctrl+Q 关闭帮助。
 14 / Disks	14 / 磁盘
 Plug in USB. Choose Open in the notice, or select a volume in Disks. Tab then press Enter.	插入 USB。在通知中选打开，或在磁盘中选择卷。Tab 选操作，按 Enter。
-Choose Mount. In Files use Ctrl+L for the path, e.g. /media/usb0. Close files and leave the folder. Unmount, select the disk and Eject. Wait for Done before unplugging.	选挂载，在文件管理器中用 Ctrl+L 输入路径，如 /media/usb0。关闭文件并退出目录。卸载后选磁盘并弹出。等已完成再拔。
+Choose Mount. In Files use Ctrl+L for the path, e.g. /media/usb0. Close files and leave the folder. Unmount, select the disk and Eject. Wait for Done before unplugging.	选挂载，在文件管理器中用 Ctrl+L 输入路径，如 /media/usb0。关闭文件并退出目录。卸载后选磁盘并弹出。完成后再拔。
 New table… replaces all partitions. Formatting erases one. Back up and check the disk before Erase data. Stay connected until done.	新建分区表…替换所有分区。格式化清空所选分区。先备份，核对磁盘再选擦除数据。完成前勿拔。

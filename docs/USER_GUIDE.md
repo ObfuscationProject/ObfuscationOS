@@ -107,6 +107,10 @@ lower left to change language. The release starts with a US keyboard layout.
 Create your account in the graphical window. The serial console can
 create an administrator alone. Leave its first prompt untouched.
 
+Login starts in the last desktop's language. Select an account to
+switch to its language. An account without a saved choice uses the
+system language. If setup runs out of space, free space and retry.
+
 After an installation you first choose language, US or UK keys, time zone
 and background. Use the arrow keys and Enter. F2 changes text size.
 These choices are separate from the ones on the live drive.
@@ -172,6 +176,8 @@ shortcuts. The end of Help lists the current bindings.
   then **Capture**. For a rectangle, drag in the preview and save it.
   Capture is unavailable at login, while locked and on Wayland.
 - **Logs**, **Task Manager** and **About** help identify problems.
+  In Logs select the current or previous system log and press Ctrl+U.
+  Enter the administrator password for one snapshot. Follow pauses.
   **Settings** changes the desktop. Reopen programs after a language
   change. This guide uses the plain program names.
 
@@ -218,6 +224,10 @@ Your home is `/home/NAME`, where `NAME` is your account name.
    a new tab. Type a few words. Press Ctrl+S, enter a filename in the
    path field and press Enter. Ctrl+Shift+S saves under another name.
    Wait for the save to finish. Text files can be up to 10 MiB.
+   Saving a file with several hard links updates all its names. If the
+   editor cannot protect the old text, use Ctrl+Shift+S with a new name.
+   After an interruption check for a hidden `.okedit-backup-` file
+   beside the document. Keep it until you have verified your text.
 2. Open **Files**. Alt+Home takes you home. Double-click a folder or
    file to open it. Backspace goes up. Ctrl+L lets you enter a path.
    Ctrl+H shows hidden names. Ctrl+R refreshes the list.

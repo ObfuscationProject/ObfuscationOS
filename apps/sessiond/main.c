@@ -254,6 +254,44 @@ static void event_begin(struct text_line* t, const char* name)
     text_add(t, name);
 }
 
+/* Only the checked session owner can supply a look. Publish exactly the
+ * language, never a path or other bytes supplied by the client. */
+static void login_word(int dir, const char* name, const char* word)
+{
+    static const char draft[] = ".login-language";
+    (void)unlinkat(dir, draft, 0);
+    int fd = openat(dir, draft, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+    {
+        return;
+    }
+    int failed = write(fd, word, 2) != 2 || fchmod(fd, 0644) || fsync(fd);
+    if (close(fd) || failed || renameat(dir, draft, dir, name))
+    {
+        (void)unlinkat(dir, draft, 0);
+    }
+}
+
+static void login_language(uint32_t uid, char locale)
+{
+    int dir = open("/etc/okgui", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (dir < 0)
+    {
+        return;
+    }
+    if (!fstat(dir, &st) && !st.st_uid && !st.st_gid && !(st.st_mode & 0022))
+    {
+        struct text_line name = {0};
+        text_u64(text_add(&name, "login-"), uid);
+        const char* word = locale == '1' ? "zh" : "en";
+        login_word(dir, name.bytes, word);
+        login_word(dir, "login-last", word);
+        (void)fsync(dir);
+    }
+    close(dir);
+}
+
 static void event_id(const char* name, uint32_t id)
 {
     struct text_line t;
@@ -2326,6 +2364,10 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             {
                 refuse(c, "busy");
                 return;
+            }
+            if (g->look[0] != m->text[0])
+            {
+                login_language(g->uid, m->text[0]);
             }
             memcpy(g->look, m->text, sizeof(g->look));
             answer(c, SS_OK, 0, 0);

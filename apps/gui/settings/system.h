@@ -205,6 +205,7 @@ static inline void inspect_system(enum prefs_page page, prefs_info* info)
         if (gui_local_time(&settings_clock, time(NULL), &local))
         {
             strftime(date, sizeof(date), "%Y-%m-%d %H:%M %z", &local);
+            gui_report("OK_PREFS local=%s\n", date);
         }
         struct ts_zone choice = settings_clock.choice;
         info->first = choice.city;

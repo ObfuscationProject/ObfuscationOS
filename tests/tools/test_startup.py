@@ -253,6 +253,7 @@ int main(void) {
             marks, bad = startup.parse(output.splitlines())
             self.assertFalse(bad)
             expected = [("ready", "enroll"), ("ready", "login"), ("login-submit", "-"),
+                        ("ready", "login"), ("login-submit", "-"),
                         ("ready", "login"), ("ready", "lock"), ("ready", "enroll")]
             self.assertEqual([(m.step, m.detail) for m in marks], expected if trace == "1" else [])
 
