@@ -16,10 +16,9 @@ Start
      macOS:           brew install qemu
      Windows:         https://www.qemu.org/download/#windows
    A distribution may supply an older one: check with @QEMU@ --version.
-2. Unpack the whole package into a new folder, not over an earlier release:
-   an old disk.img would start the old system. There is no upgrade of a disk;
-   keep the old folder and copy your documents. Open a terminal in the
-   extracted folder and run
+2. Unpack the whole package into a new folder. Keep the old folder intact.
+   If you have an alpha 2 disk, read "Upgrade" below before starting.
+   Open a terminal in the extracted folder and run
      Linux or macOS       sh ./start.sh
      Windows PowerShell   .\start.cmd
      Command Prompt       start.cmd
@@ -45,6 +44,22 @@ serial console, with a login of its own. disk.img is the machine's disk: what
 you do is kept there. Keep it writable and run only one instance per disk.
 For a temporary session put -snapshot first after the script name. Changes
 are discarded on exit. Unpack a fresh copy to start over.
+
+Upgrade
+-------
+
+Only for alpha 3 packages with SYSTEM.json and upgrade.pyz. On Linux use
+Python 3.10+, e2fsprogs and 600 MiB free. Check the ZIP checksum first.
+Shut down alpha 2. Copy its disk.img into this fresh folder as alpha2.img
+beside disk.img. Run sh ./start.sh. After an interruption run it again.
+Log in with your old password. Back up upgraded/disk.img and its kernel.bin.
+Keep the old folder for recovery. Check any .new files in /etc.
+
+仅适用于含 SYSTEM.json 和 upgrade.pyz 的 alpha 3 版本。请先校验压缩包。
+在 Linux 上安装 Python 3.10 或更高版本和 e2fsprogs，预留 600 MiB 空间。
+关闭 alpha 2，保留原文件夹。把旧 disk.img 复制到新解压的文件夹中，
+命名为 alpha2.img，与新 disk.img 并排。运行 sh ./start.sh。
+如遇中断，请再次运行。用原密码登录。请备份 upgraded 文件夹。
 
 Use
 ---

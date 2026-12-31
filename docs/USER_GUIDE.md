@@ -82,6 +82,24 @@ password. Keep private files off it.
    `-snapshot` immediately after the script name. Everything you change
    in that session disappears when you exit.
 
+### Move from alpha 2 to alpha 3
+
+Use a Linux host with Python 3.10 or newer, e2fsprogs and at least 600 MiB
+free after unpacking. This applies to the x86_64 release with `SYSTEM.json`
+and `upgrade.pyz`. Shut down the old machine and keep its whole folder.
+
+1. Check the new ZIP against the published checksum. Unpack into a fresh folder.
+2. Copy the old `disk.img` into the **new** folder as `alpha2.img`, alongside
+   the new `disk.img`. Keep both names.
+3. Run `sh ./start.sh` there. After an interruption run the same command
+   again. Log in with your old password and check a document and a package.
+
+The new working pair is in `upgraded/`. Keep using the new folder's launcher.
+Changed system settings under `/etc` may have a shipped copy ending in
+`.new`. Review it before merging. If startup fails, keep both folders and
+start the old machine from its original folder. It has no later edits
+from the new machine. See [upgrade and recovery](design/UPGRADE.md).
+
 ## First start and accounts
 
 The release opens **Create your account**. Use the button at the
@@ -280,8 +298,7 @@ In Terminal replace `NAME` with a package name.
 These commands update packages. For a new OS release, shut down first.
 Copy the old `disk.img` and `kernel.bin` together to a safe place. Unpack
 the new release in another folder. Keep its kernel and disk together.
-Your accounts and files stay on the old disk. There is no automatic
-migration here.
+For a supported pair follow [the import steps](#move-from-alpha-2-to-alpha-3).
 
 ## Language and Chinese input
 

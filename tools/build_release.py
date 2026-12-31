@@ -5,6 +5,7 @@
   sdk-record  bind a freshly exported SDK to its kernel revision
   seed        admit a Ports set and prepare the unsigned offline repository
   product     make the disk and record both image hashes (xmake rootfs-product)
+  baseline    record a checksum-verified alpha 2 ZIP for an upgrade
   package     one architecture's ZIP
   sources     recorded repositories and the pinned third-party sources
   sums        SHA256SUMS for the selected release set
@@ -29,6 +30,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 from qemu_desktop import desktop_command  # noqa: E402
 from mips64_softfp import PIN as SOFTFP_PIN  # noqa: E402
 import wayland_stage  # noqa: E402
+import upgrade  # noqa: E402
 import image_inputs  # noqa: E402
 import ports_set  # noqa: E402
 import release_records as records  # noqa: E402
@@ -38,6 +40,7 @@ from release_paths import check_paths  # noqa: E402
 from release_records import (ARCHES, EPOCH, PREFIX, SOFTFP, VERSION, checked, check_record, commit, digest,
                              encoded, pins, protocols, publishing, sha)
 
+UPGRADE_BASES = ROOT / "config/upgrade"
 REPOSITORIES = {"kernel": "https://github.com/ObfuscationProject/ObfuscationKernel",
                 "os": "https://github.com/ObfuscationProject/ObfuscationOS"}
 NOTICE = re.compile(r"(COPYING|COPYRIGHT|LICENSE)[^/]*")
@@ -193,8 +196,8 @@ def render(name: str, arch: str, **values: str) -> str:
     return re.sub(r"@([A-Z_]+)@", lambda match: values[match[1]], text)
 
 
-def start_sh(arch: str) -> str:
-    return render("start.sh.in", arch, ONLINE=shlex.join(machine(arch, True)[1:]),
+def start_sh(arch: str, system_pin: str = "-") -> str:
+    return render("start.sh.in", arch, SYSTEM_PIN=system_pin, ONLINE=shlex.join(machine(arch, True)[1:]),
                   OFFLINE=shlex.join(machine(arch, False)[1:]))
 
 
@@ -240,7 +243,49 @@ def package_notices(catalogue: dict, notices: dict) -> dict:
     return result
 
 
-def package_files(record: dict, notices: dict) -> dict:
+def baseline(args) -> Path:
+    """Pin the immutable tree and shipped defaults before an alpha 2 disk is used."""
+    data = args.zip.read_bytes()
+    if sha(data) != args.sha256:
+        raise ValueError("alpha 2 ZIP hash mismatch")
+    top = f"ObfuscationOS-{upgrade.OLD}-{args.arch}"
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        record = json.loads(archive.read(f"{top}/BUILD.json"))
+        disk = archive.read(f"{top}/disk.img")
+    if (record["version"] != upgrade.OLD or record["arch"] != args.arch or record["mode"] != "release"
+            or record["profile"] != "rootfs-product" or sha(disk) != record["images"]["disk.img"]):
+        raise ValueError("wrong alpha 2 product")
+    result = dict(upgrade.baseline(disk), arch=args.arch, zip_sha256=args.sha256)
+    out = args.out / f"{args.arch}.json"
+    with publishing(out) as temporary:
+        temporary.write_bytes(encoded(result))
+    return out
+
+
+def upgrade_base(record: dict) -> Path | None:
+    path = UPGRADE_BASES / (record["arch"] + ".json")
+    return path if record["version"] == upgrade.NEW and path.is_file() else None
+
+
+def upgrade_files(record: dict, disk: bytes) -> dict:
+    arch = record["arch"]
+    path = upgrade_base(record)
+    if not path:
+        return {}
+    base = json.loads(path.read_bytes())
+    if base["arch"] != arch or base["version"] != upgrade.OLD:
+        raise ValueError("wrong upgrade baseline")
+    system = upgrade.manifest(arch, base, record["images"], disk)
+    program = io.BytesIO()
+    with zipfile.ZipFile(program, "w") as bundle:
+        for name, source in (("__main__.py", "upgrade.py"), ("rootfs_policy.py", "rootfs_policy.py")):
+            content = (ROOT / "tools" / source).read_bytes()
+            check_paths(name, content, source=True)
+            bundle.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
+    return {"SYSTEM.json": system, "upgrade.pyz": program.getvalue()}
+
+
+def package_files(record: dict, notices: dict, disk: bytes = b"") -> dict:
     arch = record["arch"]
     check_qemu_version(arch, record.get("qemu_version"))
     catalogue = record["seed"]["sources"]["catalogue"]
@@ -256,9 +301,11 @@ def package_files(record: dict, notices: dict) -> dict:
     for reference in re.findall(r"LICENSES/([A-Za-z0-9._+/-]+)", listing):
         if not notices.get(reference, b"").strip():
             raise SystemExit(f"missing licence reference: LICENSES/{reference}")
-    return {"BUILD.json": encoded(record),
+    extra = upgrade_files(record, disk)
+    pin = sha(extra["SYSTEM.json"]) if extra else "-"
+    return {**extra, "BUILD.json": encoded(record),
             "README.txt": readme(arch, record["commits"], record["qemu_version"]).encode(),
-            "start.sh": start_sh(arch).encode(), "start.cmd": start_cmd(arch).encode(),
+            "start.sh": start_sh(arch, pin).encode(), "start.cmd": start_cmd(arch).encode(),
             "SOURCES.txt": listing.encode(),
             **{f"LICENSES/{name}": value for name, value in notices.items()}}
 
@@ -302,7 +349,7 @@ def verify_package(path: Path, record: dict, files: dict, paths=()) -> None:
 def package(args) -> Path:
     record, images, paths = checked(args)
     record["qemu_version"] = args.qemu_version
-    files = package_files(record, licences(args.archives, record["pins"], record.get("wayland_stage")))
+    files = package_files(record, licences(args.archives, record["pins"], record.get("wayland_stage")), images["disk.img"])
     out = args.out / f"{PREFIX}-{record['arch']}.zip"
     with publishing(out) as temporary:
         with zipfile.ZipFile(temporary, "x") as archive:
@@ -401,7 +448,15 @@ def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES, os_c
     verify_sources(source, source_files(commits, kernel_repo, archives, closure(r["pins"] for r in found),
                                         ports_repo, external), paths)
     for path, record in zip(files[1:], found):
-        verify_package(path, record, package_files(record, licences(archives, record["pins"], record.get("wayland_stage"))), paths)
+        disk = b""
+        if upgrade_base(record):
+            with zipfile.ZipFile(path) as archive:
+                disk = archive.read(f"{path.stem}/disk.img")
+            if sha(disk) != record["images"]["disk.img"]:
+                raise SystemExit(f"ZIP mismatch in {path.name}: disk.img")
+        members = package_files(record, licences(archives, record["pins"], record.get("wayland_stage")), disk)
+        del disk
+        verify_package(path, record, members, paths)
     out = directory / "SHA256SUMS"
     with publishing(out, replace=True) as temporary:
         temporary.write_text("".join(f"{digest(path)}  {path.name}\n" for path in sorted(files)))
@@ -438,6 +493,11 @@ def main() -> int:
     for command in (build, export, seed):
         command.add_argument("--arch", required=True, choices=ARCHES)
         command.add_argument("--sdk", type=Path, required=True)
+    base = commands.add_parser("baseline")
+    base.add_argument("--arch", required=True, choices=ARCHES)
+    base.add_argument("--zip", type=Path, required=True)
+    base.add_argument("--sha256", required=True)
+    base.add_argument("--out", type=Path, required=True)
     one = commands.add_parser("package")
     one.add_argument("--qemu-version", required=True, help="QEMU version used in qualification")
     source = commands.add_parser("sources")
@@ -466,7 +526,7 @@ def main() -> int:
             made = sums(args.out, args.kernel_repo, args.archives, sorted(set(args.arch or ARCHES)), args.os_commit, args.ports_repo)
         else:
             made = {"snapshot": snapshot, "sdk-record": records.sdk_record, "seed": ports_set.seed, "product": records.product,
-                    "package": package, "sources": sources}[args.command](args)
+                    "baseline": baseline, "package": package, "sources": sources}[args.command](args)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zipfile.BadZipFile, subprocess.CalledProcessError) as e:
         raise SystemExit(f"release failed: {e}") from e
     print(f"[release] {made} {made.stat().st_size} bytes")

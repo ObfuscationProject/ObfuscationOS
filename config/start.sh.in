@@ -22,6 +22,11 @@ esac
 if [ "$major" -lt @MAJOR@ ] || { [ "$major" -eq @MAJOR@ ] && [ "$minor" -lt @MINOR@ ]; }; then
     fail "QEMU is too old. Install QEMU @MIN@ or newer."
 fi
+if [ -e alpha2.img ] || [ -L alpha2.img ] || [ -e upgraded ] || [ -L upgraded ]; then
+    [ "@SYSTEM_PIN@" != - ] || fail "Upgrade unavailable for this release. 此版本不支持升级。"
+    python3 -IB upgrade.pyz @ARCH@ @SYSTEM_PIN@ || exit 1
+    cd upgraded || exit 1
+fi
 for image in kernel.bin disk.img; do
     [ -f "$image" ] && [ -r "$image" ] || fail "Cannot read $image. Unpack the whole package."
 done
