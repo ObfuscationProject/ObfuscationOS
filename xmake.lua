@@ -99,6 +99,11 @@ option("wired_nics")
     set_description("PCI Ethernet modules to include alongside virtio-net")
 option_end()
 
+option("linux_network_driver")
+    set_showmenu(true)
+    set_description("A driver package (.okdrv) from the liblinux repository for the boot archive, for a kernel built with --liblinux=y")
+option_end()
+
 option("virtio_polling")
     set_default(false)
     set_showmenu(true)

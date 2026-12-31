@@ -223,6 +223,14 @@ def net6_steps(peer):
     ]
 
 
+def domain_devices(arch: str, command: list[str]) -> list[str]:
+    """The NIC where the kernel's driver domain looks for it, with an interrupt line of its own."""
+    if arch == "aarch64":
+        return [*command, "-global", "virtio-mmio.force-legacy=false"]
+    places = {"virtio-net-pci": ",addr=0x8,romfile=", "virtio-rng-pci": ",addr=0x5"}
+    return [word + next((place for name, place in places.items() if word.startswith(name)), "") for word in command]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", choices=PROFILES, required=True)
@@ -241,8 +249,12 @@ def main() -> int:
     parser.add_argument("--renew", action="store_true", help="with --require-dhcp: a 30 s lease, renewed by netd -n 1")
     parser.add_argument("--supervised", action="store_true",
                         help="the fixture's PID1 supervises netd (xmake f --net_services_supervised=y)")
+    parser.add_argument("--linux-driver", action="store_true",
+                        help="the image carries a Linux driver package: the kernel's driver domain must own the link")
     parser.add_argument("--timeout", type=float, default=900.0)
     args = parser.parse_args()
+    if args.linux_driver and args.arch not in ("x86_64", "aarch64"):
+        raise SystemExit("the driver domain exists on x86_64 and aarch64")
     manifest_path = args.package / "manifest.json"
     for path in (args.qemu, args.kernel, args.rootfs, manifest_path):
         if not path.is_file():
@@ -289,6 +301,8 @@ def main() -> int:
         command = command_for(args.qemu.resolve(), args.arch, kernel, rootfs, "none",
                               native_profile=args.arch == "ppc")
         command += network_args(args.arch, backend.fileno())
+        if args.linux_driver:
+            command = domain_devices(args.arch, command)
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    pass_fds=(backend.fileno(),))
         backend.close()
@@ -391,11 +405,14 @@ def main() -> int:
                     process.wait()
             host.close()
     (args.output / "serial.log").write_bytes(bytes(serial))
+    if verdict == "pass" and args.linux_driver and b"OK_LIBLINUX net=attached" not in serial:
+        verdict = "domain-absent"
     netd_line = next((line for r in results if r["step"] in ("netd", "conflict-rebind") for line in r["output"].splitlines()
                       if line.startswith("netd: dhcp: ")), None)
     result = {"schema": 1, "scope": "qemu-device-execution", "architecture": args.arch, "verdict": verdict,
               "loss_percent": args.loss, "reorder_percent": args.reorder, "payload_sha256": peer.payload_sha256,
               "required_method": method, "net6": args.net6, "renew": args.renew, "supervised": args.supervised,
+              "linux_driver": args.linux_driver,
               "dhcp": netd_line, "steps": results, "markers": markers, "peer": peer.service_stats(),
               "fixture": manifest, "command": command, "inputs": inputs,
               "serial_sha256": digest(args.output / "serial.log")}
