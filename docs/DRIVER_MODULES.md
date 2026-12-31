@@ -196,8 +196,9 @@ It runs beside a network driver in a domain of its own. Linux programs find
 `/dev/dri/renderD128` and, as root, `/dev/dri/card0`. Its picture is one more
 display of seat0. `scripts/test_linux_graphics.py` runs a program on these
 files: buffers shared between processes, fences with timeouts and signals,
-many threads, and pictures shown as a display server does. With `--mesa=FILE` the card has 3D, and `mesa-check` of
-the Mesa package must draw with the host's graphics through virgl.
+many threads, and pictures shown as a display server does. With `--mesa=FILE`
+instead of the probe the card has 3D, and `mesa-check` of the Mesa package
+must draw with the host's graphics through virgl.
 
 ## Interfaces
 

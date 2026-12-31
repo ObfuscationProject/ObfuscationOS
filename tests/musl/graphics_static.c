@@ -5,10 +5,6 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -16,6 +12,11 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 struct version
 {
@@ -81,7 +82,8 @@ struct mode
 struct connector
 {
     uint64_t encoders, modes, properties, values;
-    uint32_t n_modes, n_properties, n_encoders, encoder, id, type, type_id, connection, mm_width, mm_height, subpixel, pad;
+    uint32_t n_modes, n_properties, n_encoders, encoder, id, type, type_id, connection, mm_width, mm_height, subpixel,
+        pad;
 };
 
 struct buffer
@@ -176,10 +178,14 @@ static uint32_t* dumb(int fd, struct dumb* d, unsigned width, unsigned height)
 
     *d = (struct dumb){.width = width, .height = height, .bits = 32};
     if (ioctl(fd, DUMB, d) || d->size < 4ull * width * height)
+    {
         return NULL;
+    }
     m.handle = d->handle;
     if (ioctl(fd, MAP, &m))
+    {
         return NULL;
+    }
     at = mmap(NULL, d->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)m.offset);
     return at == MAP_FAILED ? NULL : at;
 }
@@ -195,9 +201,13 @@ static void memory(void)
 
     CHECK(a);
     for (size_t i = 0; i < words; ++i)
+    {
         CHECK(!a[i]);
+    }
     for (size_t i = 0; i < words; ++i)
+    {
         a[i] = (uint32_t)i * 2654435761u;
+    }
     // As a descriptor it has the same memory, for another process and for another file of the card.
     share = (struct shared){.handle = d.handle, .flags = O_CLOEXEC | O_RDWR, .fd = -1};
     CHECK(!ioctl(card, TO_FD, &share) && share.fd > 2 && fcntl(share.fd, F_GETFD) == FD_CLOEXEC);
@@ -324,9 +334,13 @@ static void many(void)
     int status;
 
     for (unsigned i = 0; i < 6; ++i)
+    {
         CHECK(!pthread_create(&threads[i], NULL, works, (void*)(uintptr_t)(i * 1000)));
+    }
     for (unsigned i = 0; i < 6; ++i)
+    {
         CHECK(!pthread_join(threads[i], NULL));
+    }
     // Processes that leave everything behind.
     for (unsigned i = 0; i < 3; ++i)
     {
@@ -338,13 +352,17 @@ static void many(void)
             const int own = open("/dev/dri/card0", O_RDWR);
             uint32_t* at = own < 0 ? NULL : dumb(own, &d, 512, 512);
             if (!at)
+            {
                 _exit(1);
+            }
             at[0] = 1;
             _exit(0);
         }
     }
     for (unsigned i = 0; i < 3; ++i)
+    {
         CHECK(waitpid(children[i], &status, 0) == children[i] && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
 }
 
 /* What a display server does: its own picture, then another one with news when it is on the screen. */
@@ -361,8 +379,12 @@ static void screen(void)
     struct event e;
 
     CHECK(!ioctl(card, RESOURCES, &r) && r.n_crtcs && r.n_connectors);
-    r = (struct resources){.crtcs = (uintptr_t)&crtc_id, .connectors = (uintptr_t)&connector_id, .n_crtcs = 1,
-                           .n_connectors = 1};
+    r = (struct resources){
+        .crtcs = (uintptr_t)&crtc_id,
+        .connectors = (uintptr_t)&connector_id,
+        .n_crtcs = 1,
+        .n_connectors = 1
+    };
     CHECK(!ioctl(card, RESOURCES, &r) && crtc_id && connector_id);
     c.id = connector_id;
     CHECK(!ioctl(card, CONNECTOR, &c) && c.connection == 1 && c.n_modes && c.n_modes <= 64);
@@ -373,14 +395,24 @@ static void screen(void)
     {
         CHECK((at[i] = dumb(card, &d[i], width, height)));
         for (unsigned y = 0; y < height; ++y)
+        {
             for (unsigned x = 0; x < width; ++x)
+            {
                 at[i][y * d[i].pitch / 4 + x] = i ? 0xc8402a : 0x161a24;
+            }
+        }
     }
     first = (struct buffer){0, width, height, d[0].pitch, 32, 24, d[0].handle};
     second = (struct buffer){0, width, height, d[1].pitch, 32, 24, d[1].handle};
     CHECK(!ioctl(card, ADD_BUFFER, &first) && !ioctl(card, ADD_BUFFER, &second));
-    struct crtc set = {.connectors = (uintptr_t)&connector_id, .n_connectors = 1, .id = crtc_id, .buffer = first.id,
-                       .valid = 1, .mode = modes[0]};
+    struct crtc set = {
+        .connectors = (uintptr_t)&connector_id,
+        .n_connectors = 1,
+        .id = crtc_id,
+        .buffer = first.id,
+        .valid = 1,
+        .mode = modes[0]
+    };
     CHECK(!ioctl(card, SET_CRTC, &set));
     CHECK(poll(&wait, 1, 0) == 0);
     CHECK(!fcntl(card, F_SETFL, O_NONBLOCK));
@@ -395,7 +427,9 @@ static void screen(void)
     CHECK(!fcntl(card, F_SETFL, 0));
     CHECK(!ioctl(card, DROP_BUFFER, &first.id) && !ioctl(card, DROP_BUFFER, &second.id));
     for (unsigned i = 0; i < 2; ++i)
+    {
         CHECK(!munmap(at[i], d[i].size) && !ioctl(card, DROP_DUMB, &d[i].handle));
+    }
 }
 
 int main(void)

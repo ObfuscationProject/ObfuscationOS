@@ -10,9 +10,10 @@ It makes, maps and shares buffers between processes, waits for fences with
 timeouts, signals and SIGKILL, works from many threads at once and shows
 pictures as a display server does. Use --cpus 4 as well.
 
-With --mesa FILE the card has 3D (virtio-gpu-gl-pci), and FILE, mesa-check of
-the mesa package, must draw with the host's graphics through virgl. This opens
-a window on the host, since QEMU needs a display with OpenGL.
+With --mesa FILE in place of --probe the card has 3D (virtio-gpu-gl-pci), and
+FILE, mesa-check of the mesa package, must draw with the host's graphics through
+virgl. This opens a window on the host, since QEMU needs a display with OpenGL.
+The card may have no screen then, so the probe cannot run there.
 """
 from __future__ import annotations
 
@@ -34,17 +35,29 @@ DEVICE_3D = ("-device", "virtio-gpu-gl-pci,id=card")
 RENDERER = re.compile(rb"^GL_RENDERER=([^\r\n]*) (PASS|FAIL [^\r\n]*)\r?$", re.M)
 
 
+def judge_driver(output: bytes) -> str | None:
+    """What the kernel's own lines say against the driver, if anything."""
+    if LOADED not in output or b"OK_LIBLINUX graphics=attached" not in output:
+        return "the driver was not loaded"
+    if b"graphics_end=" in output or output.count(b"OK_LIBLINUX graphics=attached") != 1:
+        return "the driver ended"
+    violations = [int(count) for count in re.findall(rb"\bviolations=(\d+)", output)]
+    return f"lock violations {violations}" if any(violations) else None
+
+
 def judge_mesa(output: bytes) -> str | None:
     """What is wrong with the output of mesa-check, if anything."""
     drawn = RENDERER.search(output)
     if not drawn or drawn[2] != b"PASS":
         return drawn[0].decode() if drawn else "no answer"
-    return None if drawn[1].startswith(b"virgl") else f"the renderer is {drawn[1].decode()}"
+    if not drawn[1].startswith(b"virgl"):
+        return f"the renderer is {drawn[1].decode()}"
+    return judge_driver(output)
 
 
 def judge(output: bytes) -> str | None:
     """What is wrong with the serial output from the boot on, if anything."""
-    if LOADED not in output or b"OK_LIBLINUX graphics=attached" not in output:
+    if LOADED not in output:
         return "the driver was not loaded"
     verdicts = VERDICT.findall(output)
     if len(verdicts) != 1:
@@ -54,18 +67,17 @@ def judge(output: bytes) -> str | None:
     steps = tuple(name.decode() for name in re.findall(rb"GRAPHICS_STEP (\w+) ms=\d+", output))
     if steps != STEPS:
         return f"steps {steps}"
-    if b"graphics_end=" in output or output.count(b"OK_LIBLINUX graphics=attached") != 1:
-        return "the driver ended"
-    violations = [int(count) for count in re.findall(rb"\bviolations=(\d+)", output)]
-    return f"lock violations {violations}" if any(violations) else None
+    return judge_driver(output)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, type=normalize_arch)
-    for name in ("qemu", "kernel", "rootfs", "probe", "out"):
+    for name in ("qemu", "kernel", "rootfs", "out"):
         parser.add_argument(f"--{name}", required=True, type=Path)
-    parser.add_argument("--mesa", type=Path)
+    program = parser.add_mutually_exclusive_group(required=True)
+    program.add_argument("--probe", type=Path)
+    program.add_argument("--mesa", type=Path)
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
@@ -79,25 +91,21 @@ def main() -> None:
         work = Path(directory)
         disk = work / "disk.img"
         shutil.copy2(args.rootfs, disk)
-        programs = {"/root/graphics": args.probe.read_bytes()}
-        if args.mesa:
-            programs["/root/mesa-check"] = args.mesa.read_bytes()
-        install(disk, work, programs, mode="0755")
+        install(disk, work, {"/root/graphics": (args.probe or args.mesa).read_bytes()}, mode="0755")
         guest = Guest(args, disk, args.out / f"{args.arch}-{args.cpus}.log", reboot=False)
         try:
             guest.boot(durable=False)
             start = guest.send("/root/graphics")
-            guest.wait_for(lambda: VERDICT.search(guest.serial, start), "the probe's verdict")
-            output = bytes(guest.serial)
-            drawn = guest.run("/root/mesa-check") if args.mesa else b""
+            verdict = RENDERER if args.mesa else VERDICT
+            guest.wait_for(lambda: verdict.search(guest.serial, start), "the program's verdict")
         finally:
             guest.process.kill()
             guest.process.wait()
             guest.log.write_bytes(guest.serial)
-    wrong = judge(output) or (judge_mesa(drawn) if args.mesa else None)
+    wrong = (judge_mesa if args.mesa else judge)(bytes(guest.serial))
     if wrong:
         raise SystemExit(f"LINUX_GRAPHICS FAIL arch={args.arch} cpus={args.cpus} reason={wrong}")
-    steps = ",".join(STEPS + (("mesa",) if args.mesa else ()))
+    steps = "mesa" if args.mesa else ",".join(STEPS)
     print(f"LINUX_GRAPHICS PASS arch={args.arch} cpus={args.cpus} steps={steps} scope=hardware")
 
 

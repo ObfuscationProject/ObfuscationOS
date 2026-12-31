@@ -25,11 +25,12 @@ class LinuxGraphicsRunnerTests(unittest.TestCase):
                 self.assertIn(reason, judge(bad))
 
     def test_mesa_must_draw_with_the_host(self):
-        self.assertIsNone(judge_mesa(b"oksh> /root/mesa-check\r\nGL_RENDERER=virgl (host) PASS\r\noksh> "))
+        self.assertIsNone(judge_mesa(BOOT + b"GL_RENDERER=virgl (host) PASS\r\noksh> "))
         for line, reason in ((b"GL_RENDERER=softpipe PASS", "softpipe"),
                              (b"GL_RENDERER=virgl (host) FAIL wrong pixel", "wrong pixel"), (b"killed", "no answer")):
             with self.subTest(reason=reason):
-                self.assertIn(reason, judge_mesa(line + b"\r\n"))
+                self.assertIn(reason, judge_mesa(BOOT + line + b"\r\n"))
+        self.assertIn("ended", judge_mesa(BOOT + b"GL_RENDERER=virgl PASS\r\nOK_LIBLINUX graphics_end=fault calls=9\r\n"))
 
     def test_the_probe_has_the_steps_the_runner_expects(self):
         listed = PROBE.read_text().split("} steps[] = {", 1)[1].split("};", 1)[0]
