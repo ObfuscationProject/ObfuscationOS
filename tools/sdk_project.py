@@ -20,7 +20,7 @@ TEMPLATES = ("console", "window", "window-cpp", "port")
 BUILTINS = {"cd", "exit", "echo", "help", "jobs", "fg", "bg"}
 COMPILER_HEADERS = {"stddef.h", "stdarg.h", "stdbool.h", "stdalign.h", "stdatomic.h", "limits.h",
                     "float.h", "iso646.h", "stdnoreturn.h", "stdint.h", "varargs.h"}
-LICENSE_ID = (r"(?:MIT|ISC|X11|Zlib|BSD-[23]-Clause|Apache-2\.0|MPL-2\.0|Unlicense|0BSD|"
+LICENSE_ID = (r"(?:MIT|ISC|X11|Zlib|BSD-[23]-Clause|curl|Apache-2\.0|MPL-2\.0|Unlicense|0BSD|"
               r"blessing|Vim|PSF-2\.0|Unicode-DFS-2016|FTL|GPL-3\.0-or-later WITH GCC-exception-3\.1|"
               r"A?GPL-[23]\.0-(?:only|or-later)|LGPL-(?:2\.1|3\.0)-(?:only|or-later)|LicenseRef-[\w.-]+)")
 LICENSE = re.compile(rf"{LICENSE_ID}(?: (?:AND|OR) {LICENSE_ID})*")
@@ -115,6 +115,7 @@ def validate(project, arch, surface):
                     or not re.fullmatch(r"[0-9][A-Za-z0-9+_.-]{0,63}", port["version"])
                     or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*", port["archive"])
                     or port.get("kind", "tar") not in ("tar", "file")
+                    or not all(isinstance(x, str) for x in port.get("skip_symlinks", []))
                     or ("source_dir" in port and port.get("kind") == "file")):
                 raise ValueError("invalid upstream archive identity or kind")
         if (not ports or not Path("recipe.py").is_file() or len({p["name"] for p in ports}) != len(ports)
@@ -191,12 +192,16 @@ def pack(root, project, arch, files, stage):
     add_assets(Path("assets"), files)
     for target, source in files.items():
         oap.check_path(target)
-        if target.startswith("share/licenses/") and not source.read_bytes().strip():
-            raise ValueError(f"empty notice: {target}")
         path = stage / target
         path.parent.mkdir(parents=True, exist_ok=True)
+        # A recipe names the target of a symlink inside the package as a string.
+        if isinstance(source, str):
+            path.symlink_to(source)
+            continue
+        if target.startswith("share/licenses/") and not source.read_bytes().strip():
+            raise ValueError(f"empty notice: {target}")
         shutil.copyfile(source, path)
-        path.chmod(0o755 if target in exports else 0o644)
+        path.chmod(0o755 if target in exports or target.startswith("libexec/") else 0o644)
     for path in stage.rglob("*"):
         if path.is_dir():
             path.chmod(0o755)
@@ -235,7 +240,7 @@ def build(root, sdk, tools, clang, project, out, archives, package):
                             commands=commands, symbols=temp / (name + ".debug"))
             files = {"bin/" + name: binary}
         else:
-            files = sdk_port.build(root, sdk, driver, work, project, archives, commands)
+            files = sdk_port.build(root, sdk, driver, work, project, archives, commands, inputs)
         if package:
             blob = pack(root, project, arch, files, temp / "stage")
             oap.admit_bytes("package", blob)

@@ -412,9 +412,18 @@ directory, for example `sqlite-autoconf-3500400` or `Python-3.15.3`.
 An input with `"kind":"file"` passes the checked regular file to the
 recipe, useful for a pinned CA bundle. The default is a tar with a
 `name-version` directory. Keep one unique name and archive filename per
-input. The private project record contains the declared versions, licences
-and hashes and the hashes of app.json and recipe.py. Keep other inputs such
-as patches with the project revision. Recipes can read the SDK's wlterm
+input. A tar with symlinks is refused. `skip_symlinks` names the ones to
+leave out, each by its full path in the archive.
+
+The returned map takes a string for a relative symlink inside the package.
+Files below `libexec/` are helper programs: the SDK checks, strips and marks
+them like the exported commands. They must be regular files.
+
+The private project record contains the declared versions, licences
+and hashes and the hashes of app.json and recipe.py. A recipe opens its own
+patches and configuration through `b.local("name")`, which returns the
+absolute path and records the hash under `files`. `b.arch` and `b.mode`
+name the profile. Recipes can read the SDK's wlterm
 description and the network helper sources in `apps/net` and `lib/netproto`.
 These source files are for rebuilding a port at its pin. They do not add
 public headers to the target sysroot.
