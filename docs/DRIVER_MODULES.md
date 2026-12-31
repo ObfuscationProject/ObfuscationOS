@@ -200,6 +200,36 @@ many threads, and pictures shown as a display server does. With `--mesa=FILE`
 instead of the probe the card has 3D, and `mesa-check` of the Mesa package
 must draw with the host's graphics through virgl.
 
+The desktop runs on that display. The driver starts before the modules, so
+its display is `/dev/display0`, the one that the compositor takes. The
+native `virtio-gpu` module stays in the image. It finds the card taken and
+reports `absent`, and it serves the card when the package is refused at boot.
+When the driver ends, the desktop goes on: the compositor and all programs
+keep their windows, and the next driver gets the whole picture. A program
+with open files of `/dev/dri` gets `ENODEV` for calls, `POLLERR | POLLHUP`
+from `poll` and `EIO` for a call that was running. It has to open the nodes
+again, which fails with `ENXIO` until the next driver is there. Its old
+mappings stay valid memory of its own that no driver shows any more.
+
+`scripts/test_linux_desktop.py` checks this with pictures compared to the
+hosted reference: login, typing, a display server that takes the screen,
+two ends of the driver and a new compositor. With `--network-driver` and
+`--load` both domains work at once. The driver is ended through a request
+that only debug kernels have.
+
+What does not work:
+
+- Another mode. The display has the one mode that the card preferred at
+  boot. A later change of the host's window size only crops the picture.
+- More than 1920x1080, the largest buffer of seat0. A larger screen shows a
+  desktop of that size in its upper left corner.
+- Display sleep. The screen goes black when the lease of the seat ends, but
+  the driver is not asked to switch it off.
+- A native driver after the fourth end in a row. The screen then keeps the
+  last picture, and the programs run on unseen until the next boot. The
+  shutdown then reports `clean=0`, but files are written.
+- A drawn cursor of the card. The compositor draws the pointer itself.
+
 ## Interfaces
 
 `drivers/module_interfaces.hpp` declares the interfaces the modules publish and

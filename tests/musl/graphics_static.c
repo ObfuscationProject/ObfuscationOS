@@ -1,4 +1,9 @@
-/* A program on /dev/dri of a graphics driver domain, with nothing but the kernel's interface. */
+/*
+ * A program on /dev/dri of a graphics driver domain, with nothing but the kernel's interface.
+ * Without arguments it checks everything once. "load SECONDS" does all but the pictures again and
+ * again, so that a desktop keeps the screen, and repeats interrupted calls. "restart" ends the
+ * driver under open files and mappings, which only a debug kernel allows.
+ */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -128,6 +133,7 @@ struct event
 #define SYNC_DROP _IOWR('d', 0xc0, struct sync_make)
 #define SYNC_WAIT _IOWR('d', 0xc3, struct sync_wait)
 #define SYNC_SIGNAL _IOWR('d', 0xc5, struct sync_set)
+#define END_DRIVER _IO('L', 'G')
 
 static int checks, card, render;
 static const char* step = "start";
@@ -171,18 +177,32 @@ static void name_and_errors(int fd)
     FAILS(ioctl(fd, _IO('x', 1), 0), ENOTTY);
 }
 
+/* Under load the kernel may give up a call's copies and end it with EINTR. libdrm repeats such calls. */
+static int patient;
+static unsigned repeats;
+
+static int request(int fd, unsigned long number, void* argument)
+{
+    int result;
+    while ((result = ioctl(fd, number, argument)) == -1 && errno == EINTR && patient)
+    {
+        __atomic_fetch_add(&repeats, 1, __ATOMIC_RELAXED);
+    }
+    return result;
+}
+
 static uint32_t* dumb(int fd, struct dumb* d, unsigned width, unsigned height)
 {
     struct map m = {0};
     uint32_t* at;
 
     *d = (struct dumb){.width = width, .height = height, .bits = 32};
-    if (ioctl(fd, DUMB, d) || d->size < 4ull * width * height)
+    if (request(fd, DUMB, d) || d->size < 4ull * width * height)
     {
         return NULL;
     }
     m.handle = d->handle;
-    if (ioctl(fd, MAP, &m))
+    if (request(fd, MAP, &m))
     {
         return NULL;
     }
@@ -210,7 +230,7 @@ static void memory(void)
     }
     // As a descriptor it has the same memory, for another process and for another file of the card.
     share = (struct shared){.handle = d.handle, .flags = O_CLOEXEC | O_RDWR, .fd = -1};
-    CHECK(!ioctl(card, TO_FD, &share) && share.fd > 2 && fcntl(share.fd, F_GETFD) == FD_CLOEXEC);
+    CHECK(!request(card, TO_FD, &share) && share.fd > 2 && fcntl(share.fd, F_GETFD) == FD_CLOEXEC);
     CHECK((b = mmap(NULL, d.size, PROT_READ | PROT_WRITE, MAP_SHARED, share.fd, 0)) != MAP_FAILED);
     CHECK(!memcmp(a, b, d.size));
     child = fork();
@@ -225,31 +245,42 @@ static void memory(void)
     CHECK(b[5] == 55 && a[6] == 66);
     other = share.fd;
     share = (struct shared){.fd = other};
-    CHECK(!ioctl(render, FROM_FD, &share) && share.handle);
-    CHECK(!ioctl(render, CLOSE, &(struct sync_make){share.handle, 0}));
+    CHECK(!request(render, FROM_FD, &share) && share.handle);
+    CHECK(!request(render, CLOSE, &(struct sync_make){share.handle, 0}));
     share.fd = 0;
-    CHECK(ioctl(card, FROM_FD, &share) == -1);
+    CHECK(request(card, FROM_FD, &share) == -1);
     // The memory lives as long as somebody maps it.
-    CHECK(!ioctl(card, DROP_DUMB, &d.handle) && ioctl(card, DROP_DUMB, &d.handle) == -1);
+    CHECK(!request(card, DROP_DUMB, &d.handle) && request(card, DROP_DUMB, &d.handle) == -1);
     CHECK(!close(other) && !munmap(a, d.size));
     CHECK(b[words - 1] == (uint32_t)(words - 1) * 2654435761u);
     CHECK(!munmap(b, d.size));
     CHECK((c = dumb(card, &d, 256, 256)) && !c[5] && !c[words - 1]);
-    CHECK(!munmap(c, d.size) && !ioctl(card, DROP_DUMB, &d.handle));
+    CHECK(!munmap(c, d.size) && !request(card, DROP_DUMB, &d.handle));
 }
 
 static uint32_t sync_object(void)
 {
     struct sync_make s = {0};
-    CHECK(!ioctl(render, SYNC_MAKE, &s) && s.handle);
+    CHECK(!request(render, SYNC_MAKE, &s) && s.handle);
     return s.handle;
 }
 
-/* Waits for a submission that may never come. */
+/* Waits for a submission that may never come. A signal ends it. */
+static int wait_until(uint32_t object, int64_t until)
+{
+    struct sync_wait w = {.handles = (uintptr_t)&object, .until = until, .count = 1, .flags = 2};
+    return ioctl(render, SYNC_WAIT, &w);
+}
+
 static int wait_for(uint32_t object, int64_t patience)
 {
-    struct sync_wait w = {.handles = (uintptr_t)&object, .until = now() + patience, .count = 1, .flags = 2};
-    return ioctl(render, SYNC_WAIT, &w);
+    const int64_t until = now() + patience;
+    int result;
+    while ((result = wait_until(object, until)) == -1 && errno == EINTR && patient)
+    {
+        __atomic_fetch_add(&repeats, 1, __ATOMIC_RELAXED);
+    }
+    return result;
 }
 
 static void* signals(void* object)
@@ -257,7 +288,7 @@ static void* signals(void* object)
     uint32_t handle = (uint32_t)(uintptr_t)object;
     struct sync_set s = {.handles = (uintptr_t)&handle, .count = 1};
     usleep(150000);
-    CHECK(!ioctl(render, SYNC_SIGNAL, &s));
+    CHECK(!request(render, SYNC_SIGNAL, &s));
     return NULL;
 }
 
@@ -284,17 +315,17 @@ static void waits(void)
     FAILS(wait_for(object, 60000000), ETIME);
     CHECK(now() - start >= 60000000);
     // Another thread ends the wait, and the processor is free for it meanwhile.
-    CHECK(!pthread_create(&thread, NULL, signals, (void*)(uintptr_t)object));
     start = now();
+    CHECK(!pthread_create(&thread, NULL, signals, (void*)(uintptr_t)object));
     CHECK(!wait_for(object, 20000000000));
     CHECK(now() - start >= 100000000 && now() - start < 10000000000);
     CHECK(!pthread_join(thread, NULL) && !wait_for(object, 0));
-    CHECK(!ioctl(render, SYNC_DROP, &(struct sync_make){object, 0}));
+    CHECK(!request(render, SYNC_DROP, &(struct sync_make){object, 0}));
 
     const uint32_t never = sync_object();
     alarm_in(0);
     start = now();
-    CHECK(wait_for(never, 20000000000) == -1);
+    CHECK(wait_until(never, start + 20000000000) == -1);
     CHECK((errno == EINTR || errno == ERESTART) && now() - start < 10000000000);
     // The time is a point on the clock, so a restarted wait does not become longer.
     alarm_in(SA_RESTART);
@@ -310,7 +341,7 @@ static void waits(void)
     }
     usleep(200000);
     CHECK(!kill(child, SIGKILL) && waitpid(child, &status, 0) == child && WIFSIGNALED(status));
-    CHECK(!ioctl(render, SYNC_DROP, &(struct sync_make){never, 0}));
+    CHECK(!request(render, SYNC_DROP, &(struct sync_make){never, 0}));
 }
 
 static void* works(void* seed)
@@ -322,7 +353,7 @@ static void* works(void* seed)
         CHECK(at && !at[i]);
         at[i] = (uint32_t)(uintptr_t)seed + i;
         CHECK(at[i] == (uint32_t)(uintptr_t)seed + i);
-        CHECK(!munmap(at, d.size) && !ioctl(card, DROP_DUMB, &d.handle));
+        CHECK(!munmap(at, d.size) && !request(card, DROP_DUMB, &d.handle));
     }
     return NULL;
 }
@@ -378,18 +409,18 @@ static void screen(void)
     struct pollfd wait = {.fd = card, .events = POLLIN};
     struct event e;
 
-    CHECK(!ioctl(card, RESOURCES, &r) && r.n_crtcs && r.n_connectors);
+    CHECK(!request(card, RESOURCES, &r) && r.n_crtcs && r.n_connectors);
     r = (struct resources){
         .crtcs = (uintptr_t)&crtc_id,
         .connectors = (uintptr_t)&connector_id,
         .n_crtcs = 1,
         .n_connectors = 1
     };
-    CHECK(!ioctl(card, RESOURCES, &r) && crtc_id && connector_id);
+    CHECK(!request(card, RESOURCES, &r) && crtc_id && connector_id);
     c.id = connector_id;
-    CHECK(!ioctl(card, CONNECTOR, &c) && c.connection == 1 && c.n_modes && c.n_modes <= 64);
+    CHECK(!request(card, CONNECTOR, &c) && c.connection == 1 && c.n_modes && c.n_modes <= 64);
     c = (struct connector){.id = connector_id, .modes = (uintptr_t)modes, .n_modes = c.n_modes};
-    CHECK(!ioctl(card, CONNECTOR, &c) && modes[0].numbers[0] >= 640);
+    CHECK(!request(card, CONNECTOR, &c) && modes[0].numbers[0] >= 640);
     const unsigned width = modes[0].numbers[0], height = modes[0].numbers[5];
     for (unsigned i = 0; i < 2; ++i)
     {
@@ -404,7 +435,7 @@ static void screen(void)
     }
     first = (struct buffer){0, width, height, d[0].pitch, 32, 24, d[0].handle};
     second = (struct buffer){0, width, height, d[1].pitch, 32, 24, d[1].handle};
-    CHECK(!ioctl(card, ADD_BUFFER, &first) && !ioctl(card, ADD_BUFFER, &second));
+    CHECK(!request(card, ADD_BUFFER, &first) && !request(card, ADD_BUFFER, &second));
     struct crtc set = {
         .connectors = (uintptr_t)&connector_id,
         .n_connectors = 1,
@@ -413,32 +444,137 @@ static void screen(void)
         .valid = 1,
         .mode = modes[0]
     };
-    CHECK(!ioctl(card, SET_CRTC, &set));
+    CHECK(!request(card, SET_CRTC, &set));
     CHECK(poll(&wait, 1, 0) == 0);
     CHECK(!fcntl(card, F_SETFL, O_NONBLOCK));
     FAILS(read(card, &e, sizeof(e)), EAGAIN);
     for (unsigned i = 0; i < 300; ++i)
     {
         struct flip f = {.crtc = crtc_id, .buffer = i & 1 ? first.id : second.id, .flags = 1, .data = 1000 + i};
-        CHECK(!ioctl(card, FLIP, &f));
+        CHECK(!request(card, FLIP, &f));
         CHECK(poll(&wait, 1, 5000) == 1 && (wait.revents & POLLIN));
         CHECK(read(card, &e, sizeof(e)) == sizeof(e) && e.type == 2 && e.data == 1000 + i && e.crtc == crtc_id);
     }
     CHECK(!fcntl(card, F_SETFL, 0));
-    CHECK(!ioctl(card, DROP_BUFFER, &first.id) && !ioctl(card, DROP_BUFFER, &second.id));
+    CHECK(!request(card, DROP_BUFFER, &first.id) && !request(card, DROP_BUFFER, &second.id));
     for (unsigned i = 0; i < 2; ++i)
     {
-        CHECK(!munmap(at[i], d[i].size) && !ioctl(card, DROP_DUMB, &d[i].handle));
+        CHECK(!munmap(at[i], d[i].size) && !request(card, DROP_DUMB, &d[i].handle));
     }
 }
 
-int main(void)
+/* Waits for a fence that nobody signals. Its end must be an error of the lost driver. */
+static void* stuck(void* object)
 {
-    static const struct
+    const int result = wait_for((uint32_t)(uintptr_t)object, 60000000000);
+    return (void*)(intptr_t)(result ? errno : 0);
+}
+
+static int lost(int error)
+{
+    return error == EIO || error == ENODEV;
+}
+
+static uint32_t pattern(size_t i)
+{
+    return (uint32_t)i * 2654435761u + 1;
+}
+
+static void restart(void)
+{
+    struct dumb d, other;
+    struct map m = {0};
+    struct shared share;
+    uint32_t *at = dumb(card, &d, 256, 256), *next[8];
+    const size_t words = d.size / 4;
+    const uint32_t never = sync_object();
+    struct pollfd watch = {.fd = card, .events = POLLIN};
+    const int old_card = card, old_render = render;
+    char byte[64];
+    pthread_t sleeper;
+    void* error;
+
+    CHECK(at);
+    m.handle = d.handle;
+    CHECK(!request(card, MAP, &m));
+    share = (struct shared){.handle = d.handle, .flags = O_CLOEXEC | O_RDWR, .fd = -1};
+    CHECK(!request(card, TO_FD, &share));
+    // The pages of the second half are first touched when their driver is gone.
+    for (size_t i = 0; i < words / 2; ++i)
     {
-        const char* name;
-        void (*run)(void);
-    } steps[] = {{"memory", memory}, {"waits", waits}, {"many", many}, {"screen", screen}};
+        at[i] = pattern(i);
+    }
+    CHECK(!pthread_create(&sleeper, NULL, stuck, (void*)(uintptr_t)never));
+    usleep(200000);
+
+    const int64_t start = now();
+    CHECK(!ioctl(card, END_DRIVER, 0));
+    CHECK(poll(&watch, 1, 10000) == 1 && (watch.revents & (POLLERR | POLLHUP)));
+    CHECK(!pthread_join(sleeper, &error) && lost((int)(intptr_t)error) && now() - start < 10000000000);
+    // New files once the next driver is there, and a clear error until then.
+    while ((card = open("/dev/dri/card0", O_RDWR | O_CLOEXEC)) < 0)
+    {
+        CHECK(errno == ENXIO && now() - start < 20000000000);
+        usleep(10000);
+    }
+    CHECK((render = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC)) >= 0);
+    printf("GRAPHICS_RESTART ms=%lld\n", (long long)((now() - start) / 1000000));
+    fflush(stdout);
+
+    // Old files stay dead, also when the new driver uses their numbers again.
+    FAILS(request(old_card, DUMB, &(struct dumb){.width = 64, .height = 64, .bits = 32}), ENODEV);
+    FAILS(request(old_render, SYNC_DROP, &(struct sync_make){never, 0}), ENODEV);
+    FAILS(read(old_card, byte, sizeof(byte)), ENODEV);
+    CHECK(mmap(NULL, d.size, PROT_READ, MAP_SHARED, old_card, (off_t)m.offset) == MAP_FAILED && errno == ENODEV);
+    CHECK(mmap(NULL, d.size, PROT_READ, MAP_SHARED, share.fd, 0) == MAP_FAILED && errno == ENODEV);
+    CHECK(request(render, FROM_FD, &share) == -1);
+    // The old memory is still the program's own. New buffers do not show up in it, nor it in them.
+    for (unsigned n = 0; n < 8; ++n)
+    {
+        CHECK((next[n] = dumb(card, &other, 256, 256)) && other.size == d.size);
+        for (size_t i = 0; i < words; i += 16)
+        {
+            CHECK(!next[n][i]);
+            next[n][i] = 0xdeadbeef;
+        }
+    }
+    for (size_t i = 0; i < words; ++i)
+    {
+        CHECK(at[i] == (i < words / 2 ? pattern(i) : 0));
+        at[i] = 0x55aa55aa;
+    }
+    for (unsigned n = 0; n < 8; ++n)
+    {
+        for (size_t i = 0; i < words; ++i)
+        {
+            CHECK(next[n][i] == (i % 16 ? 0 : 0xdeadbeef));
+        }
+        CHECK(!munmap(next[n], d.size));
+    }
+    CHECK(!munmap(at, d.size) && !close(share.fd) && !close(old_card) && !close(old_render));
+    memory();
+    waits();
+}
+
+struct step
+{
+    const char* name;
+    void (*run)(void);
+};
+
+static void perform(const struct step* one)
+{
+    const int64_t start = now();
+    step = one->name;
+    one->run();
+    printf("GRAPHICS_STEP %s ms=%lld\n", step, (long long)((now() - start) / 1000000));
+    fflush(stdout);
+}
+
+int main(int argc, char** argv)
+{
+    static const struct step steps[] = {{"memory", memory}, {"waits", waits}, {"many", many}, {"screen", screen}};
+    static const struct step end = {"restart", restart};
 
     step = "open";
     CHECK((card = open("/dev/dri/card0", O_RDWR | O_CLOEXEC)) >= 0);
@@ -446,13 +582,32 @@ int main(void)
     step = "name";
     name_and_errors(card);
     name_and_errors(render);
-    for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i)
+    if (argc == 3 && !strcmp(argv[1], "load"))
     {
-        const int64_t start = now();
-        step = steps[i].name;
-        steps[i].run();
-        printf("GRAPHICS_STEP %s ms=%lld\n", step, (long long)((now() - start) / 1000000));
-        fflush(stdout);
+        const int64_t until = now() + atoll(argv[2]) * 1000000000;
+        unsigned rounds = 0;
+        patient = 1;
+        do
+        {
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                step = steps[i].name;
+                steps[i].run();
+            }
+            ++rounds;
+        } while (now() < until);
+        printf("GRAPHICS_LOAD rounds=%u repeats=%u\n", rounds, __atomic_load_n(&repeats, __ATOMIC_RELAXED));
+    }
+    else if (argc == 2 && !strcmp(argv[1], "restart"))
+    {
+        perform(&end);
+    }
+    else
+    {
+        for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i)
+        {
+            perform(&steps[i]);
+        }
     }
     step = "close";
     CHECK(!close(card) && !close(render));
