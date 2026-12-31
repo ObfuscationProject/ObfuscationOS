@@ -5,7 +5,17 @@ files read for provenance even when they do not enter a link. Paths are
 relative to the OS checkout. Follow the rows in order. Move each recipe,
 upstream pins, patches, package-specific code, tests and notices together.
 Keep image selection, guest integration tests, release review and signing
-policy in the distribution. No repository has been moved.
+policy in the distribution.
+
+Recipes for nano, Lua, SQLite, Mbed TLS with https-fetch, Neovim, tree, GNU
+Make, less, tmux, htop, curl and Git exist for the ObfuscationPorts
+repository. The recipes here stay until a release has been built from that
+repository. With one SDK all twelve give the same package bytes as
+`tools/build_store.py` on x86_64, and the seven checked on ppc as well.
+On arm32 the two differ on purpose: the SDK compiles with
+`-fno-short-enums`, as the Linux EABI wants, while the store recipes here
+take the bare-metal compiler's short enumerations. A program built with the
+SDK should link the static libraries of an external build, not of a local one.
 
 ## Inputs shared by the rows
 
