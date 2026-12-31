@@ -552,5 +552,16 @@ class BuildAdmission(unittest.TestCase):
                 build_net_services.admit(root, pin, "x86_64")
 
 
+class DomainDevices(unittest.TestCase):
+    def test_the_card_gets_a_line_of_its_own(self):
+        gate = load_gate()
+        from_nic = ["-device", "virtio-net-pci,netdev=net0", "-device", "virtio-rng-pci-non-transitional,rng=entropy0"]
+        self.assertEqual(gate.domain_devices("x86_64", from_nic),
+                         ["-device", "virtio-net-pci,netdev=net0,addr=0x8,romfile=",
+                          "-device", "virtio-rng-pci-non-transitional,rng=entropy0,addr=0x5"])
+        self.assertEqual(gate.domain_devices("aarch64", ["-device", "virtio-net-device"]),
+                         ["-device", "virtio-net-device", "-global", "virtio-mmio.force-legacy=false"])
+
+
 if __name__ == "__main__":
     unittest.main()

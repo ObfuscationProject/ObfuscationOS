@@ -174,6 +174,22 @@ scan. Select one by module name or use `--wired_nics=all`. Only the first
 matching Ethernet function gets a module and a DMA pool. See the
 [PCI identity table and qualification procedure](qualification/WIRED_NICS.md).
 
+## Linux drivers
+
+A kernel built with `--liblinux=y` can run an unmodified Linux network
+driver in a domain of its own on x86_64 and aarch64. The driver is a file with
+its own licence, built in the
+[liblinux repository](https://github.com/ObfuscationProject/liblinux) as
+`virtio_net.okdrv`. `--linux_network_driver=FILE` puts it in the boot
+archive as `/lib/modules/linux-net.okdrv`. No default image has one.
+
+The kernel starts it before the modules above. When it has the link, the
+Ethernet services use it and the native `virtio-net` module stays loaded
+without touching the card. Otherwise the native module serves the link.
+The domain needs a PCI interrupt line that no other device shares, and
+it does not yet drive real network cards. See the kernel's
+`docs/modules/liblinux.md`.
+
 ## Interfaces
 
 `drivers/module_interfaces.hpp` declares the interfaces the modules publish and
