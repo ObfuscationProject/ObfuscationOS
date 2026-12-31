@@ -457,7 +457,7 @@ The split is visible in [the target definitions](../xmake/targets.lua).
   their own build path. Neither syscall selection nor a library confers UID 0.
 * **Kernel boundary.** The OS consumes an independent export. The
   [validator](../tools/kernel_sdk.py) requires manifest schema 1, module
-  ABI 109, UAPI 0.25.0, window interface 3, matching architecture, mode,
+  ABI 110, UAPI 0.25.0, window interface 3, matching architecture, mode,
   triple, feature profiles and hashed artifacts. `kernel-sdk-check` checks
   the export. The distribution build additionally supplies the actual
   compiler for `-dumpmachine` and `-dumpfullversion` comparison and requires

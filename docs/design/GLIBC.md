@@ -9,8 +9,7 @@ agree on one libc, including its allocator, TLS, stdio and threading ABI.
 The first producer builds unmodified glibc 2.44 for x86_64 LP64. **No default,
 rescue or desktop image includes this runtime.** The
 [guest qualification](../qualification/GLIBC.md) covers real execution and
-lists the current failures. In particular many ordinary Linux executables
-still fail at exec, before the interpreter can do anything.
+lists the differences from Linux that remain.
 
 ## Installation and lifetime
 

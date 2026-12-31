@@ -166,9 +166,9 @@ struct Activation
         barrier();
         dma.control = bswap32((u32{selector} << 16) | dma_select | dma_write);
         dma.length = bswap32(config_bytes);
-        dma.address = bswap64(reinterpret_cast<uptr>(&config));
+        dma.address = bswap64(ok::arch::physical_address(&config));
         barrier();
-        notify(reinterpret_cast<uptr>(&dma));
+        notify(ok::arch::physical_address(&dma));
         barrier();
     }
 
@@ -292,7 +292,7 @@ public:
                     return Status::no_device("ramfb has no rescue mapping");
                 }
                 config_ = {
-                    bswap64(reinterpret_cast<uptr>(framebuffer_)),
+                    bswap64(ok::arch::physical_address(framebuffer_)),
                     bswap32(u32{'X'} | u32{'R'} << 8 | u32{'2'} << 16 | u32{'4'} << 24),
                     0,
                     bswap32(width),
@@ -356,7 +356,7 @@ public:
         static_cast<void>(phase);
         return Status::no_device("no ramfb");
 #else
-        if (stopped_ || !activation_.selector || config_.address != bswap64(reinterpret_cast<uptr>(framebuffer_))
+        if (stopped_ || !activation_.selector || config_.address != bswap64(ok::arch::physical_address(framebuffer_))
             || !activation_.rescue.address)
         {
             return Status::unsupported("ramfb has no original rescue scanout");

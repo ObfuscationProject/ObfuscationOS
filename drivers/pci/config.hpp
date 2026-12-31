@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ok/arch/direct.hpp>
 #include <ok/arch/pci_config.hpp>
 #include "window.hpp"
 
@@ -188,12 +189,13 @@ protected:
         return {};
     }
 
+    // Where the CPU reaches a BAR of the driver windows.
     static ok::uptr map(ok::uptr address)
     {
 #if defined(__mips__)
         return static_cast<ok::uptr>(static_cast<ok::i32>(address | 0xa0000000u));
 #else
-        return address;
+        return ok::arch::pc_device_offset + address;
 #endif
     }
 
