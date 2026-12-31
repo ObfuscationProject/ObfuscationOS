@@ -118,7 +118,9 @@ class ReleaseTests(unittest.TestCase):
                     archive.addfile(entry, io.BytesIO(text))
             (self.archives / record["archive"]).write_bytes(data.getvalue())
             record["sha256"] = hashlib.sha256(data.getvalue()).hexdigest()
-        for mock in (patch.object(records, "port", self.records.__getitem__),
+        # These fixtures use a four-byte stand-in disk unless a test supplies an ext4 product.
+        for mock in (patch.object(release, "UPGRADE_BASES", self.base / "baselines"),
+                     patch.object(records, "port", self.records.__getitem__),
                      patch.dict(records.BUILDERS, {k: (lambda v=v: v) for k, v in self.inputs.items()}),
                      patch.object(records, "revision", return_value=SYSTEM),
                      patch.object(records, "validate_sdk", side_effect=lambda sdk, arch, mode:
@@ -218,6 +220,32 @@ class ReleaseTests(unittest.TestCase):
     def sources(self, *extra):
         self.run_tool("sources", "--record", self.record, "--archives", self.archives,
                       "--kernel-repo", ROOT, "--out", self.base / "out", *extra)
+
+    @unittest.skipUnless(all(shutil.which(n) for n in ("mke2fs", "debugfs", "e2fsck")), "needs e2fsprogs")
+    def test_alpha3_upgrade_package(self):
+        from test_release_upgrade import image
+        import upgrade
+
+        release.UPGRADE_BASES.mkdir()
+        shutil.copyfile(ROOT / "config/upgrade/x86_64.json", release.UPGRADE_BASES / "x86_64.json")
+        disk = image(self.base, "alpha3", upgrade.NEW)
+        record = json.loads(self.record.read_bytes())
+        record["version"] = upgrade.NEW
+        record["images"]["disk.img"] = upgrade.digest(disk)
+        self.record.write_bytes(records.encoded(record))
+        disk.replace(self.base / "rootfs.product.img")
+        with patch.object(records, "VERSION", upgrade.NEW), patch.object(release, "VERSION", upgrade.NEW), \
+                patch.object(release, "PREFIX", f"ObfuscationOS-{upgrade.NEW}"):
+            made = self.package()
+            with zipfile.ZipFile(made) as archive:
+                manifest = archive.read(f"{made.stem}/SYSTEM.json")
+                self.assertEqual(json.loads(manifest)["images"], record["images"])
+                self.assertIn(upgrade.sha(manifest).encode(), archive.read(f"{made.stem}/start.sh"))
+                self.assertIn(f"{made.stem}/upgrade.pyz", archive.namelist())
+            (made.parent / f"{release.PREFIX}-sources.tar").touch()
+            with patch.object(release, "source_files"), patch.object(release, "verify_sources"):
+                sums = release.sums(made.parent, ROOT, self.archives, ["x86_64"])
+            self.assertIn(upgrade.digest(made), sums.read_text())
 
     def test_a_package_holds_what_starting_and_the_licences_need(self):
         made = self.package()

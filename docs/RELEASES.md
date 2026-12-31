@@ -17,6 +17,10 @@ later, 9.1 or later on loongarch64 and 10.2 or later on ppc. See the
 [first start guide](USER_GUIDE.md#start-the-release). The
 [live installer](INSTALLING.md) is a separate build.
 
+Alpha 3 packages with a [reviewed predecessor](design/UPGRADE.md) also
+include `SYSTEM.json` and `upgrade.pyz`. The launcher pins the manifest.
+Qualify each enabled profile with the previous published ZIP before release.
+
 ## Make the images
 
 Use clean committed trees. Export a release Kernel SDK in the kernel project

@@ -83,6 +83,7 @@ their own scope. Check the implementation before relying on an old limit.
 ## Release work
 
 - [Product images, archives, licences and publication](RELEASES.md)
+- [Importing an alpha 2 release disk into alpha 3](design/UPGRADE.md)
 - [Continuous integration jobs and hosted test sharding](CI.md)
 - [Worktrees, integration rules and historical milestones](PLAN.md)
 

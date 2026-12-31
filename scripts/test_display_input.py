@@ -93,24 +93,28 @@ class Qmp:
 
     def __init__(self, path: Path, deadline: float, process: subprocess.Popen | None = None):
         self.deadline = deadline
-        while True:
-            if process is not None and process.poll() is not None:
-                output = (process.stdout.read() if process.stdout else b"").decode(errors="replace").strip()
-                raise RuntimeError(f"QEMU exited with {process.returncode}: {output[-500:]}")
-            try:
-                self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                self.socket.connect(str(path))
-                break
-            except OSError:
-                self.socket.close()
-                if time.monotonic() > deadline:
-                    raise RuntimeError("QMP socket did not come up")
-                time.sleep(0.1)
+        self.socket = self.connect(path, deadline, process)
         self.buffer = b""
         self.answer_by = 0.0
         self.limit()
         self.receive()  # Greeting.
         self.command("qmp_capabilities")
+
+    @staticmethod
+    def connect(path, deadline, process):
+        while True:
+            if process is not None and process.poll() is not None:
+                output = (process.stdout.read() if process.stdout else b"").decode(errors="replace").strip()
+                raise RuntimeError(f"QEMU exited with {process.returncode}: {output[-500:]}")
+            try:
+                connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                connection.connect(str(path))
+                return connection
+            except OSError:
+                connection.close()
+                if time.monotonic() > deadline:
+                    raise RuntimeError("QMP socket did not come up")
+                time.sleep(0.1)
 
     def limit(self) -> None:
         now = time.monotonic()

@@ -1,0 +1,68 @@
+{
+  "arch": "x86_64",
+  "defaults": {
+    "/etc/devd.conf": {
+      "gid": 0,
+      "mode": 33188,
+      "sha256": "46def4443d05b79f1946a596ffdb01946053072726b5bbc1a483865ce5105be1",
+      "uid": 0
+    },
+    "/etc/hosts": {
+      "gid": 0,
+      "mode": 33188,
+      "sha256": "081ef9d5367595d16e30b4b4549d9f43537320508b4ce0788963e10e4f808857",
+      "uid": 0
+    },
+    "/etc/issue": {
+      "gid": 0,
+      "mode": 33188,
+      "sha256": "992df722c5c7689502064e8ea1c1c080b76192bf2b8baa2b340ca4d0579d232d",
+      "uid": 0
+    },
+    "/etc/localtime": {
+      "gid": 0,
+      "mode": 41471,
+      "sha256": "9799c0c2eaa340826502cec1b0b52667ea2738f2dc5e42351cd6bcf8397ce47f",
+      "uid": 0
+    },
+    "/etc/netd.conf": {
+      "gid": 0,
+      "mode": 33188,
+      "sha256": "ee3109936ffa6da961c24eca8e1dfd8b33248c45d3098ce692b778311e628143",
+      "uid": 0
+    },
+    "/etc/os-release": {
+      "gid": 0,
+      "mode": 33188,
+      "sha256": "062e5bed02840c01933fe5ff5f2e4f5fc4af8fe337f83e389109be04a281f362",
+      "uid": 0
+    },
+    "/etc/protocols": {
+      "gid": 0,
+      "mode": 33188,
+      "sha256": "16cdcbb5cd9e514f13514e6257ac4a558b52ce42dd49ad4b27cab21e063a8e35",
+      "uid": 0
+    },
+    "/etc/resolv.conf": {
+      "gid": 0,
+      "mode": 41471,
+      "sha256": "db4c90142fed7174451ae6647e584c106d2694a8bd17674827438fb7eafd8f0a",
+      "uid": 0
+    },
+    "/etc/services": {
+      "gid": 0,
+      "mode": 33188,
+      "sha256": "9d530ea7a265ce9e83389434955c663d9be030e2ec4206e98c997504e7a540a4",
+      "uid": 0
+    },
+    "/etc/services.conf": {
+      "gid": 0,
+      "mode": 33188,
+      "sha256": "ed205dede299cff5746f46ff8a245d72736521e58b80661b4258aab278473eb6",
+      "uid": 0
+    }
+  },
+  "system_sha256": "ed3116078209772acc36373e8420387270c836cce1733fa69eacd631f410d749",
+  "version": "0.1.0-alpha.2",
+  "zip_sha256": "463f578431f8d8071e40a54b8cfe523569e42fe9ac17ab6b3143419fc5a26371"
+}
