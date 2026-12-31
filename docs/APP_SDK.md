@@ -1,8 +1,9 @@
 # Build an application for ObfuscationOS
 
-ObfuscationOS runs ordinary programs as user processes. This SDK builds a
-static executable against musl, a C library, and marks it for the system's
-Linux system call interface. The desktop toolkit draws into windows managed
+ObfuscationOS runs ordinary programs as user processes. This SDK builds
+static C and hosted C++ programs against musl and marks them for the
+system's Linux system call interface. Hosted exports also support
+[dynamic musl executables](#hosted-c) for development images. The desktop toolkit draws into windows managed
 through `/dev/windows`. A command-line program needs no desktop.
 
 You can build on a Linux host without checking out ObfuscationOS or
@@ -11,6 +12,7 @@ called `cc` for the package parser, and the matching
 [SysToolchain](../README.md#toolchain) installation. Set `OK_APP_TOOLCHAIN`
 to the directory containing `bin/<triple>-gcc` and the matching Binutils.
 The manifest gives the target triple in `toolchain.triple`.
+For hosted C++ install the matching `bin/<triple>-g++` too.
 The SDK supplies libraries and build tools. It does not contain a compiler,
 an operating system image or any signing key.
 
@@ -308,22 +310,82 @@ Wayland bridge, kernel modules, okcrt, toolkit internals, FreeType and
 HarfBuzz APIs are private. The package parser sources are host build inputs.
 They do not extend the target's public headers.
 
-Hosted C++ is optional and experimental. A non-null `cxx` record identifies
-the installed libstdc++ headers, static archives and support objects.
-`sdk build`, `oksdk` and `ok-c++` accept `.cc`, `.cpp`, `.cxx`, `.C`, `.cp`,
-`.c++` and `.CPP` files in C++20 mode on those SDKs. Hosted C++ links
-place the constructor markers around both objects and runtime libraries.
-On PowerPC, compile unfamiliar source suffixes or explicit `-x` inputs
-separately with `-c`. The GCC link step takes objects and static archives.
-The toolkit, search and PNG headers provide C linkage for C++ callers.
-There is no stable C++ ABI promise. The existing
-[hosted C++ results](qualification/HOSTED_LIBSTDCXX.md) used dynamic musl.
-Static exceptions, constructors and threads need separate guest tests.
-The original i386 probe failed on `size_t` and `ptrdiff_t`. The
-[current builder](../tools/build_libstdcxx.py) stages a
-[C++ type header](../ports/libstdcxx/i386-alltypes.h) for i386-elf.
-Rebuild all C++ objects with that header. Do not mix them with
-i686-linux-musl C++ objects. The C interface is available independently.
+## Hosted C++
+
+Check `manifest.json` for a non-null `cxx` object. A C-only export reports
+`This SDK has no hosted C++ runtime.` from `ok-c++`. The minimal window
+template still builds through `oksdk` on a C-only export. On a hosted
+export remove `minimal_cxx` from that template to use the standard library.
+
+With the five OK_APP variables set as above and `$OK_APP_SDK/bin` on PATH,
+copy the example into a new directory. The project includes a guest test.
+
+```sh
+cp -R "$OK_APP_SDK/examples/sdk-cxx" demo-cxx
+cd demo-cxx
+oksdk package
+ok-c++ -O2 -pthread -c main.cpp -o main.o
+ok-c++ -static -s main.o -o hello
+sdk check hello
+oksdk test --kernel "$KERNEL" --rootfs "$DISK"
+```
+
+The test expects `Hosted C++ passed` and a zero exit status. It checks
+static initialization, exception handling, RTTI, two threads, destruction
+of thread-local objects, 64-bit atomics, iostreams, `std::filesystem` and
+`std::locale("C")`. Use the generic C locale. Other locales and
+`<stacktrace>` are outside the supported profile.
+
+`ok-c++` defaults to C++20 and a static executable. It accepts a source
+and link options together, or objects and archives. Use it for the final
+link even when some inputs came from `ok-cc`. The wrapper puts the hosted
+and target-specific C++ headers before musl, supplies the compiler's
+builtin headers and maps `-pthread` to `_REENTRANT`. Musl supplies the
+thread functions. The startup objects surround the program and libraries
+to run constructors and register exception frames. The same driver serves
+`sdk build` and `oksdk` for `.cc`, `.cpp`, `.cxx`, `.C`, `.cp`, `.c++` and
+`.CPP` sources. Use `sdk configure --out local` and set
+`OK_APP_DRIVER="$PWD/local/driver.json"` for a long build.
+
+For a development image containing the matching shared musl install,
+`ok-c++ -dynamic -s main.o -o hello-dyn` selects a non-PIE ET_EXEC
+with the interpreter named in `cxx.loader`. The link copy of `libc.so`
+is under `sysroot/usr/lib/cxx`. The image supplies the loader and runtime.
+The current GCC 14.2 recipe builds static libstdc++ and libsupc++ on
+all ten profiles. A dynamic binary still carries C++ and the unwinder
+statically when `cxx.shared` is empty. A profile with both
+`libstdc++.so.6` and `libgcc_s.so.1` records them there for dynamic links.
+PIE and building shared objects are unsupported. Keep store packages,
+`sdk check` and `oksdk` builds static.
+
+### Toolchain details
+
+- The `cxx` record pins g++, names the GCC header version, configure host,
+  supplemental archives in link order and any Linux Binutils overrides.
+  When `cxx.binutils` is nonempty, set `OK_APP_CXX_BINUTILS` to the
+  toolchain's compiler adapter directory. It must select the recorded ld
+  on rv32, rv64 and loongarch64, and ld and as on mips and mips64.
+  The driver checks the hashes. No shared-musl or GCC build path is needed.
+- MIPS uses abicalls and a separately built unwinder. Put `llvm-strip-18`
+  or `llvm-strip` on PATH for MIPS and MIPS64 export and packaging.
+  The bare-metal strip can damage Linux MIPS symbol tables and program
+  headers. For a standalone binary use `ok-c++ -s` to strip at link time.
+  PowerPC uses g++
+  with secure PLT, a startup shim and its own unwinder. Its C frontend
+  remains Clang. ARM static executables map the program headers so musl
+  can find thread-local storage.
+- i386-elf uses `unsigned long` for `size_t` and `long` for `ptrdiff_t`.
+  Musl uses `unsigned int` and `int`. The widths agree but C++ overloads
+  and mangled names differ, including `operator new`. The hosted builder
+  and SDK put the same C++-only `bits/alltypes.h` ahead of musl, so the
+  global and standard-library typedefs agree with the compiler. Rebuild
+  all C++ objects with that SDK. Do not mix i686-linux-musl C++ objects
+  with this ABI. The C headers remain unchanged.
+- The hosted C++ include path supplies `<eq/eq.h>` for the event queue
+  and the kernel error numbers it translates. Ports can use it without
+  a Kernel SDK.
+  The public C interface stays at version 1. Pin the whole export for
+  C++ builds because the C++ ABI can change.
 
 ## Check and sign a repository
 
@@ -445,7 +507,9 @@ No Kernel SDK files are needed on the application build machine.
   matches libgcc and libstdc++ versions to the toolchain and C++ records,
   respectively. Licence files are under `sysroot/usr/share/licenses`.
   The `gcc` directory contains the GPL and Runtime Library Exception for
-  libgcc and the optional C++ runtime. The GCC source pin identifies the
+  libgcc. Hosted exports include the GCC source archive's exact
+  `COPYING3` and `COPYING.RUNTIME` under `libstdcxx` for redistribution.
+  The GCC source pin identifies the
   corresponding upstream release. The selected archive's bytes have their
   own hash in `files`.
   The FreeType directory must contain both `LICENSE.TXT` and `FTL.TXT`.
@@ -488,12 +552,35 @@ before publishing the directory. Record the printed manifest SHA-256.
   and `--softfp-manifest-sha256=HEX` for the desktop's binary128 supplement.
   The SDK includes the selected libgcc and MIPS64 popcount helpers, plus
   atomic helpers including 64-bit fetch-XOR on mips, ppc and rv32.
-- To include a completed `xmake libstdcxx-build`, pass `--libstdcxx-build`,
-  `--libstdcxx-manifest-sha256`, `--shared-build` and
-  `--shared-manifest-sha256` together. The shared build supplies checked
-  compiler runtime inputs. Its default libgcc copy must match the selected
-  libgcc before stripping and is omitted from the C++ link list. Its loader
-  and shared libc stay out of the SDK.
+
+### Produce a hosted export
+
+Build shared musl for the same profile and compiler with
+`xmake musl-shared-build`. Supply the profile's linker and runtime
+supplements as for the shared musl tests. Use the pinned GCC source
+archive named in `ports/libstdcxx/port.json`. For example, after obtaining
+the shared manifest pin from the trusted build, run
+
+```sh
+xmake libstdcxx-build --arch=x86_64 --mode=debug --toolchain="$TOOLCHAIN" \
+    --archive="$ARCHIVES/gcc-14.2.0.tar.xz" --jobs=3 --out="$CXX_BUILD" \
+    --shared-build="$SHARED" --shared-manifest-sha256="$SHARED_SHA256"
+CXX_SHA256=$(sha256sum "$CXX_BUILD/manifest.json" | cut -d' ' -f1)
+xmake app-sdk --arch=x86_64 --mode=debug --toolchain="$TOOLCHAIN" \
+    --kernel-sdk="$KERNEL_SDK" --musl-build="$MUSL" \
+    --desktop-build="$DESKTOP" --desktop-manifest-sha256="$DESKTOP_SHA256" \
+    --shared-build="$SHARED" --shared-manifest-sha256="$SHARED_SHA256" \
+    --libstdcxx-build="$CXX_BUILD" --libstdcxx-manifest-sha256="$CXX_SHA256" \
+    --out=build/app-sdk-cxx/x86_64/debug
+```
+
+Keep the GCC notices in `work/source/gcc-14.2.0` until export. Pass all
+four shared and libstdc++ options together. Omitting all four gives a
+C-only SDK. Reuse these builds for repeat exports. In an x86_64 debug
+comparison, hosted support added about 19.8 MiB of file contents, including
+6.5 MiB for both stripped C++ archives (about 47 MiB before stripping).
+The C archives, headers and seven example package payloads matched the
+C-only build. Private producer records carry the new manifest hash.
 
 The hosted C++ build maps its own build, source, toolchain and shared musl
 paths. The exporter strips debug and file symbols from private copies of

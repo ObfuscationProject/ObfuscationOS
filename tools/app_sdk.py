@@ -8,10 +8,20 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
 INTERFACE = 1
+NO_CXX = "This SDK has no hosted C++ runtime."
+CXX_FILES = ("tools/sdk_cxx.py", "examples/sdk-cxx/main.cpp", "examples/sdk-cxx/LICENSE", "examples/sdk-cxx/app.json")
+CXX_NOTICES = {
+    "COPYING3": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+    "COPYING.RUNTIME": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+}
+CXX_CRT = ("mips", "mips64", "ppc")
+CXX_SHARED = ("libstdc++.so.6", "libgcc_s.so.1")
+CXX_HEADERS = ("vector", "exception", "typeinfo", "atomic", "thread", "iostream", "filesystem", "locale")
 TRIPLES = {
     "i386": "i386-elf", "x86_64": "x86_64-elf", "aarch64": "aarch64-elf",
     "arm32": "arm-none-eabi", "rv64": "riscv64-elf", "rv32": "riscv32-elf",
@@ -95,6 +105,16 @@ def inventory(root: Path) -> dict[str, str]:
     return result
 
 
+def cxx_strip(arch: str, default: str) -> str:
+    # The bare-metal MIPS strip rewrites Linux symbol and program headers.
+    if arch in ("mips", "mips64"):
+        tool = shutil.which("llvm-strip-18") or shutil.which("llvm-strip")
+        if not tool:
+            raise ValueError("hosted MIPS requires llvm-strip on PATH")
+        return tool
+    return default
+
+
 def supplements(arch: str) -> list[str]:
     if arch == "mips64":
         return ["libokgui-runtime.a", SOFTFP]
@@ -106,12 +126,27 @@ def supplements(arch: str) -> list[str]:
 def required_files(arch: str, cxx: dict | None) -> set[str]:
     libs = ["crt1.o", "crti.o", "crtn.o", "libc.a", *MUSL_COMPAT, "libgcc.a", "libimage.a", *GUI_LIBS, *supplements(arch)]
     headers = ["unistd.h", "errno.h", "time.h", "stdint.h", "stdio.h", *HEADERS]
+    extra = set()
     if cxx is not None:
+        extra.update(CXX_FILES)
+        extra.update(USR + "share/licenses/libstdcxx/" + name for name in CXX_NOTICES)
+        libs += ["cxx/libc.so", *("cxx/" + name for name in cxx["shared"])]
+        if arch in ("aarch64", "arm32"):
+            libs.append("cxx/arm.ld")
+        if arch in CXX_CRT:
+            libs += ["cxx/" + name for name in ("crt1.o", "crti.o", "crtn.o", "libc.a")]
+        if arch == "ppc":
+            libs.append("cxx/ppc_eabi.o")
+        if arch in ("mips", "mips64"):
+            libs.append("cxx/support.o")
         libs += ["libstdc++.a", "libsupc++.a", "crtbegin.o", "crtend.o", *cxx["runtimes"]]
         prefix = f'c++/{cxx["version"]}/'
-        headers += [prefix + "vector", prefix + cxx["host"] + "/bits/c++config.h"]
+        headers.extend(prefix + name for name in (*CXX_HEADERS, "eq/eq.h", "ok/uapi/event_queue.h", "ok/uapi/syscall.h"))
+        headers.append(prefix + cxx["host"] + "/bits/c++config.h")
+        if arch == "i386":
+            headers.append(prefix + cxx["host"] + "/bits/alltypes.h")
     softfp = ("COPYING", "COPYING3", "COPYING.LIB", "COPYING3.LIB", "COPYING.RUNTIME") if arch == "mips64" else ()
-    return {*HOST_FILES, *CROSS_FILES, "interface.json", USR + "include/appkit/appkit.h",
+    return {*HOST_FILES, *CROSS_FILES, *extra, "interface.json", USR + "include/appkit/appkit.h",
             *(USR + "share/licenses/gcc-soft-fp/" + name for name in softfp),
             "static-exec.ld", USR + "share/licenses/ObfuscationOS/LICENSE",
             USR + "share/licenses/gcc/COPYING3", USR + "share/licenses/gcc/COPYING.RUNTIME",
@@ -172,7 +207,24 @@ def admit(root: Path, sha256: str, arch: str, mode: str, interface: int,
             if (frontend["target"] != "powerpc-unknown-linux-musl" or frontend["flags"] != PPC_FLAGS or
                     not frontend["version"] or not re.fullmatch("[0-9a-f]{64}", frontend["sha256"])):
                 raise ValueError("invalid ppc frontend")
-        required = required_files(arch, data["cxx"])
+        cxx = data["cxx"]
+        if cxx is not None:
+            host = {"i386": "i686-linux-musl", "ppc": "powerpc-linux-muslsf"}.get(arch, linux)
+            loader = "powerpc-sf" if arch == "ppc" else cpu
+            if (cxx["host"] != host or cxx["version"] != tools["version"] or
+                    cxx["loader"] != f"/lib/ld-musl-{loader}.so.1" or
+                    cxx["shared"] not in ([], list(CXX_SHARED)) or
+                    not isinstance(cxx["runtimes"], list) or
+                    cxx["runtimes"] != [f"cxx/runtime-{i}.a" for i in range(len(cxx["runtimes"]))] or
+                    (arch in CXX_CRT and not cxx["runtimes"]) or
+                    not isinstance(cxx["binutils"], dict) or set(cxx["binutils"]) - {"as", "ld"} or
+                    any(not re.fullmatch("[0-9a-f]{64}", pin)
+                        for pin in (cxx["gxx_sha256"], *cxx["binutils"].values())) or
+                    data["components"]["libstdcxx"] != data["components"]["libgcc"] or
+                    any(data["files"].get(USR + "share/licenses/libstdcxx/" + name) != pin
+                        for name, pin in CXX_NOTICES.items())):
+                raise ValueError("invalid hosted libstdc++ profile")
+        required = required_files(arch, cxx)
         if not required.issubset(data["files"]):
             raise ValueError("application SDK missing required files")
         components = ["ObfuscationOS", "musl", "libgcc", "freetype", "harfbuzz", "noto-sans", "noto-sans-mono-cjk"]

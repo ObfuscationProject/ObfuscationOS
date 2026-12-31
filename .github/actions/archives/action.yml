@@ -2,7 +2,7 @@ name: Fetch pinned archives
 description: Recheck each input even on a cache hit
 inputs:
   group:
-    description: assets, desktop, native, notices or store
+    description: assets, cxx, desktop, native, notices or store
     required: true
 runs:
   using: composite

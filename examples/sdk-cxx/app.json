@@ -1,0 +1,10 @@
+{
+  "name": "sdk-cxx",
+  "version": "1.0",
+  "summary": "Hosted C++ runtime check",
+  "license": "GPL-3.0-only",
+  "exports": ["sdk-cxx"],
+  "system": "sources",
+  "sources": ["main.cpp"],
+  "tests": [{"args": [], "expect": "Hosted C++ passed"}]
+}

@@ -904,12 +904,26 @@ jobs:
             --musl-build=build/ports/musl-$ARCH-debug --toolchain="$TOOLCHAIN" --archives="$archives" --fonts=build/desktop/fonts \
             --fonts-manifest-sha256=$(sha256sum build/desktop/fonts/manifest.json | cut -d' ' -f1) \
             --out=build/desktop/desktop
+      - uses: ./.github/actions/archives
+        with:
+          group: cxx
+      - name: Build the hosted C++ library
+        run: |
+          pin() { sha256sum "$1/manifest.json" | cut -d' ' -f1; }
+          build() { xmake "$1" --arch="$ARCH" --mode=debug --toolchain="$TOOLCHAIN" --jobs=4 --out="$2" "${@:3}"; }
+          build musl-shared-build build/cxx/musl --archive="$HOME/desktop-archives/musl-1.2.5.tar.gz"
+          build libstdcxx-build build/cxx/libstdcxx --archive="$HOME/desktop-archives/gcc-14.2.0.tar.xz" \
+            --shared-build=build/cxx/musl --shared-manifest-sha256="$(pin build/cxx/musl)"
+          echo "SHARED_SHA256=$(pin build/cxx/musl)" >> "$GITHUB_ENV"
+          echo "LIBSTDCXX_SHA256=$(pin build/cxx/libstdcxx)" >> "$GITHUB_ENV"
       - name: Export the application SDK
         run: |
           desktop=build/desktop/desktop
           xmake app-sdk --arch="$ARCH" --mode=debug --kernel-sdk=kernel-sdk --toolchain="$TOOLCHAIN" \
             --musl-build="build/ports/musl-$ARCH-debug" --desktop-build="$desktop" \
-            --desktop-manifest-sha256="$(sha256sum "$desktop/manifest.json" | cut -d' ' -f1)" --out=build/app-sdk
+            --desktop-manifest-sha256="$(sha256sum "$desktop/manifest.json" | cut -d' ' -f1)" \
+            --shared-build=build/cxx/musl --shared-manifest-sha256="$SHARED_SHA256" \
+            --libstdcxx-build=build/cxx/libstdcxx --libstdcxx-manifest-sha256="$LIBSTDCXX_SHA256" --out=build/app-sdk
           echo "OK_APP_SHA256=$(sha256sum build/app-sdk/manifest.json | cut -d' ' -f1)" >> "$GITHUB_ENV"
           tar --sort=name --mtime=@1708128000 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
             -cf "$RUNNER_TEMP/app-sdk.tar" -C build app-sdk
@@ -943,6 +957,10 @@ jobs:
             sdk pkg inspect "build/repo/$name-1.0$suffix"
             test -s "build/records/$name-1.0$suffix.json"
           done
+          cp -R "$OK_APP_SDK/examples/sdk-cxx" "$work/cxx"
+          cd "$work/cxx"
+          "$OK_APP_SDK/bin/ok-c++" -O2 -pthread -static -s main.cpp -o hello
+          sdk check hello
       - name: Native application model tests
         id: models
         if: matrix.arch == 'x86_64'

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export one static musl application SDK from an admitted native desktop build."""
+"""Export one musl application SDK from an admitted native desktop build."""
 from __future__ import annotations
 
 import argparse
@@ -105,13 +105,31 @@ def driver_settings(profile: dict, frontend: dict | None) -> dict:
     return driver
 
 
+def queue_headers(sdk: Path, kernel: dict, include: Path) -> None:
+    # eq_errno translates the queue's kernel error numbers on MIPS. Export
+    # just the constants it uses, without exposing the native syscall API.
+    header = ROOT / "lib/eq/eq.h"
+    install(header, include / "eq/eq.h")
+    prefix = "include/ok/uapi/"
+    target = include / "ok/uapi"
+    artifact(sdk, kernel["files"], prefix + "event_queue.h", target / "event_queue.h")
+    path = sdk / prefix / "syscall.h"
+    if kernel["files"].get(prefix + "syscall.h") != app_sdk.digest(path):
+        raise ValueError("changed queue error definitions")
+    names = set(re.findall(r"EQ_ERROR\((E[A-Z]+)\)", header.read_text()))
+    values = dict(re.findall(r"^#define OK_(E[A-Z]+) (\d+)$", path.read_text(), re.M))
+    if not names or not names <= values.keys():
+        raise ValueError("missing queue error definitions")
+    (target / "syscall.h").write_text("".join(f"#define OK_{name} {values[name]}\n" for name in sorted(names)))
+
+
 def export_cxx(args, usr: Path, profile: dict, compiler_hash: str) -> dict | None:
     inputs = (args.libstdcxx_build, args.libstdcxx_manifest_sha256, args.shared_build, args.shared_manifest_sha256)
     if not any(inputs):
         return None
     if not all(inputs):
         raise ValueError("libstdc++ requires both the hosted and shared musl builds and their manifest pins")
-    from build_libstdcxx import HOSTS, VERSION as cxx_version, admit
+    from build_libstdcxx import HOSTS, VERSION as cxx_version, TOP, UNWINDER_PROFILES, admit
     from build_shared_musl_tests import admit_shared
     build, shared = args.libstdcxx_build.resolve(), args.shared_build.resolve()
     musl = admit_shared(shared, args.shared_manifest_sha256, args.arch, args.mode)
@@ -120,6 +138,10 @@ def export_cxx(args, usr: Path, profile: dict, compiler_hash: str) -> dict | Non
             record["compiler"]["sha256"] != compiler_hash or musl["tools"]["gcc"]["sha256"] != compiler_hash or
             record["archive_sha256"] != json.loads((ROOT / "ports/libstdcxx/port.json").read_bytes())["sha256"]):
         raise ValueError("libstdc++ profile, compiler or source mismatch")
+    if musl["source_inspection"]["archive_sha256"] != musl_source.source_pin()["archive_sha256"]:
+        raise ValueError("shared musl source mismatch")
+    for name, pin in app_sdk.CXX_NOTICES.items():
+        install(build / "work/source" / TOP / name, usr / "share/licenses/libstdcxx" / name, pin)
     for name in record["files"]:
         if name.startswith(f"stage/usr/include/c++/{cxx_version}/"):
             artifact(build, record["files"], name, usr / name.removeprefix("stage/usr/"))
@@ -130,7 +152,17 @@ def export_cxx(args, usr: Path, profile: dict, compiler_hash: str) -> dict | Non
     default = "runtime-inputs/default-libgcc/libgcc.a"
     if default in musl["files"] and musl["files"][default] != libgcc_hash:
         raise ValueError("shared musl libgcc mismatch")
+    expected = list(musl["_runtimes"])
+    if args.arch in UNWINDER_PROFILES:
+        expected.insert(0, str(build / "stage/usr/lib/unwind/libgcc_unwind.a"))
+    if args.arch not in ("mips", "mips64"):
+        expected.append(record["runtime"]["libgcc"])
+    if record["runtime"]["link_libraries"] != expected:
+        raise ValueError("incorrect libstdc++ runtime order or unwinder")
     runtimes = []
+    private = ["libstdc++.a", "libsupc++.a"]
+    compiler_strip = profile["compiler"].removesuffix("gcc") + "strip"
+    strip = app_sdk.cxx_strip(args.arch, compiler_strip)
     for value in record["runtime"]["link_libraries"]:
         path = Path(value)
         if value == record["runtime"]["libgcc"]:
@@ -147,11 +179,56 @@ def export_cxx(args, usr: Path, profile: dict, compiler_hash: str) -> dict | Non
         else:
             raise ValueError(f"unknown libstdc++ runtime: {value}")
         runtimes.append(name)
+        # LLVM 18 leaves empty DWARF macro groups in the PIC libgcc archive.
+        if path == shared / "runtime-inputs/pic-libgcc/libgcc_pic.a":
+            subprocess.run([compiler_strip, "-D", "--strip-debug", lib / name], env=ports.clean_env(), check=True)
+        else:
+            private.append(name)
+    # Keep the shared profile out of ok-cc's library search path. MIPS
+    # needs abicalls objects, and PowerPC needs the secure PLT startup.
+    inputs = ["libc.so"]
+    if args.arch in app_sdk.CXX_CRT:
+        inputs += ["libc.a", "crt1.o", "crti.o", "crtn.o"]
+        private.extend("cxx/" + name for name in inputs[1:])
+    for name in inputs:
+        artifact(shared, musl["files"], app_sdk.USR + "lib/" + name, lib / "cxx" / name)
+    if args.arch in ("aarch64", "arm32"):
+        install(ROOT / "ports/musl/cxx-arm.ld", lib / "cxx/arm.ld")
+    shared_libs = []
+    for soname in app_sdk.CXX_SHARED:
+        for directory, manifest, prefix in ((build, record, record["library_dir"]), (shared, musl, "sysroot/usr/lib")):
+            matches = [n for n in manifest["files"] if re.fullmatch(re.escape(prefix + "/" + soname) + r"(?:\.\d+)*", n)]
+            if matches:
+                if len(matches) != 1:
+                    raise ValueError("ambiguous shared runtime: " + soname)
+                artifact(directory, manifest["files"], matches[0], lib / "cxx" / soname)
+                shared_libs.append(soname)
+                break
+    override = musl.get("linker_override") or {}
+    binutils = {tool: override[key] for tool, key in (("ld", "linker_sha256"), ("as", "assembler_sha256"))
+                if override.get(key)}
+    flags = [f for f in musl["cflags"] if f.startswith(("-m", "-B", "-Wa,")) or f in ("-EB", "-G0")]
+    compiler = profile["compiler"]
+    gxx = Path(compiler.removesuffix("gcc") + "g++")
+    sources = ROOT / "tests/musl/shared"
+    common = [compiler, *flags, "-Os", "-ffunction-sections", "-fdata-sections", "-c"]
     for obj, macro in (("crtbegin.o", "BEGIN"), ("crtend.o", "END")):
-        command = musl_cc.compile_command(profile, ["-O2", "-DCXX_CRT_" + macro, "-fno-asynchronous-unwind-tables",
-            "-fno-unwind-tables", "-fno-exceptions", "-c", str(ROOT / "tests/musl/shared/cxx_crt.c"), "-o", str(lib / obj)])
+        tls = ["-include", ROOT / "ports/musl/cxx-rv64.h"] if args.arch == "rv64" and macro == "BEGIN" else []
+        command = [*common, *tls, "-DCXX_CRT_" + macro, "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
+                   "-fno-exceptions", sources / "cxx_crt.c", "-o", lib / obj]
         subprocess.run(command, env=ports.clean_env(), check=True)
-    return {"version": cxx_version, "host": record["host"], "runtimes": runtimes}
+    if args.arch == "ppc":
+        subprocess.run([*common, sources / "ppc_eabi.c", "-o", lib / "cxx/ppc_eabi.o"],
+                       env=ports.clean_env(), check=True)
+    if args.arch in ("mips", "mips64"):
+        # The Linux linker needs symbols ordered by the matching assembler.
+        subprocess.run([*common, "-nostdinc", "-isystem", usr / "include", "-isystem", profile["compiler_include"],
+                        ROOT / "ports/python/runtime.c", "-o", lib / "cxx/support.o"], env=ports.clean_env(), check=True)
+    subprocess.run([strip, "--strip-unneeded", *(lib / "cxx" / name for name in ["libc.so", *shared_libs])],
+                   env=ports.clean_env(), check=True)
+    subprocess.run([strip, "-D", "--strip-debug", *(lib / name for name in private)], env=ports.clean_env(), check=True)
+    return {"version": cxx_version, "host": record["host"], "runtimes": runtimes, "loader": musl["loader_path"],
+            "gxx_sha256": app_sdk.digest(gxx), "binutils": binutils, "shared": shared_libs}
 
 
 def install_runtime(args, desktop: dict, tools: dict, usr: Path) -> None:
@@ -240,10 +317,11 @@ def produce(args, root: Path) -> dict:
     cxx = export_cxx(args, usr, profile, tools["tool_sha256"]["gcc"])
     # Compare original runtime hashes before removing debug and FILE symbols.
     strip = Path(tools["bindir"]) / (tools["triple"] + "-strip")
-    private = ["libgcc.a"]
     if cxx:
-        private += ["libstdc++.a", "libsupc++.a", *cxx["runtimes"]]
-    subprocess.run([strip, "-D", "--strip-debug", *(lib / name for name in private)], env=ports.clean_env(), check=True)
+        queue_headers(sdk, kernel, usr / "include/c++" / cxx["version"])
+        for name in app_sdk.CXX_FILES:
+            install(ROOT / name, root / name)
+    subprocess.run([strip, "-D", "--strip-debug", lib / "libgcc.a"], env=ports.clean_env(), check=True)
     # The same GCC source pin covers libgcc and the optional hosted C++ runtime.
     gcc = build_desktop.record(json.loads((ROOT / "ports/libstdcxx/port.json").read_bytes()))
     if gcc["version"] != tools["version"]:
@@ -267,6 +345,8 @@ def produce(args, root: Path) -> dict:
                 "sha256": kernel_pin, "window_version": kernel_sdk.WINDOW_VERSION},
             "toolchain": {"triple": tools["triple"], "version": tools["version"], "linux_target": tools["linux_target"],
                           "sha256": {k: tools["tool_sha256"][k] for k in app_sdk.TOOLS}}}
+    if not cxx:
+        record["cxx_unavailable"] = app_sdk.NO_CXX
     sdk_cross.generate(root, record)
     sdk_contract.generate(root, record, str(compiler).removesuffix("gcc") + "nm")
     record["files"] = app_sdk.inventory(root)
@@ -287,7 +367,7 @@ def export(args) -> str:
                                                       if isinstance(path, Path))]
         for name in (*record["files"], "manifest.json"):
             try:
-                check_paths(name, (root / name).read_bytes(), paths, source=name in app_sdk.HOST_FILES)
+                check_paths(name, (root / name).read_bytes(), paths, source=name in (*app_sdk.HOST_FILES, *app_sdk.CXX_FILES))
             except SystemExit as error:
                 raise ValueError(str(error)) from error
         pin = app_sdk.digest(manifest)

@@ -107,9 +107,9 @@ in that order. The archive root is `PACE-1.3.11`.
 Add Parser, `LICENSE`, `ports/musl/NOTICES`, the shared sysroot's COPYRIGHT,
 crt and libc, the C++ headers, libraries and runtime paths in both manifests
 and `work/source/gcc-14.2.0/{COPYING3,COPYING.RUNTIME}` from the hosted
-build. The SDK supplies GCC notices, crt markers, libgcc and optional C++
-headers and archives. PACE's distinct link command and PowerPC entry shim
-still require comparison. The queue model is a test fixture.
+build. The hosted SDK supplies GCC notices, crt markers, libgcc, C++
+headers and archives, the PowerPC entry shim and the public event queue
+header with its error constants. The queue model is a test fixture.
 
 **Wayland** uses `ports/wayland/patches/{0001-connection-invoke-without-libffi,0002-event-loop-no-duplicate-descriptor}.patch`
 and `ports/libxkbcommon/patches/0001-include-path-without-stat.patch`.
@@ -164,7 +164,8 @@ files in its row. A direct build can use `sdk configure`, the wrappers,
 builder. In particular, the recipe unpacker rejects symlinks. Preserve
 the archive-specific skips in the Git, htop and Wayland builders. Keep all
 ten profiles in the build matrix. Record unsupported upstream backends
-explicitly. The current i386 compiler blocks a hosted libstdc++ export.
+explicitly. The [hosted SDK](../APP_SDK.md#hosted-c) uses an i386-elf
+type header. Rebuild every i386 C++ dependency with that export.
 
 Keep the SDK producer's copies of `ports/python/runtime.c` (atomic
 helpers), the GCC source pin from `ports/libstdcxx/port.json` and

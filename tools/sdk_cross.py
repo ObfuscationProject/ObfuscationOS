@@ -113,17 +113,16 @@ def invoke(root: Path, tool: str, args: list[str]) -> int:
     driver = bind(root)
     if tool not in ("cc", "c++"):
         return musl_cc.run([driver["compiler"].removesuffix("gcc") + tool, *args])
-    mode, sources, _ = musl_cc.classify(args)
     if tool == "c++":
-        driver["defines"] += app_build.cxx_flags(driver, driver["cxx"])
+        if not driver["cxx"]:
+            raise SystemExit(app_sdk.NO_CXX)
+        import sdk_cxx
+        return sdk_cxx.drive(driver, args)
+    _, sources, _ = musl_cc.classify(args)
     log = os.getenv("OK_APP_COMMANDS")
     if log and sources:
         for index in sources:
             record = dict(directory=str(Path.cwd()), file=args[index], arguments=musl_cc.compile_command(driver, args))
             with Path(log).open("a") as stream:
                 print(json.dumps(record), file=stream)
-    if tool == "c++" and mode == "link" and driver["cxx"]:
-        lib = Path(driver["lib"])
-        driver["hosted_cxx"] = True
-        driver["supplements"][:0] = [str(lib / p) for p in ("libstdc++.a", *driver["cxx"]["runtimes"])]
     return musl_cc.drive(driver, args)
