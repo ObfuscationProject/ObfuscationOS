@@ -14,6 +14,7 @@ enum
     OPEN_TASK,
     OPEN_PROGRAM,
     LAUNCH,
+    OPEN_HELP,
     PIN,
     PIN_LEFT,
     PIN_RIGHT,
@@ -415,6 +416,11 @@ static void program_menu(struct desktop* d, int entry, int index, int x)
         {
             row(s, PIN_RIGHT, 0, gui_text("Move pin right", "向右移动"));
         }
+        int help = entry_named(d, "help");
+        if (!e->owner[0] && help >= 0 && help != entry && !d->entries[help].owner[0])
+        {
+            row(s, OPEN_HELP, 0, gui_text("Help", "帮助"));
+        }
         int n = e->owner[0] ? 0 : gui_recent_list(e->id, &d->recent, NULL);
         for (int i = 0; i < n; ++i)
         {
@@ -478,7 +484,7 @@ static void request_shot(struct desktop* d, int mode)
         if (!strcmp(d->entries[i].exec, SHOT_PROGRAM))
         {
             close_popups(d);
-            int error = submit(d, NATIVE_RUN, i, mode);
+            int error = submit(d, NATIVE_RUN, i, mode, NULL);
             if (error)
             {
                 program_failed(d, i, error);
@@ -656,6 +662,19 @@ static void sheet_action(struct desktop* d, int index)
                 menu_open_entry(d, entry);
             }
             break;
+        case OPEN_HELP:
+        {
+            int help = entry_named(d, "help");
+            if (entry >= 0 && !d->entries[entry].owner[0] && help >= 0 && !d->entries[help].owner[0] && !ending(d))
+            {
+                int error = submit(d, NATIVE_RUN, help, 0, d->entries[entry].id);
+                if (error)
+                {
+                    program_failed(d, help, error);
+                }
+            }
+            break;
+        }
         case PIN:
         case PIN_LEFT:
         case PIN_RIGHT:
@@ -668,7 +687,7 @@ static void sheet_action(struct desktop* d, int index)
             if (entry >= 0 && !ending(d) && choice.value < GUI_RECENT_COUNT)
             {
                 strcpy(d->document, d->recent.path[choice.value]);
-                int error = submit(d, NATIVE_DOCUMENT, entry, 0);
+                int error = submit(d, NATIVE_DOCUMENT, entry, 0, NULL);
                 if (error)
                 {
                     program_failed(d, entry, error);

@@ -78,6 +78,7 @@ typedef struct editor
 {
     gui_ui ui;
     gui_find find;
+    const char* guide_topic;
     int crlf, mixed, indexed;
     editor_index* index;
     syntax code;

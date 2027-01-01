@@ -521,7 +521,7 @@ static void test(const char* dir, int zh)
     record(&p, "OK_PKG op=install name=one");
     record(&p, "OK_PKG_ERROR reason=launcher");
     packages_finish(&p, 0);
-    assert(!p.quit && strstr(p.result, zh ? "启动器" : "Launcher"));
+    assert(!p.quit && strstr(p.result, zh ? "菜单项" : "menu entry"));
     record(&p, "OK_PKG_ERROR reason=index");
     record(&p, end);
     packages_finish(&p, 0);

@@ -1,4 +1,3 @@
-#include "../../about/content.h"
 #include "appkit.h"
 #include "gui.h"
 
@@ -13,9 +12,14 @@ static void done(ak_view* button, int index, void* user)
 static int build(ak_app* app)
 {
     ak_view *label, *list, *button;
+    const char* lines[] = {
+        "ObfuscationOS",
+        gui_text("Test release. Back up your work outside the system.", "这是测试版，请在系统外另存一份备份。"),
+        gui_text("Include VERSION_ID below when reporting a problem.", "反馈问题时，请附上下方的 VERSION_ID。")
+    };
     for (int i = 0; i < 3; ++i)
     {
-        int error = ak_add(app, AK_LABEL, (ak_rect){16, 12 + i * 26, 440, 26}, about_lines[i], NULL, NULL, &label);
+        int error = ak_add(app, AK_LABEL, (ak_rect){16, 12 + i * 26, 440, 26}, lines[i], NULL, NULL, &label);
         if (error)
         {
             return error;

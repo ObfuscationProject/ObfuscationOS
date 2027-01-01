@@ -1,9 +1,17 @@
 # Using ObfuscationOS
 
-This is a test release. Keep a copy of your work outside the system.
-Use QEMU, a program that runs a computer in a window. The desktop has
-been tested on virtual machines. Real computers, their firmware, graphics,
-network cards, sound devices and USB controllers are unverified.
+**Trying alpha 3 for the first time?** Start with the release ZIP.
+It runs in QEMU, a program that gives you a computer in a window.
+Keep a backup outside the virtual machine. This is a test release.
+The desktop has only been tested in virtual machines.
+
+- [Start the release](#start-the-release) and [create your account](#first-start-and-accounts)
+- [Open a program or get help](#find-a-program) and [change the screen size](#adjust-the-desktop)
+- [Save and find a file](#make-and-move-files) or [recover one from Trash](#restore-or-delete-files)
+- [Change the language or type Chinese](#language-and-chinese-input)
+- [Set the clock](#change-the-time-zone) and [get online](#connect-to-a-network)
+- [Install a program](#install-and-update-programs) or [use a USB drive](#use-a-data-stick)
+- [Shut down](#leave-safely) or [solve a problem](#if-something-goes-wrong)
 
 ## Choose the right image
 
@@ -15,68 +23,22 @@ network cards, sound devices and USB controllers are unverified.
   You also need a separate destination and the matching
   `distro/kernel.bin` for the installed system.
 
-For a first look use the ZIP. The profile is the kind of computer QEMU
-will run. For example, the x86_64 ZIP needs `qemu-system-x86_64`. Keep
-the original ZIP so you can start over.
+The profile is the kind of computer QEMU will run. For example, the
+x86_64 ZIP needs `qemu-system-x86_64`. Keep the original ZIP so you
+can start over.
 
 **Neither disk image starts a PC on its own.** There is no USB firmware
 installer or UEFI loader in this release. The kernel starts separately.
 Writing the live volume to a stick only prepares the data part of the pair.
 
-### Write the live volume to a stick
-
-Skip this step for QEMU with image files. Only do this if you have a test
-setup that can start the matching kernel and present the stick to it.
-
-1. Use a spare writable stick of at least 128 MiB. Back it up.
-   **Writing the image destroys the old contents.** Disconnect other
-   removable drives. Check the image against its trusted checksum if supplied.
-2. On Linux run `lsblk -o NAME,SIZE,MODEL,TRAN,MOUNTPOINTS` before and
-   after plugging it in. Match the new device by model and capacity.
-   Unmount all its partitions. Stop if you cannot identify it.
-3. In a disk image writer choose `rootfs.setup.img` as the source.
-   Select the **whole stick** as the destination. Check both names again.
-   Write the raw image from the start of the drive. Copying the file into
-   a folder will not work.
-4. Let the writer finish and verify the copy. Eject the stick safely.
-   Decline any offer to format it. Keep the matching setup kernel separately.
-
-### Use the Installer
-
-Start the setup kernel with the writable live volume and a spare target
-already attached. For a virtual machine see the
-[two-disk example](INSTALLING.md#try-the-installer-in-qemu).
-Use a screen of at least 1024 × 768. The live desktop opens without a
-password. Keep private files off it.
-
-1. **Installer** opens automatically. If you close it, open **Desktop**
-   at the top left and select **Installer**.
-2. Pick a language and keyboard. Test the keys with ordinary text.
-   The box shows every character. Choose a time zone for the live system.
-   Type the first letters of a city or use the arrows.
-3. Check the name, model and size of the destination. Selecting a whole
-   disk replaces all its partitions. Allow at least 130 MiB for this.
-   **Empty** means an existing Linux partition filled with zeroes.
-   **Free space** creates a partition in a gap on a GPT disk.
-   Both need at least 128 MiB. On i386, arm32, rv32, mips and ppc the
-   entire destination disk must be smaller than 2 GiB.
-   See [disk limits](INSTALLING.md#media-and-limits).
-4. Choose **Review**. Check the target again. Type its exact name,
-   including the partition number if shown. Choose **Erase and install**
-   or **Create and install**. Leave both drives connected.
-5. Wait for **System verified and saved**. Choose **Restart**. Once the
-   machine stops, detach the live volume. Start the installed disk with
-   the matching distribution kernel. If the installer opens again, check
-   which kernel and disk you started.
-
 ### Start the release
 
 1. Unpack the whole ZIP into a writable folder. Read `README.txt` there.
-   Install the graphical QEMU it names. Use version 8.2 or newer,
+   Install the named QEMU with GTK, SDL or Cocoa. Use version 8.2 or newer,
    at least 9.1 for loongarch64 and 10.2 for ppc.
 2. Open a terminal in that folder. On Linux or macOS run `sh ./start.sh`.
    In Windows PowerShell run `.\start.cmd`. Leave that terminal open.
-   It is also the machine's serial console.
+   It is also the **serial console**, a second place to log in using text.
 3. Work in the new graphical window. Changes are saved in `disk.img`.
    Open only one machine per disk. For a disposable session add
    `-snapshot` immediately after the script name. Everything you change
@@ -149,13 +111,23 @@ can read your files and may read what you type.
 
 ## Find a program
 
-Click **Desktop** at the top left. Scroll or use Page Down and Page Up.
-Click a program or select it with the arrows and press Enter.
-**Help** opens the short guide in Text Editor. Ctrl+F searches it.
-Ctrl+Q closes it.
+Click **Desktop** at the top left. Type the first few letters of a name
+or use the arrows. Press Enter to open the selection. Scroll or use
+Page Down and Page Up to see more programs. Esc closes the menu.
+
+**Get help for a program.** Right-click its button on the top panel or
+its name in the Desktop menu. Choose **Help**. With the keyboard, select
+the program in the menu and press Shift+F10, then choose **Help**.
+This works for the built-in programs on the default desktop.
+
+**Search all topics.** Open **Desktop → Help** or start from any Help
+topic. Press Ctrl+F and type a word such as `password` or `Trash`.
+The first match is highlighted. F3 goes forward and Shift+F3 goes back.
+Esc returns to the guide. Ctrl+Q closes it. If you see **No matches**,
+try one word in the language of the guide.
 
 Click a window’s panel button to bring it forward. Click again to minimise.
-On the default native desktop, tap Super (often the Windows key) for the
+On the default desktop, tap Super (often the Windows key) for the
 launcher. Alt+Tab switches windows when you release Alt. Super+E opens
 **Files**. Super+L locks. **Settings → Desktop keys** lets you change
 shortcuts. The end of Help lists the current bindings.
@@ -163,8 +135,11 @@ shortcuts. The end of Help lists the current bindings.
 - **Terminal** runs shell commands. Try `pwd` to see your folder,
   `ls` to list files and `exit` to leave. Use Ctrl+Shift+C and Ctrl+Shift+V
   to copy and paste. Ctrl+C can interrupt a running command.
+  Ctrl+Shift+F searches earlier output. Ctrl+Shift+T opens another tab.
+  Ctrl+Tab switches tabs. Ctrl+Shift+Q closes the current tab.
 - **Calculator** accepts expressions. Try `0.1+0.2` and press Enter.
-- **Picture Viewer** opens pictures. Scroll to zoom. Press F to fit.
+- **Picture Viewer** opens your pictures from Files. Page Down and
+  Page Up browse the folder. Scroll to zoom. Press F to fit.
   R turns the view without changing the file.
 - **Music** plays WAV, FLAC, Ogg Vorbis and MP3 on the native desktop.
   Open a track in Files or press Ctrl+O in Music, type a folder path
@@ -173,7 +148,8 @@ shortcuts. The end of Help lists the current bindings.
   and Right seek five seconds. Use - and + to adjust Music's volume.
 - **Screenshot** on native windows saves PNG files in your Pictures
   folder. Choose **Whole screen**, **Active window** or **Rectangle**,
-  then **Capture**. For a rectangle, drag in the preview and save it.
+  then **Capture**. For a rectangle, drag in the preview and choose
+  **Save**. Choose **Show in Files** to locate the picture.
   Capture is unavailable at login, while locked and on Wayland.
 - **Logs**, **Task Manager** and **About** help identify problems.
   In Logs select the current or previous system log and press Ctrl+U.
@@ -181,12 +157,35 @@ shortcuts. The end of Help lists the current bindings.
   **Settings** changes the desktop. Reopen programs after a language
   change. This guide uses the plain program names.
 
+## Adjust the desktop
+
+- **Screen size** — In **Settings → Display**, choose a size and click
+  **Try size**. You have 15 seconds to choose **Keep**. If the screen
+  becomes unreadable, wait for the old size to return. **Revert**
+  restores it immediately. A saved size applies to everyone.
+- **Text and contrast** — Open **Settings → Desktop keys**. Select
+  **Larger text** or **High contrast** and press Enter. Reopen programs
+  to see larger text. To change a shortcut, select it, press Enter,
+  then press the new keys. Esc cancels.
+- **Program names** — If the names differ from this guide, open
+  **Settings** (called **Upsettings** with fun names). Under **Display
+  names**, choose **Plain**. Reopen programs.
+- **Windows** — Right-click a program in the Desktop menu to **Pin to
+  panel**. Right-click a window button for **Move to desktop…**.
+  To find a window on another desktop, click the number beside Desktop
+  and choose a desktop. Super+D hides or brings back the windows.
+- **Notifications** — Right-click the clock. Select a message with the
+  arrows. Delete dismisses it. D switches **Do not disturb** on or off.
+  Esc closes the list. A normal click on the clock opens the calendar.
+
 ## Change the time zone
 
-Open **Settings → System → Date and time**. Search for a city in English
-or Chinese and choose a row. Give the administrator password and choose
+Open **Settings → System → Date and time**. Choose **Time zone**.
+Clear the existing value, search for a city in English or Chinese and
+choose a row. Give the administrator password and choose
 **Apply**. This saves the zone for everyone. The listed cities follow
-2026 rules. To use a fixed offset, enter minutes east of UTC instead.
+2026 rules. To use a fixed offset, enter a number from `-720` to `840`
+in minutes east of UTC.
 For example, enter `330` for UTC+05:30. Fixed offsets have no summer time.
 
 New Terminal commands follow the system unless you set `TZ` yourself.
@@ -201,8 +200,9 @@ The OS uses one Ethernet interface. There is no Wi-Fi setup.
 The optional [wired drivers](qualification/WIRED_NICS.md) cover specific
 Intel and Realtek devices. They are off in the default build.
 
-Click the network symbol on the panel. Open **Settings → Network → Status** for addresses, routers and DNS servers. An address alone does
-not tell you if a server is reachable.
+Click the network symbol on the panel for a quick check. Open
+**Settings → Network → Status** for addresses, routers and DNS servers.
+An address alone cannot tell you if a server is reachable.
 
 - For automatic setup, leave the **IPv4** address and router blank.
   Set **IPv6** to **Auto** and clear manual entries. This also works
@@ -218,11 +218,15 @@ not tell you if a server is reachable.
 
 ## Make and move files
 
-Your home is `/home/NAME`, where `NAME` is your account name.
+Your home is `/home/NAME`, where `NAME` is your account name. For example,
+Sam signs in as `sam` and keeps files in `/home/sam`.
+Files in the virtual machine stay on its disk. Your computer's folders
+do not appear in Files automatically.
 
 1. Open **Text Editor**. The launcher opens `notes.txt`. Press Ctrl+T for
-   a new tab. Type a few words. Press Ctrl+S, enter a filename in the
-   path field and press Enter. Ctrl+Shift+S saves under another name.
+   a new tab. Type a few words. Press Ctrl+S. Add `hello.txt` to the
+   folder path and press Enter. If asked to replace a file, press Esc
+   and choose another name. Ctrl+Shift+S saves under another name.
    Wait for the save to finish. Text files can be up to 10 MiB.
    Saving a file with several hard links updates all its names. If the
    editor cannot protect the old text, use Ctrl+Shift+S with a new name.
@@ -230,18 +234,44 @@ Your home is `/home/NAME`, where `NAME` is your account name.
    beside the document. Keep it until you have verified your text.
 2. Open **Files**. Alt+Home takes you home. Double-click a folder or
    file to open it. Backspace goes up. Ctrl+L lets you enter a path.
+   To find `hello.txt`, type `hello` with the file list selected.
    Ctrl+H shows hidden names. Ctrl+R refreshes the list.
 3. To make a folder press Ctrl+N. Replace any text in the name field.
    Press F7. To rename an item, select it first. Press Ctrl+N, replace
    its name and press F2. Esc returns focus to the file list.
+   If a name is too long, shorten it but keep the extension, such as `.txt`.
 4. Select a file in the list. Use Ctrl+C to copy or Ctrl+X to move. Open the
    destination **in the same Files window**. Press Ctrl+V. If a name
    is taken, choose **Keep both** to avoid replacing the other file.
-5. Press Delete. Read the question. Press Delete again to move the
-   item to **Trash**.
-   If Trash fails, another Delete can erase the file permanently.
-   Esc cancels. Ctrl+T opens Trash. Select an item and press Enter to
-   restore it. **Empty** discards the contents permanently.
+
+### Restore or delete files
+
+- Select an item and press Delete. Read the question. A second Delete
+  moves it to **Trash**. If the next prompt asks to delete permanently,
+  press **Esc** to keep the item. Another Delete will erase it.
+- Press Ctrl+T to open Trash. Select a file and press Enter to restore it.
+  Alt+Home takes you back to your home folder. Ctrl+Z can undo a recent
+  move, rename or move to Trash.
+- **Empty** or pressing Delete twice inside Trash permanently deletes
+  **everything in Trash**, even if you selected just one file.
+
+### Open a recent file or make a copy
+
+In Text Editor press Ctrl+E and choose a recent file. Ctrl+O lets you
+type a path. Ctrl+F finds text, Ctrl+H replaces it and Ctrl+Z undoes an
+edit. Ctrl+Tab switches tabs and Ctrl+W closes one.
+
+If the file changes on disk while you edit it, Ctrl+R reloads the disk
+copy and discards your edits. To keep both versions, press Ctrl+K and
+use Ctrl+Shift+S to save under a new name.
+
+### Pack or unpack files
+
+In Files, Ctrl-click items to select several. Press F8 to create a ZIP.
+For another format, press Ctrl+N, enter a name ending in `.tar` or
+`.tar.gz`, then press F8. Shift+F8 stores a ZIP without compression.
+Open an archive to preview its contents. F9 extracts to a new folder.
+Esc closes the preview.
 
 ## Use a data stick
 
@@ -254,7 +284,8 @@ Do not use them for backups. The aarch64, arm32, rv64 and rv32 boards
 lack the PCI mapping for this USB controller.
 
 A supported USB disk can be connected before or after start. A notice
-offers **Open** and **Eject**. Use a spare drive. Only one removable volume can be mounted at once.
+offers **Open** and **Eject**. Use a spare drive. Only one removable
+volume can be mounted at once.
 
 1. Open **Disks**. Choose **Refresh**. Check the model and size.
    Select the partition, or the disk itself for a volume without partitions.
@@ -318,7 +349,9 @@ For a supported pair follow [the import steps](#move-from-alpha-2-to-alpha-3).
 ## Language and Chinese input
 
 Choose English, 中文 or **Auto** under **Language** in **Settings**.
-Auto follows the system. Reopen programs. The input method is separate.
+Auto follows the system. Reopen programs, including Help. If the menus
+are in Chinese, open **桌面 → 设置** and select **English** under **语言**.
+The input method is separate.
 
 1. Click in Text Editor. Press Ctrl+Space to switch to pinyin.
 2. Type `nihao`. Choose a candidate by number (1–7) or press Space for
@@ -365,9 +398,17 @@ Wait for shutdown. Closing the QEMU window cuts power.
 
 ## If something goes wrong
 
+In **Logs**, choose a source. Ctrl+F finds text, Ctrl+L filters lines
+and Esc clears the filter. Ctrl+R reloads. Ctrl+Shift+F pauses or resumes
+automatic updates. The system log requires administrator access.
+In Terminal, `admin cat /var/log/system.log` shows the raw records.
+
 | Problem | What to try |
 | --- | --- |
 | The launcher stops | Read its message. Check the QEMU version, graphical display support and both image files. Close any other machine using the disk. |
+| Help is missing or will not open | Read `README.txt` in the release folder. Check that you unpacked the whole ZIP. |
+| A file disappeared | In Files press Alt+Home, then Ctrl+R. Check hidden files with Ctrl+H and Trash with Ctrl+T. In Text Editor try Ctrl+E. Changes made with `-snapshot` disappear when QEMU exits. |
+| A save fails | Keep the editor open. Check free space under **Settings → System → Storage**. Use Ctrl+Shift+S to save a copy in your home folder. |
 | Login fails | Check the selected name and keyboard. Clear the field with Ctrl+U. After an interrupted change try the new password. An administrator can use `admin passwd NAME` to reset another account. |
 | Only `root` appears after an interrupted setup | Choose **Create account** if offered. Use the existing root password twice. For a pending account change see [account recovery](native-users.md#login-and-session-entry). |
 | Setup stopped | Resume with the same name and password. For an unfinished disk installation see [installer recovery](INSTALLING.md#if-something-goes-wrong). |
@@ -378,7 +419,55 @@ Wait for shutdown. Closing the QEMU window cuts power.
 | A stick is missing or busy | Check boot attachment and format. Close programs using the drive. Refresh Disks. If unmount fails, keep the drive connected. |
 | A package change was interrupted | Use **Repair** if offered. If startup allows only the serial login, log in as the administrator, run `pkg recover` and check the result before rebooting. |
 
-For the release number, read `VERSION_ID` in **About** below the
-introduction. For a fault report, include that version, machine profile,
-QEMU version, steps and exact error. Remove private data from any excerpt. Never
-publish passwords, disk images or complete console logs.
+For the release number, read `VERSION_ID` in **About**. For a fault report,
+include that version, the machine profile, QEMU version, what you did and
+the exact error. Remove private data from any excerpt. Never publish
+passwords, disk images or complete console logs.
+
+## Try a separate installation
+
+### Write the live volume to a stick
+
+Skip this step for QEMU with image files. Only do this if you have a test
+setup that can start the matching kernel and present the stick to it.
+
+1. Use a spare writable stick of at least 128 MiB. Back it up.
+   **Writing the image destroys the old contents.** Disconnect other
+   removable drives. Check the image against its trusted checksum if supplied.
+2. On Linux run `lsblk -o NAME,SIZE,MODEL,TRAN,MOUNTPOINTS` before and
+   after plugging it in. Match the new device by model and capacity.
+   Unmount all its partitions. Stop if you cannot identify it.
+3. In a disk image writer choose `rootfs.setup.img` as the source.
+   Select the **whole stick** as the destination. Check both names again.
+   Write the raw image from the start of the drive. Copying the file into
+   a folder will not work.
+4. Let the writer finish and verify the copy. Eject the stick safely.
+   Decline any offer to format it. Keep the matching setup kernel separately.
+
+### Use the Installer
+
+Start the setup kernel with the writable live volume and a spare target
+already attached. For a virtual machine see the
+[two-disk example](INSTALLING.md#try-the-installer-in-qemu).
+Use a screen of at least 1024 × 768. The live desktop opens without a
+password. Keep private files off it.
+
+1. **Installer** opens automatically. If you close it, open **Desktop**
+   at the top left and select **Installer**.
+2. Pick a language and keyboard. Test the keys with ordinary text.
+   The box shows every character. Choose a time zone for the live system.
+   Type the first letters of a city or use the arrows.
+3. Check the name, model and size of the destination. Selecting a whole
+   disk replaces all its partitions. Allow at least 130 MiB for this.
+   **Empty** means an existing Linux partition filled with zeroes.
+   **Free space** creates a partition in a gap on a GPT disk.
+   Both need at least 128 MiB. On i386, arm32, rv32, mips and ppc the
+   entire destination disk must be smaller than 2 GiB.
+   See [disk limits](INSTALLING.md#media-and-limits).
+4. Choose **Review**. Check the target again. Type its exact name,
+   including the partition number if shown. Choose **Erase and install**
+   or **Create and install**. Leave both drives connected.
+5. Wait for **System verified and saved**. Choose **Restart**. Once the
+   machine stops, detach the live volume. Start the installed disk with
+   the matching distribution kernel. If the installer opens again, check
+   which kernel and disk you started.

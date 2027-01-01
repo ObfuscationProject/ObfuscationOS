@@ -437,7 +437,7 @@ static void confirm_action(gui_widget* widget, int index, void* user)
     {
         leave(
             app,
-            error                    ? gui_text("Signal failed. Check the process.", "信号发送失败，请检查进程。")
+            error ? gui_text("Check if the task is still running.", "操作失败，请检查任务是否仍在运行。")
             : app->signal == SIGSTOP ? gui_text("Stop requested.", "已请求停止。")
                                      : gui_text("Continue requested.", "已请求继续。")
         );
@@ -469,7 +469,7 @@ static void confirm_action(gui_widget* widget, int index, void* user)
     }
     else
     {
-        snprintf(text, sizeof(text), gui_text("Asked %s to end...", "已请 %s结束……"), app->target.name);
+        snprintf(text, sizeof(text), gui_text("Asked %s to end...", "已请求结束 %s…"), app->target.name);
     }
     leave(app, text);
     if (!error)
@@ -522,7 +522,7 @@ static void follow_target(tasks_app* app)
     }
     else if (app->step == TASKS_WAITING && app->uptime >= app->deadline)
     {
-        ask(app, TASKS_ASK_FORCE, gui_text("%s has not ended. Force it to end?", "%s还没结束。要强制结束吗？"));
+        ask(app, TASKS_ASK_FORCE, gui_text("%s has not ended. Force it to end?", "%s 仍在运行。要强制结束吗？"));
     }
     else if (app->step == TASKS_KILLED && app->uptime >= app->deadline)
     {
@@ -1138,7 +1138,7 @@ static void draw_graphs(tasks_app* app, gui_canvas* canvas)
     }
     else
     {
-        strcpy(line, gui_text("Disk counters unavailable", "磁盘计数不可用"));
+        strcpy(line, gui_text("Disk activity unavailable", "无法读取磁盘活动数据"));
     }
     graph_label(app, canvas, app->list->x, y + 20, line);
 }

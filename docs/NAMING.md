@@ -101,8 +101,8 @@ uses `key = value`.
 - `locale = zh | en`: absent, the system's file decides, then `$LANG` (`zh*` is
   zh, else en). Settings calls that "Auto".
 
-The Settings window (`wlsettings`) offers 整活名 / 正常名 with 正常名
-selected by default; its own title follows the choice at once ("Settings",
+The Settings window (`wlsettings`) offers Fun / Plain (整活名 / 正常名).
+Plain is selected by default. Its own title follows the choice at once ("Settings",
 or "Upsettings" with fun names). `desktop-settings names plain|fun` and
 `desktop-settings locale zh|en|auto` change one setting at a time.
 `desktop-settings show` prints the settings and `desktop-settings name ID`

@@ -642,7 +642,7 @@ int calc_init(calculator* c, gui_fontset* fonts, gui_chrome* chrome, int width, 
     {
         return -1;
     }
-    c->list->empty_text = gui_text("Enter a sum first", "请先计算");
+    c->list->empty_text = gui_text("Try 2+3 then Enter", "输入 2+3 按回车");
     /* Loading a complete history line must never keep part of the old expression. */
     char* buffer = realloc(c->entry->text, GUI_ENTRY_LIMIT + 1);
     if (!buffer)

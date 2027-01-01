@@ -1,7 +1,7 @@
 /*
  * wledit: the desktop text editor (WT3.3), a Wayland client on okgui.
  *
- *   wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide
+ *   wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide[=ID]
  *
  * Opens PATH (a missing file is a new document), edits UTF-8 text and saves
  * durably: the document goes to a new temporary file in the same directory,
@@ -567,7 +567,7 @@ int main(int argc, char** argv)
     static struct app app;
     gui_best_effort_messages();
     int width = 560, height = 400 + GUI_CONTENT_Y, size = 15;
-    const char *font_dir = NULL, *path = NULL;
+    const char *font_dir = NULL, *path = NULL, *topic = NULL;
     for (int index = 1; index < argc; ++index)
     {
         if (!strcmp(argv[index], "--size") && index + 1 < argc)
@@ -585,9 +585,10 @@ int main(int argc, char** argv)
         {
             font_dir = argv[++index];
         }
-        else if (!strcmp(argv[index], "--guide") && !path)
+        else if (!path && (!strcmp(argv[index], "--guide") || !strncmp(argv[index], "--guide=", 8)))
         {
             path = gui_text(EDITOR_GUIDE_EN, EDITOR_GUIDE_ZH);
+            topic = argv[index][7] ? argv[index] + 8 : NULL;
         }
         else if (argv[index][0] != '-' && !path)
         {
@@ -597,8 +598,8 @@ int main(int argc, char** argv)
         {
             fputs(
                 gui_text(
-                    "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n",
-                    "用法：wledit [--size 宽x高] [--font-size 像素] [--font-dir 目录] 路径|--guide\n"
+                    "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide[=ID]\n",
+                    "用法：wledit [--size 宽x高] [--font-size 像素] [--font-dir 目录] 路径|--guide[=ID]\n"
                 ),
                 stderr
             );
@@ -609,14 +610,15 @@ int main(int argc, char** argv)
     {
         fputs(
             gui_text(
-                "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n",
-                "用法：wledit [--size 宽x高] [--font-size 像素] [--font-dir 目录] 路径|--guide\n"
+                "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide[=ID]\n",
+                "用法：wledit [--size 宽x高] [--font-size 像素] [--font-dir 目录] 路径|--guide[=ID]\n"
             ),
             stderr
         );
         return 2;
     }
-    const char* name = gui_display_name("editor", "Text Editor");
+    int guide = editor_is_guide(path);
+    const char* name = guide ? gui_display_name("help", "Help") : gui_display_name("editor", "Text Editor");
     gui_fontset* fonts = gui_chrome_open_app(&app.chrome, font_dir, name, GUI_FACE_UI, size);
     if (!fonts)
     {
@@ -645,7 +647,14 @@ int main(int argc, char** argv)
         .text_state = text_state,
         .text_edit = text_edit
     };
-    app.window = gui_window_open(name, "org.obfuscationos.editor", width, height, &handlers, &app);
+    app.window = gui_window_open(
+        name,
+        guide ? "org.obfuscationos.help" : "org.obfuscationos.editor",
+        width,
+        height,
+        &handlers,
+        &app
+    );
     if (!app.window)
     {
         return fail("window");
@@ -684,6 +693,7 @@ int main(int argc, char** argv)
     }
     app.watch.fd = -1;
     app.ed.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
+    app.ed.guide_topic = topic;
     editor_open(&app.ed, path);
     schedule_syntax(&app);
     check_disk(&app);

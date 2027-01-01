@@ -101,7 +101,10 @@ void gui_find_count(gui_find* bar)
 {
     char count[48];
     snprintf(count, sizeof(count), "%lu / %lu", bar->count ? bar->current + 1UL : 0UL, (unsigned long)bar->count);
-    const char* text = bar->failed ? gui_text("Out of memory", "内存不足") : count;
+    const char* text = bar->failed            ? gui_text("Out of memory", "内存不足")
+                       : !bar->pattern.length ? gui_text("Type to find", "输入要查找的内容")
+                       : !bar->count          ? gui_text("No matches", "未找到匹配项")
+                                              : count;
     if (strcmp(bar->count_label->text, text))
     {
         gui_set_text(bar->count_label, text);

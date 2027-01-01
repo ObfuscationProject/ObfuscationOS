@@ -961,8 +961,9 @@ static void program_failed(struct desktop* d, int entry, int code)
     {
         return;
     }
-    const char* body = code == ENOENT ? gui_text("Program missing. Check Packages.", "找不到程序。请检查软件包。")
-                                      : gui_text("Could not start. Try again.", "无法启动。请重试。");
+    const char* body = code == ENOENT
+                           ? gui_text("Program missing. Check Package Manager.", "找不到程序，请在软件包管理器中检查。")
+                           : gui_text("Could not start. Try again.", "无法启动。请重试。");
     notify(
         d,
         entry == INPUT_METHOD_ENTRY ? gui_text("Input method", "输入法") : dk_entry_name(&d->entries[entry]),
@@ -980,7 +981,7 @@ static int ending(const struct desktop* d)
 }
 
 #ifdef OK_GUI_NATIVE
-static int submit(struct desktop* d, unsigned action, int entry, unsigned shot)
+static int submit(struct desktop* d, unsigned action, int entry, unsigned shot, const char* topic)
 {
     if (d->pending)
     {
@@ -993,7 +994,18 @@ static int submit(struct desktop* d, unsigned action, int entry, unsigned shot)
         {
             return EINVAL;
         }
-        strcpy(command.exec, action == NATIVE_DOCUMENT ? d->document : d->entries[entry].exec);
+        const char* exec = action == NATIVE_DOCUMENT ? d->document : d->entries[entry].exec;
+        if (topic)
+        {
+            if (snprintf(command.exec, sizeof(command.exec), "%s=%s", exec, topic) >= (int)sizeof(command.exec))
+            {
+                return E2BIG;
+            }
+        }
+        else
+        {
+            strcpy(command.exec, exec);
+        }
         strcpy(command.id, d->entries[entry].id);
     }
     if (d->control < 0)
@@ -1035,7 +1047,7 @@ static void start_at(struct desktop* d, int entry, const char* path)
             notify(
                 d,
                 dk_entry_name(&previous),
-                gui_text("The package changed. Reopen the launcher.", "软件包已更改，请重新打开启动器。")
+                gui_text("Package changed. Reopen the Desktop menu.", "软件包已变更，请重新打开桌面菜单。")
             );
             return;
         }
@@ -1045,7 +1057,7 @@ static void start_at(struct desktop* d, int entry, const char* path)
     {
         snprintf(d->document, sizeof(d->document), "%s", path);
     }
-    int error = submit(d, path ? NATIVE_DOCUMENT : NATIVE_RUN, entry, 0);
+    int error = submit(d, path ? NATIVE_DOCUMENT : NATIVE_RUN, entry, 0, NULL);
     if (error)
     {
         program_failed(d, entry, error);
@@ -1152,7 +1164,11 @@ static const char* request_name(enum sc_request request)
 static void request_failed(struct desktop* d, enum sc_request request, const char* code)
 {
     gui_message("OK_DESKTOP request=%s result=%s\n", request_name(request), code);
-    notify(d, gui_text("Session", "会话"), gui_text("The session service refused this.", "会话服务拒绝了这个请求。"));
+    const char* message = request == SC_LOCK     ? gui_text("Could not lock. Try again.", "锁屏失败，请重试。")
+                          : request == SC_LOGOUT ? gui_text("Could not log out. Try again.", "注销失败，请重试。")
+                          : request == SC_REBOOT ? gui_text("Could not restart. Try again.", "重启失败，请重试。")
+                                                 : gui_text("Could not shut down. Try again.", "关机失败，请重试。");
+    notify(d, gui_text("Desktop", "桌面"), message);
 }
 
 #ifdef OK_GUI_NATIVE
@@ -1162,7 +1178,7 @@ static void ask_session(struct desktop* d, enum sc_request request)
                       : request == SC_LOGOUT ? NATIVE_LOGOUT
                       : request == SC_REBOOT ? NATIVE_REBOOT
                                              : NATIVE_SHUTDOWN;
-    if (submit(d, action, -1, 0))
+    if (submit(d, action, -1, 0, NULL))
     {
         request_failed(d, request, "unavailable");
     }
@@ -1656,7 +1672,12 @@ static void net_notice(struct desktop* d)
     const dk_net* net = &d->net;
     if (net->state == DK_NET_OFF)
     {
-        snprintf(body, sizeof(body), "%s", gui_text("Not connected.", "没有连接。"));
+        snprintf(
+            body,
+            sizeof(body),
+            "%s",
+            gui_text("Offline. Check Settings > Network.", "网络未连接，请查看“设置”中的“网络”。")
+        );
     }
     else if (net->state == DK_NET_WAIT)
     {

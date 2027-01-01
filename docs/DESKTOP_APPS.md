@@ -643,7 +643,7 @@ Documents up to and including 10 MiB can be saved and reopened. A missing
 path starts a new file. Other read failures preserve the current document,
 save destination and undo history.
 
-`wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide`, 560x400 at
+`wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide[=ID]`, 560x400 at
 15 px: a File menu (Save, Reload, Find, Replace, Go to line, Save As, New, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field and Ctrl+Q quits. A close request or Ctrl+Q on a dirty
@@ -675,8 +675,12 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   With the text focused in a named document, Ctrl+S cancels Save As and
   saves to the current path. A refused Save As leaves the modified mark
   and the saved undo position unchanged.
-- Help in the launcher runs `wledit --guide`. The build extracts the quick
-  guide from the single marked block in
+- Help in the launcher runs `wledit --guide`. The native program menu
+  passes the launcher ID, for example `wledit --guide=files`. The editor
+  scrolls to the numbered topic in either language. An unknown ID or
+  missing heading opens the top of the guide. Ctrl+F searches the whole
+  document. Help does not add a recent file.
+  The build extracts the quick guide from the single marked block in
   [Running the desktop](RUNNING_THE_DESKTOP.md#quick-guide). Each English
   paragraph, joined with single spaces, needs one tab-separated Chinese
   translation in [guide.zh.tsv](../apps/gui/editor/guide.zh.tsv). Duplicate
@@ -1245,7 +1249,7 @@ With `--proc` the hosted test reads a directory listing only its own processes.
 Window titles come from the registry (`gui_display_name`) and the chrome
 draws them. Plain names are the default (decision 0009): a fresh install,
 with no settings file, shows "Terminal", "Settings", "Logs". The Settings
-window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by default)
+window (`wlsettings`) offers Fun / Plain (整活名 / 正常名, Plain by default)
 and the language on segmented toggles, saving each change at once;
 `desktop-settings names plain|fun` and `desktop-settings locale zh|en|auto` do the same from
 the command line. Both replace the user's settings file durably

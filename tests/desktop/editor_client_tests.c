@@ -807,6 +807,34 @@ static int guide_load(void* context, const char* path, char** data, size_t* leng
     return !strcmp(answer, "partial") ? EIO : 0;
 }
 
+static void search_guide(gui_fontset* fonts, const char* path, int zh)
+{
+    static editor ed;
+    const char* page = zh ? "帮助\n1 / 开始\n查找\n3 / 文件管理器\n查找\n" : "Help\n1 / Start\nFind\n3 / Files\nFind\n";
+    editor_io io = {.load = guide_load, .context = (void*)page, .queue.submit = hold};
+    assert(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.guide_topic = "files";
+    editor_open(&ed, path);
+    held.run(held.data);
+    gui_io_complete(io.queue, held);
+    assert(!strncmp(ed.data + ed.caret, "3 / ", 4) && !ed.recent[0].path[0]);
+    press(&ed, 33, GUI_MOD_CTRL);
+    assert(ed.find.mode == GUI_FIND);
+    assert(!gui_set_text(ed.find.query, zh ? "查找" : "find"));
+    gui_find_sync(&ed.find);
+    assert(ed.find.count == 2 && ed.find.current == 1 && ed.marked);
+    press(&ed, 61, 0);
+    assert(!ed.find.current && ed.marked);
+    press(&ed, 61, GUI_MOD_SHIFT);
+    assert(ed.find.current == 1);
+    assert(!gui_set_text(ed.find.query, "xyz"));
+    gui_find_sync(&ed.find);
+    assert(!ed.find.count && !strcmp(ed.find.count_label->text, zh ? "未找到匹配项" : "No matches"));
+    press(&ed, 1, 0);
+    assert(!ed.find.mode && !ed.dirty);
+    editor_free(&ed);
+}
+
 static void guides(gui_fontset* fonts)
 {
     static editor ed;
@@ -814,6 +842,7 @@ static void guides(gui_fontset* fonts)
     {
         gui_names_configure(GUI_NAMES_PLAIN, zh ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
         const char* path = zh ? "/usr/share/desktop-apps/guide-zh.txt" : "/usr/share/desktop-apps/guide-en.txt";
+        search_guide(fonts, path, zh);
         const char* answers[] = {NULL, "", "partial", "bad\xff", zh ? "帮助" : "Help"};
         for (int i = 0; i < 5; i++)
         {

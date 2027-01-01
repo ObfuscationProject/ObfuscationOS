@@ -1,26 +1,27 @@
 # Documentation
 
-Start with the user guide for everyday tasks. For a change to the OS,
-read the architecture tour and contributing guide first. Each entry below
-links to one document. Design decisions and dated test notes describe
-their own scope. Check the implementation before relying on an old limit.
-
 ## Users
 
-- [User guide for the test release](USER_GUIDE.md)
-- [Live installer, first start and boot images](INSTALLING.md)
-- [Desktop handbook, setup, controls and recovery](RUNNING_THE_DESKTOP.md#quick-guide)
+**New to alpha 3?** [Start the release ZIP in QEMU](USER_GUIDE.md#start-the-release).
+The same guide covers accounts, saving files, Chinese input, networking,
+shutdown and troubleshooting. You can run the ZIP without installing it.
+
+On the desktop, open **Desktop → Help** and press Ctrl+F to search.
+For help with a built-in program, right-click its panel button and
+choose **Help**. The handbook opens in your desktop language.
+
+- [Desktop handbook and keyboard shortcuts](RUNNING_THE_DESKTOP.md#quick-guide)
+- [Install on a separate virtual disk or resume setup](INSTALLING.md)
 - [Administrator commands and password changes](ADMIN.md)
 - [Optional programs and their installation checks](STORE.md)
-- [Programs built in ObfuscationPorts for an image](IMAGE_STAGES.md)
 - [Installing and using Python](PYTHON.md)
-- [PACE tools and offline build](PACE.md)
 - [Serial and rescue shell commands, pipelines and jobs](../apps/oksh/README.md)
 - [Instructions shipped with a release archive](../config/release-readme.txt)
 - [Sample text and picture files](../apps/gui/samples/README.txt)
 
 ## Application developers
 
+- [PACE tools and offline build](PACE.md)
 - [Write and sign a bilingual window](SDK_TUTORIAL.md)
 - [Application interface and compatibility checks](SDK_INTERFACE.md)
 - [AppKit controls, drawing and events](APPKIT.md)
@@ -41,6 +42,10 @@ their own scope. Check the implementation before relying on an old limit.
 
 ## System developers
 
+For a change to the OS, start with the architecture tour and contributing
+guide. Dated test notes describe the versions tested.
+
+- [Programs built in ObfuscationPorts for an image](IMAGE_STAGES.md)
 - [Startup sequence, measurement and memory](STARTUP.md)
 - [C library instruction counts and terminal row comparison](PERFORMANCE_LIBC.md)
 - [What the event queue would cost the desktop](qualification/EVENT_QUEUE.md)

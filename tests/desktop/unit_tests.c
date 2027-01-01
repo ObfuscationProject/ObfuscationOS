@@ -1488,7 +1488,7 @@ static void test_editor(gui_fontset* fonts)
     editor_key(&ed, &key); /* A repeat cannot confirm the close. */
     CHECK(!ed.quit && ed.quit_armed);
     ctrl(&ed, 31); /* Ctrl+S */
-    CHECK(fs.saves == 1 && fs.length == 10 && !ed.dirty && !strcmp(ed.message, "Saved (probably). 10 bytes"));
+    CHECK(fs.saves == 1 && fs.length == 10 && !ed.dirty && !strcmp(ed.message, "Saved. 10 bytes"));
     editor_request_quit(&ed);
     CHECK(ed.quit);
     ed.quit = 0;
@@ -2920,6 +2920,7 @@ static void test_missing_log(gui_fontset* fonts)
     logs_select(&app, 1);
     CHECK(fake.sizes == 1 && fake.failures == 1 && fake.error == ENOENT && !strcmp(fake.step, "size"));
     CHECK(strstr(app.status->text, "not present"));
+    CHECK(app.text->empty_text && strstr(app.text->empty_text, "unavailable"));
     app.ui.dirty = 0;
     for (int tick = 0; tick < 1 + 2 + 4 + 8 + 3 * LOGS_RETRY_TICKS; ++tick)
     {
@@ -3217,7 +3218,7 @@ static void test_theme(gui_fontset* ui, const char* font_dir)
     gui_canvas_init(&canvas, pixels, W, H, W);
     gui_fill(&canvas, 0, 0, W, H, OK_THEME_PAPER);
     chrome.focused = 1;
-    gui_chrome_status(&chrome, &canvas, W, H, "Saved (probably).");
+    gui_chrome_status(&chrome, &canvas, W, H, "Saved.");
     gui_chrome_draw(&chrome, &canvas, W, H, "notes.txt");
 #ifdef OK_GUI_SERVER_FRAME
     CHECK(pixels[0] == OK_THEME_PAPER && gui_chrome_hit(W, 40, 10) == GUI_CHROME_NONE);

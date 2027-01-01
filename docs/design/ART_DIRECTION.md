@@ -171,7 +171,7 @@ Drawn by `wldesktop` and `wlgreeter` (docs/DESKTOP_SHELL.md):
 - The desktop has English and Simplified Chinese text. Plain names are
   the default. The greeter uses “Welcome back.” in plain mode and
   “Welcome back. Don't trust us just yet.” in fun mode. The editor's
-  “Saved (probably).” message includes the byte count.
+  “Saved.” message includes the byte count.
   See [names and language](../NAMING.md).
 
 ## Verification

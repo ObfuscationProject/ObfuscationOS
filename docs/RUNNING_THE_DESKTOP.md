@@ -240,22 +240,25 @@ to compare files. The login shell and Terminal default both `EDITOR` and
 ## Quick guide
 
 Open **Help** in the launcher to read the following handbook in English or
-Chinese. The build installs just the marked section. It uses the default
-application names. The development build above omits the optional
+Chinese. On the default desktop, right-click a built-in program on the panel
+or in the launcher and choose **Help** to open its topic. Use Ctrl+F to
+search the whole handbook. It uses the default program names.
+Only the marked section appears in Help. The development build above omits the optional
 [package seed](PACKAGES.md).
 
 <!-- guide -->
 Desktop quick guide
 
-Page Down and Page Up scroll. Ctrl+F finds. Ctrl+Q closes.
+Ctrl+F searches all topics. F3 finds the next match. Esc ends search.
+Page Up and Page Down scroll. Ctrl+Q closes Help.
 
 1 / First start
 
-After installing, choose language, US/UK keys, time zone and background.
+After installation, pick a language, keyboard, time zone and background.
 
-Names take 1-31 characters. Start with a-z or _. Digits and - may follow.
+Use 1-31 characters. Start with a-z or _. You can then add digits and -.
 
-Reserved names include root, display, greeter and audio.
+Avoid root, display, greeter and audio.
 
 Type your password twice. Choose Create account.
 
@@ -267,130 +270,104 @@ Select your name. Type your password to log in or unlock.
 
 2 / Desktop
 
-Desktop lists apps. Page Down and Page Up turn pages. Use arrows and press
-Enter.
+Click Desktop. Type the start of a program name or use arrows. Press
+Enter to open it.
 
-Panel buttons raise or minimise windows.
+Right-click a program in the menu or panel for Help or pin options.
+Shift+F10 works in the menu.
 
-Native defaults follow. Super opens Desktop, Super+P the panel. Tab or
-arrows move. Press Enter or Esc. Super+L locks.
+Click a window on the panel to bring it forward. Click again to
+minimise.
 
-Right-click or Shift+F10 opens pin options. Panel menus move pins and
-reopen files. Click the clock for dates.
+Super opens Desktop. Super+P selects the panel. Super+L locks.
 
-Alt+Tab previews, Shift reverses. Release Alt to switch, Esc to cancel.
-Super+D hides/restores.
+Hold Alt and tap Tab to pick a window. Release Alt to switch. Esc
+cancels. Super+D shows the desktop.
 
-Click desktop numbers to switch. The window menu offers On all desktops.
+Click the desktop number and choose a desktop. Drag windows to an edge
+to tile them.
 
-Super+Up maximises, Super+Down restores. Drag to an edge to tile.
+Click the clock for dates. Right-click for notifications or use
+Ctrl+Alt+N. D toggles Do not disturb.
 
-Right-click the clock (click on Wayland) for notifications. Ctrl+Alt+N in
-apps or F8 in menus also works. Arrows browse up to 16.
+3 / Files
 
-Press Enter to reopen if offered, Delete dismisses, Esc closes. D toggles
-Do not disturb.
+Double-click or press Enter to open. Backspace goes up. Alt+Home goes
+home. Ctrl+L edits the path.
 
-3 / Files and text
+Ctrl+1 lists files. Ctrl+2 shows icons. Ctrl+S sorts. Ctrl+H shows
+hidden files. Ctrl+I shows details. Ctrl+R refreshes.
 
-In Files double-click or press Enter to open. Backspace goes up. Tab
-reaches the sidebar. Alt+Home goes home. Ctrl+L edits the path.
+Ctrl+N focuses the name. Type a new name. F7 creates a folder. F2
+renames the selection.
 
-Ctrl+1 list, Ctrl+2 icons, Ctrl+S sort, Ctrl+H hidden, Ctrl+I owner,
-permissions and size, Ctrl+R refresh.
+Ctrl-click to select several files. Ctrl+A selects all. Drag to move.
+Hold Ctrl to copy.
 
-Shift selects ranges. Ctrl-click toggles items. Try Ctrl and arrows then
-Space. Ctrl+A selects all. Drag to move, hold Ctrl to copy.
+Ctrl+C copies. Ctrl+X cuts. Open the destination in this window and use
+Ctrl+V. K keeps both files.
 
-Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes in this Files window. R
-replaces, K keeps both, S skips. A first applies to all. Esc cancels.
+Press Delete twice for Trash. If asked to delete forever, Esc cancels.
+Delete again erases the item.
 
-Ctrl+N edits the name. Replace it, then F2 renames, F5 copies, F6 moves or
-F7 creates a folder.
+Ctrl+T opens Trash. Press Enter to restore. Delete twice empties ALL of
+Trash. Ctrl+Z undoes a move, rename or move to Trash.
 
-Delete twice moves to Trash. If asked to delete permanently instead, press
-Delete again or Esc to keep.
-
-Ctrl+T opens Trash. Press Enter to restore, Delete twice empties forever.
-Ctrl+Z undoes rename, move or trash.
-
-F8 packs a .zip, .tar or .tar.gz. Shift+F8 stores ZIP without compression.
-F9 extracts to a new folder. Esc closes preview.
-
-In Text Editor Ctrl+N starts a file, Ctrl+S saves, Ctrl+Shift+S saves as.
-
-Ctrl+T new tab, Ctrl+W close, Ctrl+O open. Ctrl+E lists recent files. Type
-a number to resume.
-
-You can keep typing during highlighting. Press Enter to indent. Ctrl+/
-toggles comments. Ctrl+Z undoes.
+F8 makes a ZIP. Shift+F8 skips compression. F9 extracts an archive to a
+new folder.
 
 4 / Terminal
 
-Type pwd and press Enter for your folder, ls for files, exit to quit.
+Type pwd and press Enter for your folder. Try ls for files and exit to
+quit.
 
-Ctrl+Shift+C copies, Ctrl+Shift+V pastes. Text Editor uses Ctrl+C and
-Ctrl+V.
+Ctrl+Shift+C copies. Ctrl+Shift+V pastes. Ctrl+C can stop a command.
 
-Ctrl+Shift+T opens a shell here or in your home folder. Ctrl+Shift+Q
-closes a tab. Repeat after a warning to confirm. Native Ctrl+Shift+P
-toggles Private input.
+Ctrl+Shift+T opens a tab here or in your home folder. Ctrl+Tab switches
+tabs. Ctrl+Shift+Q closes one.
 
-Ctrl+Tab switches tabs in both apps. Shift reverses. Middle-click a tab to
-close it.
+Ctrl+Shift+P toggles Private input to bypass pinyin.
 
-Hold Ctrl and scroll to zoom. Shift selects in mouse apps. Ctrl-click a
-link for its full address.
+Ctrl-click a link for its full address. Ctrl+Shift+Y copies it. Esc
+cancels.
 
-Ctrl+Shift+Y copies, Esc cancels. These also approve or deny clipboard
-changes.
+5 / Package Manager
 
-5 / Packages
+Under Available, use Ctrl+F to search. Pick a package and choose
+Install. Check space and version.
 
-In Package Manager F5 reloads. Under Available use Ctrl+F, select a
-package and choose Install.
+Choose Continue, type the administrator password and click Apply. Stop
+safely keeps completed changes.
 
-Update from Updates, remove from Installed. Check names, versions and
-space.
+Installed lets you remove packages. Update all includes packages hidden
+by a search.
 
-Choose Continue, type the administrator password, then Apply. Stop safely
-keeps completed changes.
-
-Check online refreshes a saved index. Update all ignores search filters.
-Some packages add commands only.
-
-In Terminal replace HOST/PATH with your repository.
+F5 reloads the local list. To set up Check online, replace HOST/PATH
+with your repository in Terminal.
 
 admin pkg -r http://HOST/PATH update
 
 6 / Accounts and passwords
 
-Settings > Password needs your old password and the new one twice. Choose
-Change password.
+In Settings > Password, type your old password and the new one twice.
+Click Change password.
 
-root starts with the first desktop user's password. Run admin passwd root
-to change it separately.
+The administrator starts with the first user’s password. In Terminal run
+admin passwd root to change it.
 
-Add users at the serial Login: prompt with :useradd and administrator
-credentials.
+To add a user, type :useradd at the serial Login: prompt. You need the
+administrator password.
 
-7 / Network
+7 / Network and time
 
-Click the network icon for addresses. Allow time for DHCP.
+In Settings > Network, leave IPv4 blank for DHCP. For a fixed address
+include /prefix. Manual DNS takes priority.
 
-For temporary changes open Settings > System. Use arrows and press Enter.
-Tab moves. Choose Apply.
+Choose Save, enter the administrator password and click Save network.
+Check Status. This affects everyone.
 
-Network offers DHCP, Fixed (IPv4/prefix and optional gateway) or DNS
-(blank resets).
-
-Date and time saves a city for everyone. Sync now needs a server.
-
-Settings > Network saves for all users. Leave IPv4 blank for DHCP or
-include /prefix. Manual DNS overrides auto. Choose Save, give the
-administrator password, then Save network.
-
-IPv6 Auto and On accept router advertisements. Check Status after saving.
+Settings > System > Network lasts until restart. Date and time saves the
+city for everyone.
 
 8 / Sound
 
@@ -400,37 +377,32 @@ Music: Ctrl+O adds a folder, Space plays or pauses, Left or Right seeks.
 
 9 / Keyboard and languages
 
-In Settings > Language, Auto follows the system. Reopen apps.
+Settings > Language > Auto uses the system language. Reopen apps.
 
-Ctrl+Space toggles pinyin. Try nihao. Space or 1-7 picks. Page Up and
-Page Down turn pages. Esc cancels.
+Ctrl+Space toggles pinyin. Type nihao. Press Space or 1-7 to choose. Esc
+cancels. Passwords use direct keys.
 
 Shift+Space changes width. Ctrl+. switches marks. Ctrl+Alt+I/F/L
 toggle initials/fuzzy/learning. Ctrl+Shift+Delete clears learning.
 
-System sets key repeat, Y/Z order, scrolling and default readers.
+In Display, select a size. Click Try size, then Keep or Revert.
 
-Use native Desktop keys for 2-8 desktops, reduced motion, larger text
-(reopen apps) and high contrast.
+Use Desktop keys to change shortcuts or text size. Reopen apps for
+larger text. See the last page for current shortcuts.
 
-Select a shortcut, press Enter and type keys. Check warnings. Native Help
-lists current bindings.
+10 / Screenshot
 
-10 / Screenshots
+Choose Whole screen, Active window or Rectangle. Click Capture. For a
+rectangle drag in the preview and click Save.
 
-In native Screenshot choose Whole screen, Active window or Rectangle.
-Click Capture.
+Find the PNG in ~/Pictures or choose Show in Files.
 
-Print captures, Alt+Print targets windows, Shift+Print areas. Confirm in
-apps.
+11 / Task Manager and Logs
 
-Drag in preview and Save. See ~/Pictures for the PNG or choose Show in
-Files.
+In Logs use Ctrl+F to find text and Ctrl+R to reload.
 
-11 / Stuck or closed apps
-
-In Task Manager Ctrl+T toggles the tree, Ctrl+G cycles CPUs. Delete
-requests End task. Ctrl+P stops or continues a task.
+In Task Manager Ctrl+T shows the task tree. Ctrl+G switches CPUs. Ctrl+P
+pauses or resumes a task.
 
 Ctrl+S opens Services. Tab to Start or Stop. Give the administrator
 password if asked. Esc returns.
@@ -441,26 +413,25 @@ Save first. Check the name before End task.
 
 Use Force end last. It risks data loss.
 
-After crashes use Open again or restart from Desktop. Check saved work.
+After a crash click Open again and check the file.
 
 12 / Leaving safely
 
-Use the top right power menu. Lock keeps your session. Save and Log out to
-switch users.
+Save first. Use the power menu at the top right. Lock keeps apps open.
+Log out to switch users.
 
-Close apps. Confirm Shut down or Ask to close. At Force exit choose Cancel
-to check work.
+Choose Shut down. Cancel at Force exit to check unsaved work. Wait for
+power off before closing QEMU.
 
-Wait for power off. Closing the machine window risks data loss.
+13 / About this alpha
 
-13 / Alpha limits
-
-Back up elsewhere. Only run trusted apps. They can read your files. Real
-hardware is untested.
-
-No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.
+Find VERSION_ID in About. Back up outside QEMU. Use trusted apps only.
+Real hardware is untested.
 
 14 / Disks
+
+The standard QEMU launcher does not connect real USB drives. On a setup
+with USB support, check the drive size first.
 
 Plug in USB. Choose Open in the notice, or select a volume in Disks. Tab
 then press Enter.
@@ -471,6 +442,37 @@ Done before unplugging.
 
 New table… replaces all partitions. Formatting erases one. Back up and
 check the disk before Erase data. Stay connected until done.
+
+15 / Calculator
+
+Type 0.1+0.2 and press Enter. Up recalls a calculation. F2 changes the
+keypad.
+
+16 / Picture Viewer
+
+Open a picture in Files. Scroll to zoom. F fits. R rotates the view.
+Page Down shows the next picture.
+
+17 / Text Editor
+
+Ctrl+T opens a tab. Type a note and save it. For a new file, enter a
+name and press Enter.
+
+In Text Editor Ctrl+N starts a file, Ctrl+S saves, Ctrl+Shift+S saves
+as.
+
+Ctrl+O opens a path. Ctrl+E lists recent files. Ctrl+W closes a tab.
+
+You can keep typing while code colours appear. Ctrl+/ toggles comments.
+Ctrl+Z undoes.
+
+18 / Installer
+
+On the live system, check the target model and size. A whole disk
+install erases every partition. Back up first.
+
+Type the exact target name to confirm. Keep both drives connected until
+the check finishes.
 <!-- /guide -->
 
 ## Change your password

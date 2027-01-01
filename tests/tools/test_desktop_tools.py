@@ -85,8 +85,10 @@ class FontSetTests(unittest.TestCase):
                              "Ctrl+Shift+T", "Ctrl+Shift+Y", "Super+P", "Super+L", "Super+D", "Shift+F10",
                              "Ctrl+Z", "Shift+F8", "F9", "Alt+Home", "Ctrl+1", "Ctrl+2", "ZIP"):
                 self.assertIn(shortcut, page.replace("\n", ""))
-            self.assertEqual(re.findall(r"^(\d+) / ", page, re.M), [str(n) for n in range(1, 15)])
+            self.assertEqual(re.findall(r"^(\d+) / ", page, re.M), [str(n) for n in range(1, 19)])
             self.assertIn("admin pkg -r http://HOST/PATH update", page)
+            for key in ("Ctrl+F", "F3", "Esc", "Ctrl+Q"):
+                self.assertIn(key, page.split("1 / ")[0])
         shortcuts = r"Ctrl\+(?:Shift\+)?[A-Za-z]+|Page (?:Up|Down)|Backspace|Space|\bF[257]\b"
         for row in build_desktop.GUIDE_ZH.read_text(encoding="utf-8").splitlines():
             english, chinese = row.split("\t")

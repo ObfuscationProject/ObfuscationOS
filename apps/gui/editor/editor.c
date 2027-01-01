@@ -1870,6 +1870,39 @@ int editor_is_guide(const char* path)
     return !strcmp(path, EDITOR_GUIDE_EN) || !strcmp(path, EDITOR_GUIDE_ZH);
 }
 
+/* Both translations use the same numbered headings. Keep the full document searchable. */
+static size_t guide_start(const char* data, const char* topic)
+{
+    static const struct
+    {
+        const char *id, *heading;
+    } pages[] = {
+        {"files", "\n3 / "},
+        {"editor", "\n17 / "},
+        {"terminal", "\n4 / "},
+        {"pkg", "\n5 / "},
+        {"settings", "\n9 / "},
+        {"screenshot", "\n10 / "},
+        {"tasks", "\n11 / "},
+        {"logs", "\n11 / "},
+        {"about", "\n13 / "},
+        {"disks", "\n14 / "},
+        {"calc", "\n15 / "},
+        {"viewer", "\n16 / "},
+        {"installer", "\n18 / "}
+    };
+
+    for (size_t i = 0; topic && i < sizeof(pages) / sizeof(pages[0]); ++i)
+    {
+        if (!strcmp(topic, pages[i].id))
+        {
+            const char* heading = strstr(data, pages[i].heading);
+            return heading ? (size_t)(heading + 1 - data) : 0;
+        }
+    }
+    return 0;
+}
+
 static void loaded(void* context, int start_error)
 {
     editor* ed = context;
@@ -1966,7 +1999,12 @@ static void loaded(void* context, int start_error)
             message,
             sizeof(message),
             "%s",
-            guide             ? gui_text("Cannot open Help. Try again later.", "无法打开帮助。请稍后重试。")
+            guide ? gui_text(
+                        "Cannot open Help. Check README.txt in the ZIP.",
+                        "帮助无法打开，请查看发行包里的 README.txt。"
+                    )
+            : error == EFBIG
+                ? gui_text("File too large. Open a file up to 10 MiB.", "文件过大，请打开不超过 10 MiB 的文本。")
             : error == EILSEQ ? gui_text("Cannot open. Choose a UTF-8 text file.", "无法打开。请选择 UTF-8 文本文件。")
                               : gui_text("Open failed. Check the name and access.", "打开失败。请检查名称和权限。")
         );
@@ -2054,6 +2092,17 @@ static void loaded(void* context, int start_error)
         line_count(ed);
         ed->caret = offset_at_column(ed, line_offset(ed, line), column);
     }
+    else if (guide)
+    {
+        ed->caret = guide_start(data, ed->guide_topic);
+        ed->guide_topic = NULL;
+        snprintf(
+            message,
+            sizeof(message),
+            "%s",
+            gui_text("Ctrl+F Find    F3 Next    Ctrl+Q Close", "Ctrl+F 查找    F3 下一处    Ctrl+Q 关闭")
+        );
+    }
     else
     {
         ed->caret = 0;
@@ -2098,6 +2147,10 @@ static void loaded(void* context, int start_error)
     }
     ed->text->offset = 0;
     keep_caret_visible(ed);
+    if (guide)
+    {
+        gui_scroll_to(ed->text, line_index(ed, ed->caret) * line_height(ed));
+    }
     const gui_widget* focused = gui_focused(&ed->ui);
     if (!keep_path || !focused || !focused->visible) /* the find bar's fields are gone */
     {
@@ -2204,7 +2257,7 @@ struct editor_buffer
 
 void editor_remember(editor* ed)
 {
-    if (!ed->path[0])
+    if (!ed->path[0] || editor_is_guide(ed->path))
     {
         return;
     }
@@ -2505,8 +2558,9 @@ static void saved(void* context, int start_error)
         snprintf(
             message,
             sizeof(message),
-            ed->dirty ? gui_text("Earlier version written. %lu bytes", "已写入较早的版本。%lu 字节")
-                      : gui_text("Saved (probably). %lu bytes", "已保存（大概）。%lu 字节"),
+            ed->dirty
+                ? gui_text("New edits still need saving. %lu bytes written.", "已写入 %lu 字节。最新修改仍需保存。")
+                : gui_text("Saved. %lu bytes", "已保存，共 %lu 字节"),
             (unsigned long)ed->request.length
         );
     }
@@ -2530,7 +2584,7 @@ static void saved(void* context, int start_error)
             message,
             sizeof(message),
             "%s",
-            gui_text("Save conflict: destination changed", "保存冲突：目标已更改")
+            gui_text("Save conflict. Use Ctrl+Shift+S for a copy.", "文件已更改，请按 Ctrl+Shift+S 另存一份。")
         );
     }
     else

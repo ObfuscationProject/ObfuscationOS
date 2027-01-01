@@ -65,6 +65,10 @@ Use
 ---
 
 - Click Desktop on the left of the panel. Open Help for the handbook.
+  Ctrl+F searches all topics. F3 finds the next match. Esc ends search.
+  For help with a built-in program, right-click it in Desktop and choose Help.
+  在“桌面”菜单中右击程序，选择“帮助”即可查看用法。
+  按 Ctrl+F 搜索，F3 查找下一处，Esc 退出查找。
   Page Up and Page Down move through the launcher. It includes Terminal,
   Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
   Picture Viewer, Music, Disks, Package Manager and About.

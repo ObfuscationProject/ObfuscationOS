@@ -607,8 +607,9 @@ static const char* failure(int error)
             return gui_text("There is not enough free space.", "可用空间不足。");
         case EACCES:
         case EPERM:
+            return gui_text("Permission denied. Check the folder permissions.", "没有权限，请检查文件夹权限。");
         case EROFS:
-            return gui_text("Permission denied. Check the folder permissions.", "没有权限。请检查文件夹权限。");
+            return gui_text("Read-only drive. Choose another destination.", "磁盘只读，请换个位置保存。");
         case ENAMETOOLONG:
             return gui_text("Name too long. Try a shorter name.", "名称太长。请缩短名称。");
         case EFBIG:
@@ -733,8 +734,8 @@ static void changed(void* context, int start_error)
                 message,
                 sizeof(message),
                 gui_text(
-                    "Trash failed. Delete %lu items permanently? Press Delete: %s ...",
-                    "回收站无法接收。按删除键永久删除 %lu 项：%s 等"
+                    "Delete %lu items permanently? Esc cancels, Delete confirms: %s ...",
+                    "永久删除 %lu 项？Esc 取消，Delete 确认：%s 等"
                 ),
                 (unsigned long)purge.count,
                 name
@@ -745,7 +746,7 @@ static void changed(void* context, int start_error)
             snprintf(
                 message,
                 sizeof(message),
-                gui_text("Trash failed. Delete permanently? Press Delete: %s", "回收站无法接收。按删除键永久删除：%s"),
+                gui_text("Delete permanently? Esc cancels, Delete confirms: %s", "永久删除？Esc 取消，Delete 确认：%s"),
                 name
             );
         }
@@ -1483,7 +1484,10 @@ void files_command(files_app* app, int command)
             gui_focus(&app->ui, app->list);
             app->empty_question = !files_message(
                 app,
-                gui_text("Permanently empty Trash? Press Delete again.", "永久清空回收站？请再按一次删除键。")
+                gui_text(
+                    "Permanently empty Trash? Press Delete again.",
+                    "确定要清空回收站吗？再按 Delete 将永久删除所有内容。"
+                )
             );
             return;
         }
@@ -1497,7 +1501,7 @@ void files_command(files_app* app, int command)
             snprintf(
                 message,
                 sizeof(message),
-                gui_text("Trash %lu items? Press Delete again", "将 %lu 项移入回收站？再按一次删除键"),
+                gui_text("Trash %lu items? Press Delete again", "将 %lu 项移入回收站？再按 Delete 确认"),
                 (unsigned long)count
             );
         }
@@ -1506,7 +1510,7 @@ void files_command(files_app* app, int command)
             snprintf(
                 message,
                 sizeof(message),
-                gui_text("Move to Trash? Press Delete again: %s", "移入回收站？再按一次删除键：%s"),
+                gui_text("Move to Trash? Press Delete again: %s", "移入回收站？再按 Delete 确认：%s"),
                 subject(app)->name
             );
         }

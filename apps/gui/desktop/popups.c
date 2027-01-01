@@ -490,11 +490,21 @@ void dk_confirm_draw(dk_confirm* confirm, const dk_fonts* fonts, gui_canvas* can
     }
     else if (confirm->windows < 0)
     {
-        snprintf(body, sizeof(body), "%s", gui_text("Windows unknown. Save your work.", "窗口数未知。请保存工作。"));
+        snprintf(
+            body,
+            sizeof(body),
+            "%s",
+            gui_text("Check for open windows. Save your work.", "请检查打开的窗口，保存好文件。")
+        );
     }
     else if (!confirm->windows)
     {
-        snprintf(body, sizeof(body), "%s", gui_text("Programs unknown. Save your work.", "程序数未知。请保存工作。"));
+        snprintf(
+            body,
+            sizeof(body),
+            "%s",
+            gui_text("Apps may still be running. Save your work.", "可能还有程序在运行，请先保存文件。")
+        );
     }
     else if (gui_names_locale() == GUI_LOCALE_ZH)
     {
@@ -806,7 +816,7 @@ void dk_sheet_draw(const dk_sheet* sheet, const dk_fonts* fonts, gui_canvas* c)
             sheet->kind == DK_SWITCH ? OK_THEME_CINNABAR : OK_THEME_INK,
             2
         );
-        centred(c, fonts->ui, 148, 105, gui_text("No picture", "暂无画面"), OK_THEME_PAPER);
+        centred(c, fonts->ui, 148, 105, gui_text("No preview", "暂无预览"), OK_THEME_PAPER);
         return;
     }
     for (int row = 0; row < DK_ROWS && row + first_row(sheet) < sheet->count; ++row)

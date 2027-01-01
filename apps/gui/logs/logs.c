@@ -132,6 +132,15 @@ static void show_match(logs_app* app)
     }
 }
 
+static void empty_message(logs_app* app)
+{
+    app->text->empty_text =
+        app->shown        ? NULL
+        : app->line_count ? gui_text("No matching lines. Esc clears the filter.", "没有匹配行。按 Esc 清除筛选。")
+        : app->error      ? gui_text("Log unavailable. Try another source.", "无法读取日志，请选择其他来源。")
+                          : gui_text("Log is empty. Ctrl+R to reload.", "日志为空。按 Ctrl+R 刷新。");
+}
+
 static void rebuild(logs_app* app, int follow)
 {
     gui_find* bar = &app->find;
@@ -152,10 +161,7 @@ static void rebuild(logs_app* app, int follow)
         app->visible[app->shown++] = i;
     }
     gui_widget* text = app->text;
-    text->empty_text = app->shown ? NULL
-                       : app->line_count
-                           ? gui_text("No matching lines. Esc clears the filter.", "没有匹配行。按 Esc 清除筛选。")
-                           : gui_text("Log is empty. Ctrl+R to reload.", "日志为空。按 Ctrl+R 刷新。");
+    empty_message(app);
     text->content_height = app->shown * line_height(app) + 2 * PAD;
     gui_scroll_to(text, follow || !bar->count ? text->content_height : 0);
     if (bar->mode)
@@ -291,6 +297,7 @@ static void unavailable(logs_app* app, const char* step, int error)
     }
     app->pause = !app->error ? 1 : app->pause < LOGS_RETRY_TICKS ? 2 * app->pause : LOGS_RETRY_TICKS;
     app->error = error;
+    empty_message(app);
     app->waited = 0;
 }
 

@@ -17,7 +17,7 @@ int shot_init(struct shot_view* v, gui_chrome* chrome)
     v->ui.bold = chrome->title;
     v->mode = gui_segmented(&v->ui, 0, 0, 1, 36, NULL, NULL);
     v->delay = gui_segmented(&v->ui, 0, 0, 1, 36, NULL, NULL);
-    v->copy = gui_button(&v->ui, 0, 0, 1, 36, gui_text("Copy PNG", "复制图片"), choose, v);
+    v->copy = gui_button(&v->ui, 0, 0, 1, 36, gui_text("Copy PNG", "复制 PNG"), choose, v);
     v->secondary = gui_button(&v->ui, 0, 0, 1, 36, "", choose, v);
     v->primary = gui_button(&v->ui, 0, 0, 1, 36, "", choose, v);
     if (!v->mode || !v->delay || !v->primary || !v->secondary || !v->copy
@@ -147,7 +147,7 @@ void shot_draw(void* user, gui_canvas* c)
     switch (v->page)
     {
         case CHOOSE:
-            message = gui_text("Save a PNG in Pictures", "将 PNG 保存到图片文件夹");
+            message = gui_text("Save a PNG in Pictures", "将 PNG 保存到 Pictures 文件夹");
             place(v->mode, 16, GUI_CONTENT_Y + 56, w - 32);
             place(v->delay, 16, GUI_CONTENT_Y + 104, w - 32);
             status = gui_text("Print • Alt+Print • Shift+Print", "Print 全屏 • Alt+Print 窗口 • Shift+Print 区域");
@@ -181,12 +181,12 @@ void shot_draw(void* user, gui_canvas* c)
             break;
         case FAILED:
             message = gui_text("Cannot save. Check free space and retry.", "无法保存。请检查空间后重试。");
-            status = gui_text("The image is still in memory", "图片仍在内存中");
+            status = gui_text("Keep this window open to retry.", "请保留此窗口，以便重试。");
             break;
         case UNAVAILABLE:
             message = gui_text("No picture available", "无法获取截图");
             status = v->expired ? gui_text("The request expired. Open Screenshot again.", "请求已过期，请重新打开截图")
-                                : gui_text("Open Screenshot from the native launcher", "请从原生桌面启动截图");
+                                : gui_text("Choose Desktop > Screenshot.", "请在桌面菜单中打开“截图”。");
             break;
         case DISCARD:
             message = gui_text("Discard the unsaved picture?", "丢弃未保存的图片？");

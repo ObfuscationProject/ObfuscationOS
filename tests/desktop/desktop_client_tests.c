@@ -319,6 +319,31 @@ static struct desktop* action_model(void)
     return &d;
 }
 
+static void program_help(void)
+{
+    struct desktop* d = action_model();
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    d->control = pair[0];
+    d->entry_count = 2;
+    d->entries[0] = (dk_entry){.id = "files", .app_id = "one", .name_key = "files"};
+    d->entries[1] = (dk_entry){.id = "help", .exec = "/bin/wledit --guide", .name_key = "help"};
+    program_menu(d, task_entry(d, 0), 0, 8);
+    int row = 0;
+    while (row < d->sheet.count && d->sheet.rows[row].action != OPEN_HELP)
+    {
+        ++row;
+    }
+    assert(row < d->sheet.count);
+    sheet_action(d, row);
+    struct native_command command;
+    assert(read(pair[1], &command, sizeof(command)) == sizeof(command));
+    assert(command.action == NATIVE_RUN && !strcmp(command.id, "help"));
+    assert(!strcmp(command.exec, "/bin/wledit --guide=files"));
+    close(pair[0]);
+    close(pair[1]);
+}
+
 static void lock_after_launch(void)
 {
     for (int document = 0; document <= 1; ++document)
@@ -331,7 +356,7 @@ static void lock_after_launch(void)
         strcpy(d->entries[0].id, "files");
         strcpy(d->entries[0].exec, "/bin/files");
         int launch = document ? NATIVE_DOCUMENT : NATIVE_RUN;
-        assert(!submit(d, launch, 0, 0));
+        assert(!submit(d, launch, 0, 0, NULL));
         struct native_command command;
         assert(read(pair[1], &command, sizeof(command)) == sizeof(command));
         if (document)
@@ -1503,6 +1528,7 @@ int main(int argc, char** argv)
     leave(d);
 #ifdef OK_GUI_NATIVE
     desktop_models(&d->fonts);
+    program_help();
     lock_after_launch();
     launch_in_progress();
     reduced_space();

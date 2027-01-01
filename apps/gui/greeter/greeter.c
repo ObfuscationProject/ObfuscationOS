@@ -1188,9 +1188,15 @@ static const char* subtitle_text(const gr_app* app)
             }
             if (getenv("OK_KEYBOARD") && !strcmp(getenv("OK_KEYBOARD"), "gb"))
             {
-                return gui_text("UK keyboard · ASCII passwords, 1–128 bytes", "英式键盘，口令为 1–128 个 ASCII 字符。");
+                return gui_text(
+                    "UK keyboard · Passwords use 1–128 ASCII characters",
+                    "英式键盘，口令为 1–128 个 ASCII 字符。"
+                );
             }
-            return gui_text("US keyboard · ASCII passwords, 1–128 bytes", "美式键盘，口令为 1–128 个 ASCII 字符。");
+            return gui_text(
+                "US keyboard · Passwords use 1–128 ASCII characters",
+                "美式键盘，口令为 1–128 个 ASCII 字符。"
+            );
         case GR_LOCK:
             return gui_text("Locked. Enter the password to go on.", "已锁定，输入口令继续。");
         case GR_LOGIN:
@@ -1210,9 +1216,9 @@ static const char* message_text(const gr_app* app)
     switch (app->message)
     {
         case GR_DENIED:
-            return gui_text("Wrong password. Try again.", "口令不对，请再试一次。");
+            return gui_text("Check your password and try again.", "口令不正确，请重新输入。");
         case GR_NO_SERVICE:
-            return gui_text("The session service does not answer.", "会话服务没有回应。");
+            return gui_text("No response. Try again in a moment.", "暂时没有响应，请稍后重试。");
         case GR_REFUSED:
             if (app->mode == GR_ENROLL)
             {
@@ -1228,19 +1234,19 @@ static const char* message_text(const gr_app* app)
                 "1–31 个字符，首位为 a-z 或 _，其余为 a-z、0-9、_ 或 -。"
             );
         case GR_TOO_LONG:
-            return gui_text("Over 128 bytes. Backspace or Ctrl+U to clear.", "超过 128 字节，请退格或按 Ctrl+U 清空。");
+            return gui_text("Password too long. Ctrl+U clears it.", "口令超过 128 个字符，按 Ctrl+U 清空。");
         case GR_EMPTY:
             return gui_text("Enter a password.", "请输入口令。");
         case GR_MISMATCH:
             return gui_text("The two passwords differ.", "两次输入的口令不一样。");
         case GR_NAME_TAKEN:
-            return gui_text("This name is not available.", "这个名字不能用。");
+            return gui_text("Choose a different account name.", "该用户名不可用，请换一个。");
         case GR_BUSY:
             return gui_text("Still busy. Try again in a moment.", "正忙，请稍后再试。");
         case GR_ACCOUNT_EXISTS:
             return gui_text("Account exists. Try opening the desktop again.", "账户已存在，请重新登录打开桌面。");
         case GR_POWER_FAILED:
-            return gui_text("That did not work.", "没有成功。");
+            return gui_text("Power action failed. Please try again.", "未能关机或重启，请重试。");
         default:
             return "";
     }
@@ -1259,7 +1265,7 @@ static void waiting_text(const gr_app* app, char* out, size_t capacity)
     }
     else if (app->mode == GR_STARTING)
     {
-        what = gui_text("Waiting for the session service", "正在等待会话服务");
+        what = gui_text("Loading accounts", "正在读取账户");
     }
     else if (app->running == SC_ENROLL_LOGIN)
     {
@@ -1426,11 +1432,12 @@ void gr_draw(gr_app* app, gui_canvas* canvas)
                 canvas,
                 app->small,
                 last->y + FIELD + 7,
-                app->user_count ? gui_text("The new account will share root’s password.", "新账户将使用 root 的口令。")
-                                : gui_text(
-                                      "root, the administrator, starts with the same password.",
-                                      "管理员账户 root 的初始口令与此相同。"
-                                  ),
+                app->user_count
+                    ? gui_text("This account starts with the root password.", "新账户的初始口令与 root 相同。")
+                    : gui_text(
+                          "root, the administrator, starts with the same password.",
+                          "管理员账户 root 的初始口令与此相同。"
+                      ),
                 OK_THEME_MUTED
             );
         }
