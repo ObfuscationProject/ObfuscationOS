@@ -1,5 +1,5 @@
 Desktop quick guide	桌面快速指南
-Ctrl+F searches all topics. F3 finds the next match. Esc ends search. Page Up and Page Down scroll. Ctrl+Q closes Help.	Ctrl+F 搜索全部主题，F3 查找下一处，Esc 退出查找。Page Up 和 Page Down 翻页，Ctrl+Q 关闭帮助。
+Ctrl+F searches all topics. F3 finds the next match. Esc ends search. Page Up and Page Down scroll. Ctrl+Q closes Help.	Ctrl+F 搜索，F3 下一处，Esc 结束。Page Up 和 Page Down 翻页，Ctrl+Q 关闭。
 1 / First start	1 / 首次启动
 After installation, pick a language, keyboard, time zone and background.	安装后，先选好语言、键盘布局、时区和桌面背景。
 Use 1-31 characters. Start with a-z or _. You can then add digits and -.	用户名共 1 至 31 位，以小写英文字母或 _ 开头，后面还可以用数字和 -。
@@ -15,20 +15,20 @@ Click a window on the panel to bring it forward. Click again to minimise.	点面
 Super opens Desktop. Super+P selects the panel. Super+L locks.	按 Super 打开桌面菜单，Super+P 选择面板，Super+L 锁屏。
 Hold Alt and tap Tab to pick a window. Release Alt to switch. Esc cancels. Super+D shows the desktop.	按住 Alt，用 Tab 选窗口。松开 Alt 切换，Esc 取消。Super+D 显示桌面。
 Click the desktop number and choose a desktop. Drag windows to an edge to tile them.	点编号切换桌面。把窗口拖到屏幕边缘即可平铺。
-Click the clock for dates. Right-click for notifications or use Ctrl+Alt+N. D toggles Do not disturb.	点时钟看日历，右击时钟或按 Ctrl+Alt+N 看通知。按 D 开关免打扰。
+Click the clock for dates. Right-click for notifications or use Ctrl+Alt+N. D toggles Do not disturb.	点时钟看日历，右击或按 Ctrl+Alt+N 看通知。按 D 开关免打扰。
 3 / Files	3 / 文件管理器
 Double-click or press Enter to open. Backspace goes up. Alt+Home goes home. Ctrl+L edits the path.	双击或按 Enter 打开。Backspace 返回上一级，Alt+Home 回主目录，Ctrl+L 输入路径。
 Ctrl+1 lists files. Ctrl+2 shows icons. Ctrl+S sorts. Ctrl+H shows hidden files. Ctrl+I shows details. Ctrl+R refreshes.	Ctrl+1 列表，Ctrl+2 图标。Ctrl+S 排序，Ctrl+H 显示隐藏文件，Ctrl+I 查看属性，Ctrl+R 刷新。
 Ctrl+N focuses the name. Type a new name. F7 creates a folder. F2 renames the selection.	按 Ctrl+N 输入名称。F7 新建文件夹，F2 给选中项改名。
 Ctrl-click to select several files. Ctrl+A selects all. Drag to move. Hold Ctrl to copy.	按住 Ctrl 可多选，Ctrl+A 全选。拖动可移动，按住 Ctrl 拖动可复制。
 Ctrl+C copies. Ctrl+X cuts. Open the destination in this window and use Ctrl+V. K keeps both files.	Ctrl+C 复制，Ctrl+X 剪切。在本窗口打开目标文件夹，按 Ctrl+V 粘贴。重名按 K 都保留。
-Press Delete twice for Trash. If asked to delete forever, Esc cancels. Delete again erases the item.	按两次 Delete 移入回收站。若提示永久删除，按 Esc 取消，再按 Delete 就无法恢复了。
+Press Delete twice for Trash. If asked to delete forever, Esc cancels. Delete again erases the item.	按两次 Delete 移入回收站。若提示永久删除，按 Esc 取消；再按 Delete 无法恢复。
 Ctrl+T opens Trash. Press Enter to restore. Delete twice empties ALL of Trash. Ctrl+Z undoes a move, rename or move to Trash.	Ctrl+T 打开回收站，按 Enter 还原。按两次 Delete 会清空整个回收站。Ctrl+Z 可撤销移动、改名或移入回收站。
 F8 makes a ZIP. Shift+F8 skips compression. F9 extracts an archive to a new folder.	按 F8 打包成 ZIP，按 Shift+F8 只打包不压缩。F9 解压到新文件夹。
 4 / Terminal	4 / 终端
 Type pwd and press Enter for your folder. Try ls for files and exit to quit.	输入 pwd 并按 Enter 查看当前目录。用 ls 列出文件，输入 exit 退出。
 Ctrl+Shift+C copies. Ctrl+Shift+V pastes. Ctrl+C can stop a command.	Ctrl+Shift+C 复制，Ctrl+Shift+V 粘贴。可用 Ctrl+C 中断命令。
-Ctrl+Shift+T opens a tab here or in your home folder. Ctrl+Tab switches tabs. Ctrl+Shift+Q closes one.	Ctrl+Shift+T 在当前目录或主目录新建标签页。Ctrl+Tab 切换，Ctrl+Shift+Q 关闭当前页。
+Ctrl+Shift+T opens a tab here or in your home folder. Ctrl+Tab switches tabs. Ctrl+Shift+Q closes one.	Ctrl+Shift+T 新建标签页，Ctrl+Tab 切换，Ctrl+Shift+Q 关闭。
 Ctrl+Shift+P toggles Private input to bypass pinyin.	Ctrl+Shift+P 开关私密输入。开启后，按键不经过拼音输入法。
 Ctrl-click a link for its full address. Ctrl+Shift+Y copies it. Esc cancels.	按住 Ctrl 点链接可查看完整地址。按 Ctrl+Shift+Y 复制，按 Esc 取消。
 5 / Package Manager	5 / 软件包管理器
@@ -39,27 +39,28 @@ F5 reloads the local list. To set up Check online, replace HOST/PATH with your r
 admin pkg -r http://HOST/PATH update	命令为 admin pkg -r http://HOST/PATH update
 6 / Accounts and passwords	6 / 账户与口令
 In Settings > Password, type your old password and the new one twice. Click Change password.	打开“设置”中的“口令”，输入当前口令，再输入两次新口令，点“更改口令”。
-The administrator starts with the first user’s password. In Terminal run admin passwd root to change it.	管理员 root 的初始口令和首位用户相同。请在终端用 admin passwd root 单独修改。
+The administrator starts with the first user’s password. In Terminal run admin passwd root to change it.	root 的初始口令和首位用户相同。在终端用 admin passwd root 修改。
 To add a user, type :useradd at the serial Login: prompt. You need the administrator password.	要添加用户，在串口控制台的 Login: 后输入 :useradd。需要管理员口令。
-7 / Network and time	7 / 网络与时间
+7 / Network	7 / 网络
 In Settings > Network, leave IPv4 blank for DHCP. For a fixed address include /prefix. Manual DNS takes priority.	打开“设置”中的“网络”。IPv4 留空可自动获取地址，固定地址要带前缀长度。手动填写的 DNS 优先。
 Choose Save, enter the administrator password and click Save network. Check Status. This affects everyone.	选“保存”，输入管理员口令，点“保存网络设置”。请查看“状态”。更改对所有人有效。
 Settings > System > Network lasts until restart. Date and time saves the city for everyone.	“系统”中的网络设置重启后失效。在“日期和时间”中选城市可更改系统时区。
-8 / Sound	8 / 声音
+8 / Clock, sound and music	8 / 时钟、声音与音乐
+Open Clock for alarms, timers and world time. Alarms and timers last until you log out.	“时钟”有闹钟、计时器和世界时间。注销后闹钟和计时器清除。
 In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.	设置中选声音、总音量。用 -5%、+5%、静音切换和测试声音。
 Music: Ctrl+O adds a folder, Space plays or pauses, Left or Right seeks.	音乐：Ctrl+O 添加文件夹，Space 播放暂停，左右键移动进度。
 9 / Keyboard and languages	9 / 键盘与语言
 Settings > Language > Auto uses the system language. Reopen apps.	语言选“自动”即可跟随系统。请重新打开程序。
-Ctrl+Space toggles pinyin. Type nihao. Press Space or 1-7 to choose. Esc cancels. Passwords use direct keys.	按 Ctrl+Space 切换拼音。输入 nihao，按 Space 或数字键 1 至 7 选词。Esc 取消。输入口令时不启用拼音。
-Shift+Space changes width. Ctrl+. switches marks. Ctrl+Alt+I/F/L toggle initials/fuzzy/learning. Ctrl+Shift+Delete clears learning.	Shift+Space 切换全半角。Ctrl+. 切换标点。Ctrl+Alt+I/F/L 分别切换简拼、模糊音和学习。未输入拼音时按 Ctrl+Shift+Delete 清空学习记录。
+Ctrl+Space toggles pinyin. Type nihao. Press Space or 1-7 to choose. Esc cancels. Passwords use direct keys.	Ctrl+Space 切换拼音。输入 nihao，按 Space 或 1-7 选词，Esc 取消。输入口令时不用拼音。
+Shift+Space changes width. Ctrl+. switches marks. Ctrl+Alt+I/F/L toggle initials/fuzzy/learning. Ctrl+Shift+Delete clears learning.	Shift+Space 切换全半角，Ctrl+. 切换标点，Ctrl+Alt+I/F/L 开关简拼、模糊音、学习。Ctrl+Shift+Delete 清空学习记录。
 In Display, select a size. Click Try size, then Keep or Revert.	选好屏幕尺寸，点“试用”，再选“保留”或“还原”。
 Use Desktop keys to change shortcuts or text size. Reopen apps for larger text. See the last page for current shortcuts.	在“桌面与快捷键”中可改快捷键或放大文字。重开程序后文字变大。当前快捷键见文末。
 10 / Screenshot	10 / 截图
-Choose Whole screen, Active window or Rectangle. Click Capture. For a rectangle drag in the preview and click Save.	选整个屏幕、活动窗口或矩形区域，点“截图”。截取局部时，在预览中拖出矩形，再点“保存”。
+Choose Whole screen, Active window or Rectangle. Click Capture. For a rectangle drag in the preview and click Save.	选整个屏幕、活动窗口或矩形区域，点“截图”。矩形区域要在预览中拖选，再保存。
 Find the PNG in ~/Pictures or choose Show in Files.	截图保存在 ~/Pictures，格式为 PNG。也可点“在文件中显示”。
 11 / Task Manager and Logs	11 / 任务管理器与日志
 In Logs use Ctrl+F to find text and Ctrl+R to reload.	在日志中按 Ctrl+F 查找，按 Ctrl+R 刷新。
-In Task Manager Ctrl+T shows the task tree. Ctrl+G switches CPUs. Ctrl+P pauses or resumes a task.	在任务管理器中，Ctrl+T 显示任务树，Ctrl+G 切换处理器，Ctrl+P 暂停或继续任务。
+In Task Manager Ctrl+T shows the task tree. Ctrl+G switches CPUs. Ctrl+P pauses or resumes a task.	任务管理器：Ctrl+T 任务树，Ctrl+G 切换处理器，Ctrl+P 暂停或继续任务。
 Ctrl+S opens Services. Tab to Start or Stop. Give the administrator password if asked. Esc returns.	Ctrl+S 打开服务。Tab 到启动或停止，按提示输管理员口令。Esc 返回。
 Logs: Ctrl+U opens the system log (admin password).	日志：Ctrl+U 输管理员口令读系统日志。
 Save first. Check the name before End task.	先保存。结束任务前核对名称。
@@ -67,18 +68,18 @@ Use Force end last. It risks data loss.	强制结束可能丢失工作，慎用�
 After a crash click Open again and check the file.	程序意外退出后，点“重新打开”并检查文件。
 12 / Leaving safely	12 / 安全退出
 Save first. Use the power menu at the top right. Lock keeps apps open. Log out to switch users.	先保存，再点右上角的电源菜单。锁屏后程序继续运行。换用户前请先注销。
-Choose Shut down. Cancel at Force exit to check unsaved work. Wait for power off before closing QEMU.	选择“关机”。若提示强制退出，先点“取消”检查文件是否都已保存。等关机后再关闭 QEMU。
+Choose Shut down. Cancel at Force exit to check unsaved work. Wait for power off before closing QEMU.	选“关机”。若提示强制退出，先取消并检查文件是否已保存。关机后再关闭 QEMU。
 13 / About this alpha	13 / 关于测试版
 Find VERSION_ID in About. Back up outside QEMU. Use trusted apps only. Real hardware is untested.	在“关于”中查看 VERSION_ID。请在虚拟机外备份，只运行可信程序。尚未在真机上测试。
 14 / Disks	14 / 磁盘
 The standard QEMU launcher does not connect real USB drives. On a setup with USB support, check the drive size first.	默认启动的虚拟机看不到电脑上的 U 盘。若已启用 USB，请先核对容量。
 Plug in USB. Choose Open in the notice, or select a volume in Disks. Tab then press Enter.	插入 USB。在通知中选打开，或在磁盘中选择卷。Tab 选操作，按 Enter。
-Choose Mount. In Files use Ctrl+L for the path, e.g. /media/usb0. Close files and leave the folder. Unmount, select the disk and Eject. Wait for Done before unplugging.	选挂载，在文件管理器中用 Ctrl+L 输入路径，如 /media/usb0。关闭文件并退出目录。卸载后选磁盘并弹出。完成后再拔。
+Choose Mount. In Files use Ctrl+L for the path, e.g. /media/usb0. Close files and leave the folder. Unmount, select the disk and Eject. Wait for Done before unplugging.	选挂载，在文件管理器按 Ctrl+L 输入路径，如 /media/usb0。用完关闭文件并退出目录，卸载、弹出，完成后再拔。
 New table… replaces all partitions. Formatting erases one. Back up and check the disk before Erase data. Stay connected until done.	新建分区表…替换所有分区。格式化清空所选分区。先备份，核对磁盘再选擦除数据。完成前勿拔。
 15 / Calculator	15 / 计算器
 Type 0.1+0.2 and press Enter. Up recalls a calculation. F2 changes the keypad.	输入 0.1+0.2，按 Enter 计算。按上方向键调出算式，F2 切换键盘。
 16 / Picture Viewer	16 / 图片查看器
-Open a picture in Files. Scroll to zoom. F fits. R rotates the view. Page Down shows the next picture.	从文件管理器打开图片。用滚轮缩放，F 适应窗口，R 旋转画面，Page Down 看下一张。
+Open a picture in Files. Scroll to zoom. F fits. R rotates the view. Page Down shows the next picture.	从文件管理器打开图片。滚轮缩放，F 适应窗口，R 旋转，Page Down 下一张。
 17 / Text Editor	17 / 文本编辑器
 Ctrl+T opens a tab. Type a note and save it. For a new file, enter a name and press Enter.	按 Ctrl+T 新建标签页。写好后保存，输入文件名并按 Enter。
 In Text Editor Ctrl+N starts a file, Ctrl+S saves, Ctrl+Shift+S saves as.	文本编辑器用 Ctrl+N 新建，Ctrl+S 保存，Ctrl+Shift+S 另存为。

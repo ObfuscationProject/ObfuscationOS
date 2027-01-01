@@ -1,0 +1,4 @@
+ID=clock
+EXEC=/bin/wlclock
+NAME_KEY=clock
+ORDER=101

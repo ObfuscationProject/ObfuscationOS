@@ -71,7 +71,7 @@ Use
   按 Ctrl+F 搜索，F3 查找下一处，Esc 退出查找。
   Page Up and Page Down move through the launcher. It includes Terminal,
   Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-  Picture Viewer, Music, Disks, Package Manager and About.
+  Picture Viewer, Music, Disks, Clock, Package Manager and About.
 - Ctrl+Space switches pinyin input on and off.
 - Ctrl+C and Ctrl+V copy and paste; in the terminal, with Shift as well.
 - `admin COMMAND` in the terminal runs a command as the administrator, `admin`

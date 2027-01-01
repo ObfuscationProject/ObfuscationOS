@@ -2268,6 +2268,8 @@ static size_t guide_start(const char* data, const char* topic)
         {"terminal", "\n4 / "},
         {"pkg", "\n5 / "},
         {"settings", "\n9 / "},
+        {"clock", "\n8 / "},
+        {"music", "\n8 / "},
         {"screenshot", "\n10 / "},
         {"tasks", "\n11 / "},
         {"logs", "\n11 / "},

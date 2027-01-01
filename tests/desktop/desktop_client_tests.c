@@ -1139,11 +1139,12 @@ static void notification_channel(struct desktop* d)
     assert(!strcmp(d->inbox.items[0].reopen, "editor") && !strcmp(d->inbox.items[0].notice.body, "finished"));
     d->visible.layout = (struct dk_layout){.width = 800, .clock_x = 680, .power_x = 762};
     panel_button(d, 710, 10, 0x110u, 1);
-#ifdef OK_GUI_NATIVE
     assert(d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_DATE);
+    assert(dk_sheet_hit(&d->sheet, 150, 280) == 2);
+    calendar_key(d, &(gui_key){.pressed = 1, .sym = GUI_KEY_TAB});
+    assert(d->sheet.selected == 2);
     panel_button(d, 710, 10, 0x111u, 1);
     assert(!d->surfaces[SURFACE_SHEET].layer);
-#endif
     struct surface* inbox = &d->surfaces[SURFACE_INBOX];
     assert(inbox->layer);
     d->inbox.count = DK_VISIBLE + 2;
@@ -1168,6 +1169,52 @@ static void notification_channel(struct desktop* d)
     surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_DELETE});
     surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_ESCAPE});
     assert(!inbox->layer && !d->inbox.count);
+    d->inbox.quiet = 1;
+    for (int i = 0; i < 3; i++)
+    {
+        if (i == 1)
+        {
+            d->entries[0] = (dk_entry){.id = "clock", .name_key = "clock", .exec = "/bin/wlclock"};
+        }
+        int pair[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+        d->note_fd = pair[0];
+        d->note_pid = 77;
+        d->note_deadline = ms + 100;
+        assert(write(pair[1], i == 2 ? "OKCLOCK1 G 0\n" : "OKCLOCK1 T 1\n", 13) == 13);
+        note_read(d);
+#ifdef OK_GUI_NATIVE
+        struct native_command query;
+        assert(read(channel[1], &query, sizeof(query)) == sizeof(query));
+        assert(query.action == NATIVE_IDENTIFY && query.shot == 77);
+        struct native_fault reply = {.tag = '?'};
+        strcpy(reply.id, d->entries[0].id);
+        assert(write(channel[1], &reply, sizeof(reply)) == sizeof(reply));
+        session_reply(d);
+        session_reply(d);
+#endif
+        clock_snapshot snapshot;
+        ssize_t bytes = read(pair[1], &snapshot, sizeof(snapshot));
+        if (!i)
+        {
+            assert(!bytes && !d->reminders.serial);
+        }
+        else
+        {
+            assert(
+                bytes == sizeof(snapshot) && snapshot.timers[0].id == 1 && snapshot.timers[0].value == ms + 1000
+                && !snapshot.rejected
+            );
+        }
+        close(pair[1]);
+    }
+    assert(interval == 1000);
+    ms += 1000;
+    panel_time(d, ms);
+    panel_time(d, ms);
+    assert(d->inbox.count == 1 && !strcmp(d->inbox.items[0].reopen, "clock"));
+    assert(!d->surfaces[SURFACE_NOTICE].layer && !d->reminders.view.timers[0].id);
+    d->inbox = (dk_inbox){0};
 #ifdef OK_GUI_NATIVE
     close(channel[0]);
     close(channel[1]);

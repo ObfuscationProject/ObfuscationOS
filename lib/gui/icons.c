@@ -51,6 +51,14 @@ static const int16_t tasks_ink[] = {
 static const int16_t tasks_mark[] = {
     2, 512, 896, 704, 1088, 2, 704, 896, 512, 1088, 0,
 };
+static const int16_t clock_ink[] = {
+    25, 768, 192, 619, 212, 480, 269, 361, 361, 269, 480, 212, 619, 192, 768, 212, 917, 269, 1056, 361, 1175, 480,
+    1267, 619, 1324, 768, 1344, 917, 1324, 1056, 1267, 1175, 1175, 1267, 1056, 1324, 917, 1344, 768, 1324, 619,
+    1267, 480, 1175, 361, 1056, 269, 917, 212, 768, 192, 0,
+};
+static const int16_t clock_mark[] = {
+    3, 768, 384, 768, 768, 1024, 896, 0,
+};
 static const int16_t calc_ink[] = {
     5, 320, 192, 1216, 192, 1216, 1344, 320, 1344, 320, 192, 2, 512, 448, 1024, 448, 2, 512, 704, 576, 704, 2, 768,
     704, 769, 704, 2, 960, 704, 1024, 704, 2, 512, 960, 576, 960, 2, 768, 960, 769, 960, 2, 512, 1152, 768, 1152, 0,
@@ -161,6 +169,7 @@ static const struct {
     {"files", files_ink, files_mark},
     {"settings", settings_ink, settings_mark},
     {"tasks", tasks_ink, tasks_mark},
+    {"clock", clock_ink, clock_mark},
     {"calc", calc_ink, calc_mark},
     {"screenshot", screenshot_ink, screenshot_mark},
     {"logs", logs_ink, logs_mark},

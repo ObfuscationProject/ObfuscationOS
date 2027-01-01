@@ -65,6 +65,8 @@ class FontSetTests(unittest.TestCase):
         self.assertEqual(pages["guide-en.txt"].splitlines()[0], "Desktop quick guide")
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
+        self.assertIn("Clock", pages["guide-en.txt"])
+        self.assertIn("时钟", pages["guide-zh.txt"])
         self.assertIn("Disks", pages["guide-en.txt"])
         self.assertIn("磁盘", pages["guide-zh.txt"])
         self.assertIn("Trash", pages["guide-en.txt"])
@@ -344,6 +346,15 @@ class BackendTests(unittest.TestCase):
                          "apps/gui/installer/flow.c", "apps/gui/about/main.c", "lib/gui/appkit.c"):
                 self.assertEqual(sources[path], build_desktop.wl.digest(ROOT / path))
 
+    def test_clock_inputs(self):
+        for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
+            self.assertIn("wlclock", programs)
+            sources = build_desktop.source_hashes(native)
+            for name in ("clock/main.c", "clock/clock.c", "clock/clock.h", "clock/schedule.h",
+                         "calendar.h", "entries/clock.desktop"):
+                path = "apps/gui/" + name
+                self.assertEqual(sources[path], build_desktop.wl.digest(ROOT / path))
+
     def test_calculator_inputs(self):
         for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
             self.assertIn("wlcalc", programs)
@@ -486,16 +497,17 @@ class AdmissionTests(unittest.TestCase):
                 out = build / "out"
                 (out / "bin").mkdir(parents=True)
                 files = {}
-                names = ["wlshot", "wlpkg", "wlmusic", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
+                names = ["wlshot", "wlpkg", "wlmusic", "wlclock", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
                 entry = build_desktop.ENTRIES / "screenshot.desktop"
                 sources = {f"apps/gui/entries/{name}.desktop": build_desktop.wl.digest(build_desktop.ENTRIES / f"{name}.desktop")
-                           for name in ("pkg", "screenshot", "music")}
+                           for name in ("pkg", "screenshot", "music", "clock")}
                 builds = {"compositor": None, "desktop": {"programs": names, "files": files, "sources": sources}}
                 with self.assertRaisesRegex(SystemExit, "launcher: .*pkg.desktop"):
                     stage_rootfs.stage_desktop(out, args, builds)
                 for name, data in (("stage/bin/wlshot", b"\x7fELF\x01\x01\x01\x03\x00"),
                                    ("stage/bin/wlpkg", b"\x7fELF\x01\x01\x01\x03\x00"),
                                    ("stage/share/applications/music.desktop", (build_desktop.ENTRIES / "music.desktop").read_bytes()),
+                                   ("stage/share/applications/clock.desktop", (build_desktop.ENTRIES / "clock.desktop").read_bytes()),
                                    ("stage/share/applications/pkg.desktop", (build_desktop.ENTRIES / "pkg.desktop").read_bytes()),
                                    ("stage/share/applications/screenshot.desktop",
                                     entry.read_bytes())):
@@ -516,6 +528,7 @@ class AdmissionTests(unittest.TestCase):
                 self.assertIn("EXEC=/bin/wlpkg", (out / "usr/share/applications/pkg.desktop").read_text())
                 self.assertEqual((out / "bin/wlpkg").stat().st_mode & 0o777, 0o755)
                 self.assertIn("EXEC=/bin/wlmusic", (out / "usr/share/applications/music.desktop").read_text())
+                self.assertIn("EXEC=/bin/wlclock", (out / "usr/share/applications/clock.desktop").read_text())
                 self.assertIn("EXEC=/bin/wlshot", (out / "usr/share/applications/screenshot.desktop").read_text())
                 for name in names:
                     self.assertEqual((out / "bin" / name).stat().st_mode & 0o777, 0o755)
@@ -968,6 +981,7 @@ class RegistryTests(unittest.TestCase):
                          "viewer",
                          "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
         self.assertEqual(next(e for e in entries if e[0] == "pkg")[4:], ["软件包管理器", "Package Manager"])
+        self.assertEqual(next(e for e in entries if e[0] == "clock")[4:], ["时钟", "Clock"])
         self.assertEqual(next(e for e in entries if e[0] == "calc")[4:], ["计算器", "Calculator"])
         kinds = {entry[0]: entry[1] for entry in entries}
         self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})
@@ -977,11 +991,11 @@ class RegistryTests(unittest.TestCase):
                          {"kernel", "okgui", "toolchain", "native", "linux"})
         self.assertEqual({i for i, k in kinds.items() if k == "reserved"}, {"maliang"})
         # An app either has a fun name in both languages or is plain only (the name fields repeat the plain
-        # ones); the desktop, Disks and Music are plain-only.
+        # ones); the desktop, Disks, Clock and Music are plain-only.
         apps = [entry for entry in entries if entry[1] == "app"]
         for entry in apps:
             self.assertEqual(entry[2] == entry[4], entry[3] == entry[5], entry[0])
-        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop", "disks", "music"})
+        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop", "disks", "clock", "music"})
         self.assertEqual(kinds.get("desktop"), "app")
         self.assertEqual(next(e for e in entries if e[0] == "desktop")[2:], ["桌面", "Desktop", "桌面", "Desktop"])
         cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
@@ -995,7 +1009,7 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual({ord(c) for c in field if ord(c) >= 0x2E80} - cjk, set(), field)
         naming = (ROOT / "docs/NAMING.md").read_text(encoding="utf-8")
         for entry in entries:
-            if entry[0] in ("desktop", "disks", "music"):
+            if entry[0] in ("desktop", "disks", "clock", "music"):
                 self.assertIn(f"| {entry[0]} | app | {entry[4]} / {entry[5]} | none (plain only) |", naming)
                 continue
             if entry[1] == "app":

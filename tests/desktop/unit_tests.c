@@ -3094,9 +3094,11 @@ static void test_names(const char* registry_path)
         gui_names_configure((gui_name_style)style, GUI_LOCALE_ZH);
         CHECK(!strcmp(gui_display_name("desktop", "x"), "桌面"));
         CHECK(!strcmp(gui_display_name("disks", "x"), "磁盘"));
+        CHECK(!strcmp(gui_display_name("clock", "x"), "时钟"));
         gui_names_configure((gui_name_style)style, GUI_LOCALE_EN);
         CHECK(!strcmp(gui_display_name("desktop", "x"), "Desktop"));
         CHECK(!strcmp(gui_display_name("disks", "x"), "Disks"));
+        CHECK(!strcmp(gui_display_name("clock", "x"), "Clock"));
     }
     /* Every user-visible id the rounds name exists; every entry resolves in
      * zh and en, in both styles; apps differ between the styles. */
@@ -3135,7 +3137,8 @@ static void test_names(const char* registry_path)
         }
     }
     CHECK(gui_name_kind_of("calc") == GUI_NAME_APP);
-    CHECK(entries >= 24 && apps >= 18 && plain_only == 3);
+    CHECK(gui_name_kind_of("clock") == GUI_NAME_APP);
+    CHECK(entries >= 29 && apps >= 23 && plain_only == 4);
     CHECK(gui_names_parse("bad\tline\n") != 0);
     CHECK(gui_names_parse("id\tapp\ta\tb\tc\t\n") != 0);
     CHECK(gui_names_parse("id\tjoke\ta\tb\tc\td\n") != 0);                     /* unknown kind */

@@ -46,12 +46,14 @@ def main():
         entries = {"wlterm": desktop.TERMINAL_MAIN, "wledit": desktop.EDITOR_MAIN, "wlfiles": desktop.FILES_MAIN,
                    "wlshot": desktop.SHOT_MAIN,
                    "wlviewer": desktop.VIEWER_MAIN, "wlmusic": desktop.MUSIC_MAIN,
+                   "wldisks": desktop.DISKS_GUI / "main.c",
                    "wllogs": desktop.LOGS_MAIN, "wlsettings": desktop.PREFS_MAIN, "wltasks": desktop.TASKS_MAIN,
                    "wlabout": desktop.ABOUT_MAIN, "wlinstall": desktop.SETUP / "main.c",
-                   "wlcalc": desktop.CALC_MAIN, "wlpkg": desktop.PKG_MAIN,
+                   "wlcalc": desktop.CALC_MAIN, "wlclock": desktop.CLOCK_MAIN, "wlpkg": desktop.PKG_MAIN,
                    "wlgreeter": desktop.GREETER_MAIN, "wldesktop": desktop.SHELL_MAIN[0],
                    "pinyin": desktop.native_ime.ENGINE[0]}
-        assert set(entries) == set(desktop.NATIVE_PROGRAMS) - {"desktop-settings", "admin", "passwd", *desktop.AUDIO_PROGRAMS}
+        helpers = {"desktop-settings", "admin", "passwd", "diskctl", "disk-worker", *desktop.AUDIO_PROGRAMS}
+        assert set(entries) == set(desktop.NATIVE_PROGRAMS) - helpers
         objects = []
         for name, source in entries.items():
             # Rename only the entry points. Use the same object lists as the individual binaries.

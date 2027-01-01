@@ -9,6 +9,36 @@ Design and limits: `docs/DESKTOP_APPS.md`. Receipts: ObfuscationEvidence
 `receipts/ObfuscationOS@eb3e079/feat/desktop-apps/round5-lark-names/`
 (fifth increment).
 
+## Clock
+
+The [Clock checks](../DESKTOP_APPS.md#wlclock-appsguiclock) used the
+x86_64 debug SDK at module ABI 110. The native musl desktop build produced
+25 programs. The stripped `wlclock` in `rootfs.desktop.img` matched the
+target after stripping and the image contained `clock.desktop`.
+
+- `clock_tests` passed for both languages, including leap February,
+  seasonal city offsets, local clock steps, zone changes, countdowns,
+  cancellation and stopwatch laps.
+- `desktop_client_tests` passed the peer, quiet history and idle cases.
+  The model recorded 11 wakes in 600 seconds including ten panel minutes
+  with no reminders. `shell_tests` passed 411 checks.
+- `tests/desktop/repaint_programs.py --program wlclock --program wldesktop
+  --seeds 1 --steps 120` matched all 92 Clock and 42 desktop frames.
+- `scripts/test_clock.py` passed on the xmake `distro_image` and
+  `rootfs-desktop` in QEMU. The panel calendar and stopped stopwatch
+  matched the hosted pixels. After Clock closed, a four-second countdown
+  and a daily alarm each posted the expected message. The WAV capture
+  contained two sounds with 3,711 non-silent frames each. Only the alarm
+  remained on reopening. Logout and login cleared the list. The guest
+  powered off cleanly.
+
+The preliminary run on a copy of the supplied image timed out sending a
+shortcut before the reopened window had focus. The gate waits for the
+window's first frame and the panel's focus report on every launch.
+The host socket model used connected pairs and simulated credentials.
+The guest used the session socket. This run covers native x86_64 debug
+only. The Wayland path had a syntax and build inventory check.
+
 ## Re-qualification at module ABI 97
 
 Both gates passed again on the ten profiles; the table is in

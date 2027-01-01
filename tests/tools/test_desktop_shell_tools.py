@@ -63,7 +63,7 @@ class EntryTests(unittest.TestCase):
         self.assertNotIn("/bin/wlinstall", launched)
         self.assertEqual(built, launched | {"/bin/wlinstall"})
         self.assertIn("/bin/wldisks", launched)
-        self.assertEqual(len(build_desktop.launcher_files()), 14)
+        self.assertEqual(len(build_desktop.launcher_files()), 15)
 
 
 class SourceTests(unittest.TestCase):

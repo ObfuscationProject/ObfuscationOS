@@ -228,6 +228,7 @@ activate or start pins in order, then activate tasks on the current
 desktop. Narrow panels leave room for the task list. Super+P still lists
 all pins. Hover over a task for 350 ms to see its picture. The clock opens
 a calendar. The arrows browse months and the highlighted day is today.
+Tab to Open Clock and press Enter, or click it to run the Clock entry.
 
 Files, Text Editor and Picture Viewer each remember three recent paths in
 the user's runtime directory. The list drops duplicate paths and stays out
@@ -307,7 +308,7 @@ standalone Wayland backend keeps its own keyboard handling.
   program or press Enter to start it. Escape closes the launcher.
   **Help** opens the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
   in English or Chinese.
-  The normal image has 13 entries, including Help, About and Disks. The live
+  The normal image has 15 entries, including Clock, Music, Help, About and Disks. The live
   installer adds its own entry.
   The shell grows its image entry list as it reads the launchers at startup.
   The first menu, surviving task or program fault triggers a package scan.
@@ -369,12 +370,12 @@ The shell stops at a complete set of interface, method, address and
 gateway lines. A report without all four is read to the end within 4 KiB.
 The shell and greeter load language, name style and wallpaper from the
 same settings snapshot on each refresh.
-The next clock minute, notice expiry and close deadline can wake the
+The next clock minute, countdown deadline, notice expiry and close deadline can wake the
 shell sooner. See the [hosted idle measurements](qualification/IDLE_WAKEUPS.md).
 
 ### Notifications
 
-Right-click the panel clock on native or click it on Wayland.
+Right-click the panel clock for notifications on either backend.
 Ctrl+Alt+N opens notifications from an okgui window. F8 works
 from a shell menu. Up and Down browse the 16 most recent messages.
 Enter reopens the sender when offered, Delete dismisses one and Esc closes
@@ -392,6 +393,16 @@ on Wayland or the private sessiond channel on native windows. The client
 supplies neither a display name nor a command. Each launcher gets four
 messages per ten-second window and the desktop admits sixteen overall.
 Delivery is best effort. OKNOTE1 PANEL opens the history from the toolkit.
+
+[Clock](DESKTOP_APPS.md#wlclock-appsguiclock) uses the same endpoint and
+peer lookup. Only the built-in Clock launcher can read or change reminders.
+The request is `OKCLOCK1 OP VALUE` followed by LF. G 0 reads the list,
+A adds a local minute of day, T starts a duration in seconds and X removes
+an ID. The private reply is a fixed `clock_snapshot` of native unsigned
+64-bit fields. A lost reply leaves the outcome unknown. Read the list again
+before retrying. The shell creates each due notification with a Clock
+reopen action. Closing a window has no effect on this state. Ending the
+desktop discards it.
 
 Package changes and screenshot saves post results. Program faults use
 the same history. The shell checks free space on / once a minute. It warns

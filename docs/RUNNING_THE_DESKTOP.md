@@ -185,7 +185,7 @@ console switches to the login prompt automatically.
    Chinese. The initial choice sets the system language.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-   Picture Viewer, Music, Disks, Package Manager, About and Help. Use the page buttons,
+   Picture Viewer, Music, Disks, Clock, Package Manager, About and Help. Use the page buttons,
    scroll or use Page Up and Page Down to change pages. Click an entry or choose
    one with the arrow keys and Enter. Every window has
    a button in the panel; clicking
@@ -358,7 +358,7 @@ admin passwd root to change it.
 To add a user, type :useradd at the serial Login: prompt. You need the
 administrator password.
 
-7 / Network and time
+7 / Network
 
 In Settings > Network, leave IPv4 blank for DHCP. For a fixed address
 include /prefix. Manual DNS takes priority.
@@ -369,7 +369,10 @@ Check Status. This affects everyone.
 Settings > System > Network lasts until restart. Date and time saves the
 city for everyone.
 
-8 / Sound
+8 / Clock, sound and music
+
+Open Clock for alarms, timers and world time. Alarms and timers last until
+you log out.
 
 In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.
 
@@ -533,6 +536,27 @@ password to finish or undo that change.
 Run installed commands by name in Terminal. Packages that declare launcher
 entries also appear in the menu. The open menu updates automatically.
 If file notifications are unavailable, reopen it for an immediate check.
+
+### Clock
+
+Click the panel time to see the month. Use the arrows to browse months
+and choose **Open Clock** (打开时钟). You can also start **Clock** (时钟)
+from Desktop. Ctrl+1 through Ctrl+5 select the pages in order.
+
+- **Calendar** highlights today. Page Up and Page Down change month.
+  Weeks start on Sunday in English and Monday in Chinese.
+- **Alarms** accepts a daily local time such as `07:30`. **Timers** accepts
+  seconds or a duration such as `00:05:00`. Tab to the field, type the
+  value and press Enter. Each list holds four entries. Use Remove to cancel.
+- **Stopwatch** has Start, Pause, Resume, Lap and Reset. Pause before
+  resetting. Closing the window discards the stopwatch.
+- **World** shows six cities at once. Page Up and Page Down browse the
+  installed time zones.
+
+Alarms and timers stay with the desktop when you close Clock. Logging
+out clears them. They use the usual notifications and sound settings.
+Right-click the panel time to review alerts, including those saved during
+Do not disturb. See [Clock details](DESKTOP_APPS.md#wlclock-appsguiclock).
 
 ### Calculator
 

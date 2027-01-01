@@ -28,7 +28,7 @@ import struct
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-APPLICATIONS = ("wldisks", "wlabout", "wlinstall", "wlshot", "wlcalc", "wlviewer", "wlmusic", "wlpkg",
+APPLICATIONS = ("wldisks", "wlabout", "wlinstall", "wlshot", "wlcalc", "wlclock", "wlviewer", "wlmusic", "wlpkg",
                 "wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks")
 SHELL = ("wlgreeter", "wldesktop")
 SEEDS, STEPS = 6, 800

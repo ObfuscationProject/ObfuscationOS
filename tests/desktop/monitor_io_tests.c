@@ -1,5 +1,6 @@
 /* Real local sockets and a small, private home directory. */
 #define _GNU_SOURCE
+#include "../../apps/gui/clock/schedule.h"
 #include "desktop.h"
 #include "notify.h"
 #include "programs.h"
@@ -19,6 +20,7 @@ enum
 struct desktop
 {
     gui_shell* shell;
+    clock_request request;
     int note_listener, note_fd, note_pid, note_action, lookup;
     char note_line[176], note_body[160];
     size_t note_used;
@@ -89,6 +91,11 @@ static int model_peer(int fd, int level, int option, void* result, socklen_t* si
     }
     assert(!status);
     return status;
+}
+
+static void clock_reply(struct desktop* d, int entry)
+{
+    assert(0);
 }
 
 #define getsockopt model_peer

@@ -699,6 +699,10 @@ int dk_sheet_hit(const dk_sheet* sheet, int x, int y)
     }
     if (sheet->kind == DK_DATE)
     {
+        if (y >= 268 && y < 302 && x >= 14 && x < 282)
+        {
+            return 2;
+        }
         if (y < 8 || y >= 40)
         {
             return -1;
@@ -732,8 +736,19 @@ static void centred(gui_canvas* c, gui_fontset* font, int x, int y, const char* 
 
 static void calendar(const dk_sheet* sheet, const dk_fonts* fonts, gui_canvas* c)
 {
-    static const char* days[] = {"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"};
-    static const char* week[] = {"日", "一", "二", "三", "四", "五", "六"};
+    int zh = gui_names_locale() == GUI_LOCALE_ZH;
+    gui_box(
+        c,
+        14,
+        268,
+        268,
+        34,
+        OK_THEME_RADIUS_CONTROL,
+        OK_THEME_PAPER_HI,
+        sheet->selected == 2 ? OK_THEME_CINNABAR : OK_THEME_AGED_LINE,
+        2
+    );
+    centred(c, fonts->bold, 148, 270, gui_text("Open Clock", "打开时钟"), OK_THEME_INK);
     const struct tm* date = &sheet->date;
     char text[48];
     int year = date->tm_year + 1900;
@@ -757,9 +772,9 @@ static void calendar(const dk_sheet* sheet, const dk_fonts* fonts, gui_canvas* c
     }
     for (int i = 0; i < 7; ++i)
     {
-        centred(c, fonts->small, 34 + 38 * i, 44, gui_text(days[i], week[i]), OK_THEME_MUTED);
+        centred(c, fonts->small, 34 + 38 * i, 44, calendar_heading(i, zh), OK_THEME_MUTED);
     }
-    int start = (date->tm_wday + 36 - date->tm_mday) % 7;
+    int start = calendar_start(date, zh);
     for (int day = 1; day <= dk_calendar_days(year, date->tm_mon); ++day)
     {
         int cell = start + day - 1;

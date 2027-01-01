@@ -26,6 +26,8 @@
 #include "../../../lib/audio/protocol.h"
 #include "../../disks/client.h"
 #include "../../lib/startup.h"
+#include "../calendar.h"
+#include "../clock/schedule.h"
 #include "../local_clock.h"
 #include "../media.h"
 #include "../session/fault.h"
@@ -138,6 +140,9 @@ struct desktop
     int wallpaper;
     dk_panel panel;
     struct gui_clock clock;
+    dk_sheet sheet;
+    clock_schedule reminders;
+    clock_request request;
     struct panel_picture drawn, visible;
     dk_menu menu;
     dk_powermenu power;
@@ -169,7 +174,6 @@ struct desktop
 #ifdef OK_GUI_NATIVE
     int control, pending, entry, lock_queued;
     dk_spaces spaces;
-    dk_sheet sheet;
     gui_shortcuts keys;
     struct gui_recent recent;
     char document[GUI_RECENT_PATH], key_path[108];
@@ -249,8 +253,8 @@ static void set_open(struct desktop* d, int hit)
 
 static void close_popups(struct desktop* d)
 {
-#ifdef OK_GUI_NATIVE
     close_surface(d, SURFACE_SHEET);
+#ifdef OK_GUI_NATIVE
     d->preview_due = d->hover_due = 0;
     d->switch_origin = d->hover = 0;
     d->zone = d->local_switch = 0;
@@ -328,11 +332,9 @@ static void describe(struct surface* s, char* out, size_t capacity)
     struct desktop* d = s->desktop;
     switch (s->kind)
     {
-#ifdef OK_GUI_NATIVE
         case SURFACE_SHEET:
             dk_sheet_describe(&d->sheet, out, capacity);
             break;
-#endif
         case SURFACE_BACKGROUND:
             snprintf(out, capacity, "wallpaper=%d", d->wallpaper);
             break;
@@ -413,11 +415,9 @@ static void draw(void* user, gui_canvas* canvas)
 #endif
     switch (s->kind)
     {
-#ifdef OK_GUI_NATIVE
         case SURFACE_SHEET:
             dk_sheet_draw(&d->sheet, &d->fonts, canvas);
             break;
-#endif
         case SURFACE_BACKGROUND:
             gui_wallpaper_draw(canvas, d->wallpaper, d->fonts.data);
             break;
@@ -557,12 +557,10 @@ static void surface_closed(void* user)
 static void surface_cancel(void* user)
 {
     struct surface* s = user;
-#ifdef OK_GUI_NATIVE
     if (s->kind == SURFACE_SHEET)
     {
         s->desktop->sheet.pressed = -1;
     }
-#endif
     if (s->kind == SURFACE_VOLUME)
     {
         s->desktop->sliding = 0;
@@ -1171,6 +1169,9 @@ static void request_failed(struct desktop* d, enum sc_request request, const cha
     notify(d, gui_text("Desktop", "桌面"), message);
 }
 
+static void clock_reply(struct desktop* d, int entry);
+#include "notification_service.h"
+
 #ifdef OK_GUI_NATIVE
 static void ask_session(struct desktop* d, enum sc_request request)
 {
@@ -1214,14 +1215,28 @@ static void session_reply(struct desktop* d)
                 {
                     return;
                 }
+                int lookup = d->lookup;
                 d->lookup = 0;
+                if (lookup == CLOCK_ABANDONED)
+                {
+                    return;
+                }
+                int entry = -1;
                 for (int i = 0; i < d->entry_count; i++)
                 {
                     if (!strncmp(d->entries[i].id, d->event.id, sizeof(d->event.id)))
                     {
-                        post_program(d, i);
+                        entry = i;
                         break;
                     }
+                }
+                if (lookup == CLOCK_IDENTIFY)
+                {
+                    clock_reply(d, entry);
+                }
+                else
+                {
+                    post_program(d, entry);
                 }
                 return;
             }
@@ -1502,6 +1517,104 @@ static void inbox_action(struct desktop* d, int action)
     gui_layer_redraw(d->surfaces[SURFACE_INBOX].layer);
 }
 
+static int entry_named(const struct desktop* d, const char* id)
+{
+    for (int i = 0; i < d->entry_count; ++i)
+    {
+        if (!strcmp(d->entries[i].id, id))
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void show_calendar(struct desktop* d)
+{
+    close_popups(d);
+    d->sheet = (dk_sheet){.kind = DK_DATE, .pressed = -1};
+    d->sheet.date = d->panel.now;
+    d->sheet.today = d->panel.now.tm_mday;
+    d->sheet.selected = 1;
+    set_open(d, DK_HIT_CLOCK);
+    gui_layer_options options = {
+        .layer = GUI_LAYER_OVERLAY,
+        .anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_RIGHT,
+        .transparent = 1,
+        .keyboard = GUI_KEYBOARD_EXCLUSIVE,
+        .width = 296 + OK_THEME_SHADOW_WINDOW,
+        .height = 314 + OK_THEME_SHADOW_WINDOW,
+        .top = OK_THEME_PANEL_HEIGHT + 6,
+        .right = 8
+    };
+    if (open_surface(d, SURFACE_SHEET, &options))
+    {
+        close_popups(d);
+    }
+}
+
+static void calendar_action(struct desktop* d, int index)
+{
+    dk_sheet* s = &d->sheet;
+    if (index == 2)
+    {
+        int entry = entry_named(d, "clock");
+        if (entry >= 0)
+        {
+            menu_open_entry(d, entry);
+        }
+        return;
+    }
+    dk_month(&s->date, index ? 1 : -1);
+    s->today =
+        s->date.tm_year == d->panel.now.tm_year && s->date.tm_mon == d->panel.now.tm_mon ? d->panel.now.tm_mday : 0;
+    s->selected = index;
+    gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
+}
+
+static void calendar_key(struct desktop* d, const gui_key* key)
+{
+    if (!key->pressed)
+    {
+        return;
+    }
+    dk_sheet* s = &d->sheet;
+    switch (key->sym)
+    {
+        case GUI_KEY_ESCAPE:
+            close_popups(d);
+            return;
+        case GUI_KEY_ENTER:
+            if (key->pressed == 1 && d->surfaces[SURFACE_SHEET].shown)
+            {
+                calendar_action(d, s->selected);
+            }
+            return;
+        case GUI_KEY_LEFT:
+        case GUI_KEY_UP:
+        case GUI_KEY_PAGE_UP:
+            calendar_action(d, 0);
+            return;
+        case GUI_KEY_RIGHT:
+        case GUI_KEY_DOWN:
+        case GUI_KEY_PAGE_DOWN:
+            calendar_action(d, 1);
+            return;
+        case GUI_KEY_HOME:
+            s->selected = 0;
+            break;
+        case GUI_KEY_END:
+            s->selected = 2;
+            break;
+        case GUI_KEY_TAB:
+            s->selected = (s->selected + (key->mods & GUI_MOD_SHIFT ? 2 : 1)) % 3;
+            break;
+        default:
+            return;
+    }
+    gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
+}
+
 #ifdef OK_GUI_NATIVE
 #include "actions.h"
 #endif
@@ -1556,6 +1669,11 @@ static void surface_key(void* user, const gui_key* key)
         && ((key->sym == GUI_KEY_F8 && !(key->mods & ~GUI_MOD_CAPS)) || gui_notify_chord(key->code, key->mods)))
     {
         open_popup(d, SURFACE_INBOX);
+        return;
+    }
+    if (s->kind == SURFACE_SHEET && d->sheet.kind == DK_DATE)
+    {
+        calendar_key(d, key);
         return;
     }
 #ifdef OK_GUI_NATIVE
@@ -1727,13 +1845,13 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
         return;
     }
     d->popup_was = DK_HIT_NONE;
-#ifdef OK_GUI_NATIVE
     if (hit == DK_HIT_CLOCK && button == 0x111u)
     {
         hit = DK_HIT_INBOX;
         button = 0x110u;
     }
-    if (hit == DK_HIT_SPACE || hit == DK_HIT_CLOCK || hit == DK_HIT_PIN)
+#ifdef OK_GUI_NATIVE
+    if (hit == DK_HIT_SPACE || hit == DK_HIT_PIN)
     {
         int open = d->panel.open ? d->panel.open : was;
         close_popups(d);
@@ -1746,14 +1864,7 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
         }
         else if (open != (int)hit && button == 0x110u)
         {
-            if (hit == DK_HIT_CLOCK)
-            {
-                show_calendar(d);
-            }
-            else
-            {
-                show_spaces(d);
-            }
+            show_spaces(d);
         }
         return;
     }
@@ -1829,6 +1940,11 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
             }
             break;
         case DK_HIT_CLOCK:
+            if (open != DK_HIT_CLOCK)
+            {
+                show_calendar(d);
+            }
+            break;
         case DK_HIT_INBOX:
             if (open != DK_HIT_INBOX)
             {
@@ -1899,7 +2015,6 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
         case SURFACE_PANEL:
             panel_button(d, x, y, button, pressed);
             break;
-#ifdef OK_GUI_NATIVE
         case SURFACE_SHEET:
             if (button == 0x110u && s->shown)
             {
@@ -1908,11 +2023,19 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
                 d->sheet.pressed = pressed ? hit : -1;
                 if (!pressed && hit >= 0 && previous == hit)
                 {
-                    sheet_action(d, hit);
+                    if (d->sheet.kind == DK_DATE)
+                    {
+                        calendar_action(d, hit);
+                    }
+#ifdef OK_GUI_NATIVE
+                    else
+                    {
+                        sheet_action(d, hit);
+                    }
+#endif
                 }
             }
             break;
-#endif
         case SURFACE_MENU:
 #ifdef OK_GUI_NATIVE
             if (button == 0x111u && pressed)
@@ -2032,6 +2155,7 @@ static void surface_motion(void* user, int x, int y)
         }
         return;
     }
+#endif
     if (s->kind == SURFACE_SHEET)
     {
         int i = dk_sheet_hit(&d->sheet, x, y);
@@ -2042,7 +2166,6 @@ static void surface_motion(void* user, int x, int y)
         }
         return;
     }
-#endif
     if (s->kind == SURFACE_VOLUME && d->sliding)
     {
         int level = x <= 18 ? 0 : x >= 218 ? 100 : (x - 18) / 2;
@@ -2078,6 +2201,11 @@ static void surface_wheel(void* user, int x, int y, int steps)
     if (s->kind == SURFACE_INBOX && steps)
     {
         inbox_action(d, steps > 0 ? GUI_KEY_DOWN : GUI_KEY_UP);
+        return;
+    }
+    if (s->kind == SURFACE_SHEET && d->sheet.kind == DK_DATE && steps)
+    {
+        calendar_action(d, steps > 0);
         return;
     }
 #ifdef OK_GUI_NATIVE
@@ -2247,8 +2375,6 @@ static void toplevel_removed(void* user, uint32_t id)
 }
 
 /* ---- the input method's slot: OKPANEL1 ------------------------------------------------------- */
-
-#include "notification_service.h"
 
 static void im_listen(struct desktop* d)
 {
@@ -2632,14 +2758,46 @@ static void schedule(struct desktop* d)
         due = d->key_due;
     }
 #endif
+    due = clock_deadline(&d->reminders, due);
     gui_shell_set_timer(d->shell, !d->probe_pending && due > now ? (int)(due - now) : 1);
+}
+
+static void ring(void* user, int alarm, clock_item item)
+{
+    struct desktop* d = user;
+    char body[128];
+    if (alarm)
+    {
+        snprintf(
+            body,
+            sizeof(body),
+            gui_text("Alarm · %02u:%02u", "闹钟 · %02u:%02u"),
+            (unsigned)item.value / 60,
+            (unsigned)item.value % 60
+        );
+    }
+    else
+    {
+        snprintf(
+            body,
+            sizeof(body),
+            gui_text("Timer %llu finished", "计时器 %llu 已结束"),
+            (unsigned long long)item.id
+        );
+    }
+    gui_report("OK_DESKTOP ring=%s id=%llu\n", alarm ? "alarm" : "timer", (unsigned long long)item.id);
+    post(d, gui_display_name("clock", "Clock"), body, "clock");
 }
 
 static void panel_time(struct desktop* d, uint64_t ms)
 {
     time_t now = time(NULL);
     struct tm local;
-    if (!gui_local_time(&d->clock, now, &local))
+    struct ts_zone old = d->clock.choice;
+    int valid = now != (time_t)-1 && gui_local_time(&d->clock, now, &local);
+    int zone_changed = old.city != d->clock.choice.city || old.minutes != d->clock.choice.minutes;
+    clock_check(&d->reminders, valid ? &local : NULL, zone_changed, ms, ring, d);
+    if (!valid)
     {
         local = (struct tm){0};
     }
@@ -2650,7 +2808,6 @@ static void panel_time(struct desktop* d, uint64_t ms)
     }
     int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour
                   || local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
-#ifdef OK_GUI_NATIVE
     if (changed && d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_DATE)
     {
         if (d->sheet.date.tm_year == d->panel.now.tm_year && d->sheet.date.tm_mon == d->panel.now.tm_mon)
@@ -2661,7 +2818,6 @@ static void panel_time(struct desktop* d, uint64_t ms)
             d->sheet.date.tm_year == local.tm_year && d->sheet.date.tm_mon == local.tm_mon ? local.tm_mday : 0;
         gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
     }
-#endif
     gui_layer* panel = d->surfaces[SURFACE_PANEL].layer;
     if (changed && panel && d->panel.width > 0)
     {
@@ -2672,6 +2828,21 @@ static void panel_time(struct desktop* d, uint64_t ms)
     {
         d->panel.now = local;
     }
+}
+
+static void clock_reply(struct desktop* d, int entry)
+{
+    uint64_t now = gui_now_ms();
+    if (entry >= 0 && entry < d->entry_count && !strcmp(d->entries[entry].id, "clock") && !d->entries[entry].owner[0]
+        && now < d->note_deadline && !ending(d))
+    {
+        panel_time(d, now);
+        clock_schedule* s = &d->reminders;
+        s->view.rejected = !clock_change(s, d->request, now);
+        (void)!write(d->note_fd, &s->view, sizeof(s->view));
+    }
+    note_close(d);
+    schedule(d);
 }
 
 static void tick(void* user)

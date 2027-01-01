@@ -2,6 +2,13 @@
 #ifndef OK_NOTIFICATION_SERVICE_H
 #define OK_NOTIFICATION_SERVICE_H
 
+enum
+{
+    NOTE_IDENTIFY = 1,
+    CLOCK_IDENTIFY,
+    CLOCK_ABANDONED
+};
+
 static void note_listen(struct desktop* d)
 {
     d->note_fd = d->note_listener = -1;
@@ -34,6 +41,10 @@ static void note_close(struct desktop* d)
 {
     if (d->note_fd >= 0)
     {
+        if (d->lookup == CLOCK_IDENTIFY)
+        {
+            d->lookup = CLOCK_ABANDONED;
+        }
         gui_shell_unwatch(d->shell, d->note_fd);
         close(d->note_fd);
     }
@@ -44,6 +55,11 @@ static void note_close(struct desktop* d)
 
 static void note_read(struct desktop* d)
 {
+    if (d->lookup == CLOCK_IDENTIFY)
+    {
+        note_close(d);
+        return;
+    }
     ssize_t n = recv(d->note_fd, d->note_line + d->note_used, sizeof(d->note_line) - d->note_used, 0);
     if (n < 0 && (errno == EINTR || errno == EAGAIN))
     {
@@ -60,7 +76,11 @@ static void note_read(struct desktop* d)
         return;
     }
     size_t size = d->note_used;
-    note_close(d);
+    int clock_call = !d->lookup && clock_parse(d->note_line, size, &d->request);
+    if (!clock_call)
+    {
+        note_close(d);
+    }
     if (size == 14 && !memcmp(d->note_line, "OKNOTE1 PANEL\n", 14))
     {
         if (!ending(d) && !d->surfaces[SURFACE_CONFIRM].layer && dk_post_allowed(&d->inbox, "@panel", gui_now_ms()))
@@ -69,20 +89,17 @@ static void note_read(struct desktop* d)
         }
         return;
     }
-    if (d->lookup || dk_post_parse(d->note_line, size, d->note_body, &d->note_action))
+    if (d->lookup || (!clock_call && dk_post_parse(d->note_line, size, d->note_body, &d->note_action)))
     {
         return;
     }
 #ifdef OK_GUI_NATIVE
     struct native_command who = {.action = NATIVE_IDENTIFY, .shot = (uint32_t)d->note_pid};
-    if (d->control < 0)
-    {
-        return;
-    }
-    ssize_t sent = write(d->control, &who, sizeof(who));
+    ssize_t sent = d->control < 0 ? -1 : write(d->control, &who, sizeof(who));
     if (sent == sizeof(who))
     {
-        d->lookup = 1;
+        d->lookup = clock_call ? CLOCK_IDENTIFY : NOTE_IDENTIFY;
+        return;
     }
     else if (sent > 0)
     {
@@ -94,11 +111,22 @@ static void note_read(struct desktop* d)
         const pg_child* child = &d->programs.children[i];
         if (child->pid == d->note_pid)
         {
-            post_program(d, child->entry);
+            if (clock_call)
+            {
+                clock_reply(d, child->entry);
+            }
+            else
+            {
+                post_program(d, child->entry);
+            }
             return;
         }
     }
 #endif
+    if (clock_call)
+    {
+        note_close(d);
+    }
 }
 
 static void note_peer(struct desktop* d, int fd)

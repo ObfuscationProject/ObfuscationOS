@@ -307,6 +307,7 @@ can lose its unsaved state. Other clients and the shell can continue.
 | [Files](../apps/gui/files/main.c), [Text Editor](../apps/gui/editor), [Picture Viewer](../apps/gui/viewer) | Files starts `wledit`, `wllogs` or `wlviewer` according to the file and the reader preferences. They use the user's file permissions. [File I/O](../lib/gui/fileio.c) handles checked reads and saves. Help uses the same editor with `--guide` and a language-specific installed file. | `files_client_tests.c`, `editor_client_tests.c`, `viewer_tests.c`, `fileio_tests.c` |
 | [Settings](../apps/gui/settings) | Saves appearance choices through [names and settings](NAMING.md). Password, network, display and sound changes use the corresponding services. | `password_tests.c`, `desktop_client_tests.c` |
 | [Task Manager](../apps/gui/taskmgr/main.c) and [Logs](../apps/gui/logs) | Task Manager samples `/proc` and can send STOP, CONT, TERM or KILL to permitted targets. Its Services page uses the administrator service for changes. Logs reads accessible files and decodes system records. A user can lack access to the system log. | `proc_read_tests.c`, `task_client_tests.c`, `logs_client_tests.c` |
+| [Clock](../apps/gui/clock) | Shows dates and city times. The desktop shell keeps reminders for the session. | `clock_tests.c` |
 | [Calculator](../apps/gui/calc) | Evaluates expressions in the client. | `calc_tests.c` |
 
 [Disks](../apps/gui/disks) uses the same worker as `diskctl` through

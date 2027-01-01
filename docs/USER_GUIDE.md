@@ -137,6 +137,9 @@ shortcuts. The end of Help lists the current bindings.
   to copy and paste. Ctrl+C can interrupt a running command.
   Ctrl+Shift+F searches earlier output. Ctrl+Shift+T opens another tab.
   Ctrl+Tab switches tabs. Ctrl+Shift+Q closes the current tab.
+- **Clock** opens from the launcher or the calendar under the panel time.
+  Use it for daily alarms, countdowns, stopwatch laps and world clocks.
+  Alarms and timers continue after closing Clock. Logging out clears them.
 - **Calculator** accepts expressions. Try `0.1+0.2` and press Enter.
 - **Picture Viewer** opens your pictures from Files. Page Down and
   Page Up browse the folder. Scroll to zoom. Press F to fit.

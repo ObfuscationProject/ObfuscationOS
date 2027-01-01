@@ -32,6 +32,7 @@ tests and the reference renderer with the host compilers
   editor     compositor -> wledit in a scratch directory: type, Ctrl+S (the
              durable save), Ctrl+Q; reopen and compare; open the CJK sample
              through Ctrl+O; every frame replayed by the reference;
+  clock      calendars, reminders, stopwatch, city times and window controls
   viewer     image format and mutation tests, controls and reference frames
   music      audio formats, conversion and mutation tests, the queue, the
              window and gapless playback into a model mixer;
@@ -1218,6 +1219,7 @@ def main() -> int:
         run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "logs_client_tests"), str(tools["fonts"])], log, cwd=out)
+        run([str(tools["bin"] / "clock_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "viewer_tests"), str(tools["fonts"]), str(tools["share"] / "desktop-apps/ridge.ppm")], log, cwd=out)
         run([sys.executable, str(ROOT / "tests/desktop/image_tests.py"), str(tools["bin"] / "image_tests")], log, cwd=out)
         run([sys.executable, str(ROOT / "tests/desktop/media_tests.py"), str(tools["bin"] / "media_tests")], log, cwd=out)

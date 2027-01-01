@@ -35,6 +35,7 @@ account's home directory. The live image adds Installer.
 | Settings | `/bin/wlsettings` |
 | Task Manager | `/bin/wltasks` |
 | Logs | `/bin/wllogs` |
+| Clock | `/bin/wlclock` |
 | Calculator | `/bin/wlcalc` |
 | Screenshot | `/bin/wlshot` |
 | Picture Viewer | `/bin/wlviewer /usr/share/desktop-apps/ridge.ppm` |
@@ -52,6 +53,7 @@ account's home directory. The live image adds Installer.
    +-- /bin/wlterm ---- PTY master /dev/ptmx
    |                      `-- /bin/sh (BusyBox ash, musl) on /dev/pts/N, session leader
    +-- /bin/wldisks ---- admind (disk-worker)
+   +-- /bin/wlclock ---- wldesktop (session reminders)
    +-- /bin/wlcalc
    +-- /bin/wlpkg ---- /bin/pkg (read), admind (changes)
    +-- /bin/wledit PATH  (durable save: temporary, fsync, publish, directory fsync)
@@ -65,7 +67,7 @@ ext4 root and on the boot-archive root, so its sockets never outlive a boot.
 ## okgui (lib/gui)
 
 Use [AppKit 1](APPKIT.md) for new programs. Its opaque C handles own
-the window, fonts and controls. Calculator and Settings use its internal
+the window, fonts and controls. Calculator, Clock and Settings use its internal
 control and frame helpers while retaining their own event loops and replay
 hooks. The gallery and hosted input tests share the same view construction.
 See the [AppKit frame comparison](qualification/APPKIT.md).
@@ -547,6 +549,42 @@ by the lines of `/etc/os-release` in a scrollable list and a Done button.
 They are in `apps/about/content.h`. The release fields below them give
 the image version. The console command prints only the three fixed lines.
 The historical About screenshot in `docs/gui` is a separate fixture.
+
+## wlclock (apps/gui/clock)
+
+`wlclock [--size WxH] [--font-size PX] [--font-dir DIR]` draws a bilingual
+calendar, daily alarms, countdown timers, stopwatch and city clocks.
+Use the [launcher or panel calendar](RUNNING_THE_DESKTOP.md#clock) for
+reminders. A separate command started by a terminal has no Clock launcher
+identity. It can still use the calendar, stopwatch and world clocks.
+
+The [desktop shell](DESKTOP_SHELL.md#notifications) keeps four alarms
+and four timers in memory. A daily alarm follows the current local time.
+Setting one for the current minute starts it tomorrow. A forward jump over
+an alarm on the same day rings it on the next panel check. A repeated
+hour does not ring it twice. A city change adopts the new local time
+without playing missed hours. World clocks use the same
+[city rules](time-service.md#system-time-zone) as Settings.
+
+Countdowns run for one second through 99:59:59. They and the stopwatch
+use elapsed monotonic milliseconds, independent of wall time. The shell
+uses its existing minute checks and only shortens its wait for an earlier
+timer deadline. The window refreshes displayed minutes, running countdowns
+and stopwatch tenths. It retains the four latest lap readings. There is
+no background Clock process or reminder file.
+
+`tests/desktop/clock_tests.c` checks civil dates, transitions, timer
+deadlines, lap readings and both languages. The shell client model checks
+peer lookup, quiet delivery and reopening. `scripts/test_clock.py` drives
+the native x86_64 desktop in QEMU. It compares the panel calendar and
+paused stopwatch with the hosted renderers, checks both notifications
+after closing the window, records audio and checks a fresh login. Use a
+new output directory and the matching native host build as REFERENCE.
+
+```sh
+python3 scripts/test_clock.py --qemu QEMU --kernel BUILD/distro/kernel.bin \
+    --rootfs BUILD/rootfs.desktop.img --reference REFERENCE --out OUT
+```
 
 ## wlcalc (apps/gui/calc)
 
@@ -1471,10 +1509,10 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
-`wlshot`, `wlcalc`, `wlabout`, `wlviewer`, `wlmusic`, `wlpkg`,
+`wlshot`, `wlcalc`, `wlclock`, `wlabout`, `wlviewer`, `wlmusic`, `wlpkg`,
 `wldisks`, `diskctl`, `disk-worker`, `wldesktop`, `wlgreeter`, `desktop-settings`, `admin`, `passwd` and the setup-only
-`wlinstall`. Wayland adds `wlime` for 22 programs. Native adds `pinyin`,
-`audiod`, `audioctl` and `wavplay` for 25. They use the Linux personality
+`wlinstall`. Wayland adds `wlime` for 23 programs. Native adds `pinyin`,
+`audiod`, `audioctl` and `wavplay` for 26. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
 
@@ -1614,7 +1652,7 @@ xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --ou
 ```
 
 The desktop image stages the compositor and applications including
-`/bin/wlterm`, `/bin/wledit`, `/bin/wlcalc` and `/bin/wlpkg` (staging hashes private copies
+`/bin/wlterm`, `/bin/wledit`, `/bin/wlcalc`, `/bin/wlclock` and `/bin/wlpkg` (staging hashes private copies
 before `objcopy --strip-all` removes symbols and debug sections) and
 `/usr/share/{applications,fonts/okgui,licenses,desktop-apps,okgui}`
 into the full maintenance tree, so `rootfs-ext4` (the journalled root) carries
@@ -1632,7 +1670,7 @@ SIGKILL. It fails when the debug kernel's lock counters are not zero. With
 which the distribution's port does not select yet) those run on the kernel's
 `/proc` first.
 
-`tests/desktop/repaint_programs.py` runs 13 windowed applications, including
+`tests/desktop/repaint_programs.py` runs 14 windowed applications, including
 About, Disks and the live Installer, plus the greeter and shell on both backends.
 The installer sees a model live session without a setup service. The terminal
 keeps its shell while the test drives the PTY. Each run compares partial

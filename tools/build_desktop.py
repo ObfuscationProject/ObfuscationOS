@@ -70,7 +70,7 @@ FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
 COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
-                   "wlshot", "wlcalc", "wlabout", "wlviewer", "wlmusic", "wlpkg", "wldisks", "diskctl", "disk-worker", "admin", "passwd", "wlinstall")
+                   "wlshot", "wlcalc", "wlclock", "wlabout", "wlviewer", "wlmusic", "wlpkg", "wldisks", "diskctl", "disk-worker", "admin", "passwd", "wlinstall")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
 AUDIO = ROOT / "lib/audio"
 AUDIO_CLIENT = [AUDIO / "client.c"]
@@ -138,6 +138,9 @@ PASSWD_HEADERS = [ROOT / "apps/passwd/client.h", ROOT / "apps/login/password.h"]
 PREFS_CORE = [ROOT / "apps/gui/settings/prefs.c"]
 PREFS_MAIN = ROOT / "apps/gui/settings/wlsettings.c"
 TASKS_CORE = [ROOT / "apps/gui/taskmgr/tasks.c"]
+CLOCK_CORE = [ROOT / "apps/gui/clock/clock.c"]
+CLOCK_MAIN = ROOT / "apps/gui/clock/main.c"
+CLOCK_TEST = ROOT / "tests/desktop/clock_tests.c"
 CALC_CORE = [ROOT / "apps/gui/calc" / name for name in ("decimal.c", "evaluate.c", "calc.c")]
 PKG_CORE = [ROOT / "apps/gui/packages/view.c"]
 PKG_CLIENT = ROOT / "apps/gui/packages/client.c"
@@ -168,6 +171,7 @@ ENTRIES = ROOT / "apps/gui/entries"
 NAMES = ROOT / "apps/gui/names/names.tsv"
 HEADERS = [*startup_flags.INPUTS, ROOT / "lib/gui/grapheme_data.h", ROOT / "lib/gui/pictograms.h", ROOT / "apps/gui/media.h", ROOT / "apps/gui/desktop/media_actions.h", ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
            ROOT / "lib/gui/kit_internal.h", ROOT / "apps/about/content.h",
+           ROOT / "apps/gui/clock/clock.h", ROOT / "apps/gui/clock/schedule.h", ROOT / "apps/gui/calendar.h",
            ROOT / "apps/time/zone.h", ROOT / "apps/time/zone_read.h", ROOT / "apps/gui/local_clock.h", ROOT / "lib/gui/seat_options.h", ROOT / "lib/gui/notify.h", ROOT / "apps/gui/control.h",
            ROOT / "apps/gui/desktop/inbox.h", ROOT / "apps/gui/desktop/notification_service.h",
            ROOT / "apps/gui/settings/pages.h", ROOT / "apps/gui/settings/system.h",
@@ -365,7 +369,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                                                   generated / "virtual-keyboard-unstable-v1-protocol.c"],
                                  gui_flags)
     app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "taskmgr", "session",
-                                                                         "calc", "viewer", "music",
+                                                                         "calc", "clock", "viewer", "music",
                                                                          "greeter", "desktop", "ime")]
     terminal_core = builder.objects("terminal-core", TERMINAL_CORE, app_flags)
     editor_core = builder.objects("editor-core", EDITOR_CORE, app_flags)
@@ -394,6 +398,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     passwd = builder.objects("passwd", [PASSWD_MAIN], app_flags)
     prefs_core = builder.objects("prefs-core", PREFS_CORE, app_flags) + password_client
     prefs = builder.objects("prefs", [PREFS_MAIN], app_flags)
+    clock_core = builder.objects("clock-core", CLOCK_CORE, app_flags)
+    clock = builder.objects("clock", [CLOCK_MAIN], app_flags)
     calc_core = builder.objects("calc-core", CALC_CORE, app_flags)
     pkg_core = builder.objects("pkg-core", PKG_CORE, app_flags)
     pkg_client = builder.objects("pkg-client", [PKG_CLIENT], app_flags) + [password_client[1]]
@@ -441,6 +447,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "disk-worker": builder.link("disk-worker", disk_worker + disk_client, [], []),
         "wlpkg": builder.link("wlpkg", pkg, toolkit, system),
         "wlabout": builder.link("wlabout", about, toolkit, system),
+        "wlclock": builder.link("wlclock", clock + clock_core, toolkit, system),
         "wlcalc": builder.link("wlcalc", calc + calc_core, toolkit, system),
         "wltasks": builder.link("wltasks", tasks + tasks_core, toolkit, system),
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
@@ -478,6 +485,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         programs["appkit_tests"] = builder.link("appkit_tests", kit_tests, toolkit, [*system, "-pthread"])
         pixels = builder.objects("appkit-pixels", [ROOT / "tests/desktop/appkit_pixels.c"], app_flags)
         programs["appkit_pixels"] = builder.link("appkit_pixels", pixels + calc_core + prefs_core, toolkit, system)
+        clock_tests = builder.objects("clock-tests", [CLOCK_TEST], app_flags)
+        programs["clock_tests"] = builder.link("clock_tests", clock_tests + clock_core, toolkit, system)
         calc_tests = builder.objects("calc-tests", [CALC_TEST], app_flags)
         programs["calc_tests"] = builder.link("calc_tests", calc_tests + calc_core + core, headless, system)
         pkg_tests = builder.objects("pkg-tests", [PKG_TEST], app_flags)
@@ -548,7 +557,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                               ("wlfiles", files + files_core), ("wllogs", logs + logs_core + password_client),
                               ("wlviewer", viewer + viewer_core), ("wlmusic", music + music_core),
                               ("wlsettings", prefs + prefs_core), ("wltasks", tasks + tasks_core),
-                              ("wlcalc", calc + calc_core), ("wlpkg", pkg),
+                              ("wlcalc", calc + calc_core), ("wlclock", clock + clock_core), ("wlpkg", pkg),
                               ("wlgreeter", greeter + greeter_core), ("wldesktop", desktop + shell_core)):
             extra = ["-Wl,--wrap=geteuid,--wrap=lstat,--wrap=connect"] if name == "wlinstall" else []
             programs[f"repaint_{name}"] = builder.link(f"repaint_{name}", driver + objects + core, headless,
@@ -583,6 +592,7 @@ def launcher_files() -> list[Path]:
     entries = [
         "about",
         "calc",
+        "clock",
         "disks",
         "editor",
         "files",
@@ -614,7 +624,7 @@ def source_hashes(native: bool = False, stage_pin=None) -> dict:
                  *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native/desktop_keys.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
-                 *CALC_CORE, CALC_MAIN,
+                 *CLOCK_CORE, CLOCK_MAIN, *CALC_CORE, CALC_MAIN,
                  *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SETUP_FILES, *SHELL_CORE, *SHELL_MAIN,
                  *[h for h in HEADERS if h.parent.name != "ime" and h.name not in ("wayland.h", "textinput.h")],
                  NAMES, *ports.tree_files(SAMPLES), *launcher_files(), GUIDE, GUIDE_ZH, *ports.tree_files(CXX_SHIM),
@@ -622,7 +632,7 @@ def source_hashes(native: bool = False, stage_pin=None) -> dict:
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
-    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *MUSIC_CORE, MUSIC_MAIN, MEDIA_PROBE, *MEDIA, *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
+    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *MUSIC_CORE, MUSIC_MAIN, MEDIA_PROBE, *MEDIA, *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CLOCK_CORE, CLOCK_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, CLOCK_TEST, *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SETUP_FILES,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), GUIDE, GUIDE_ZH, NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
