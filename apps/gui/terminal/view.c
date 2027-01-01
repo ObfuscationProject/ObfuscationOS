@@ -116,6 +116,29 @@ static void draw_preedit(const term_view* view, const vt* term, gui_canvas* canv
     }
 }
 
+static int same_row(const vt_cell* left, const vt_cell* right, size_t bytes)
+{
+    /* Constant lengths let the compiler inline equality. musl's memcmp
+     * reads one byte at a time and pays for every byte that is equal. */
+#if defined(__x86_64__) || defined(__aarch64__)
+    const size_t block = 32;
+#else
+    const size_t block = sizeof(uint32_t);
+#endif
+    const unsigned char *a = (const unsigned char*)left, *b = (const unsigned char*)right;
+    while (bytes >= block)
+    {
+        if (memcmp(a, b, block))
+        {
+            return 0;
+        }
+        a += block;
+        b += block;
+        bytes -= block;
+    }
+    return !bytes || !memcmp(a, b, bytes);
+}
+
 void term_view_damage(
     const term_view* view,
     const vt* term,
@@ -155,7 +178,7 @@ void term_view_damage(
         int all = !before->valid || (composing && (row == before->y || row == term->y));
         int caret = cursor_changed && (row == before->y || row == term->y);
         if (!all && !caret && term_select_empty(select) && term_select_empty(&before->selection)
-            && !memcmp(old, cells, bytes))
+            && same_row(old, cells, bytes))
         {
             continue;
         }
