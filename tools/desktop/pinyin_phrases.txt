@@ -2,7 +2,7 @@
 # segmenter cuts them, so what is said in one breath but cut in two is not in
 # it. FREQUENCY, then phrases; added to the word list by
 # tools/desktop/pinyin_dict.py where it lacks them.
-20000 这是 那是 都是 也是 就是 还是 不是 我的 你的 他的 她的 我们的 你们的 他们的 在这里 在那里 在哪里 有没有 是不是
+20000 你好 这是 那是 都是 也是 就是 还是 不是 我的 你的 他的 她的 我们的 你们的 他们的 在这里 在那里 在哪里 有没有 是不是
 12000 一个 这个 那个 哪个 每个 几个 两个 三个 不要 不会 不能 没有 可以 还有 只有 都有 一下 一点 一些 有点 有些
 8000 我是 你是 他是 她是 我在 你在 我要 你要 我想 你想 我会 你会 我有 你有 不知道 我知道 你知道 对不起 没关系 不客气 不用谢
 6000 你好吗 您好 大家好 早上好 上午好 中午好 下午好 晚上好 晚安 早安 再见 拜拜 谢谢你 谢谢您 非常感谢 辛苦了 好的 好吧 好啊 是的 对的 行吗 可以吗 好吗 对吗 是吗

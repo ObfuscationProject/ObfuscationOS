@@ -3,10 +3,12 @@
  * admission, segmentation, ranking, paging, the keys, learning and the
  * learned file, whole and damaged.
  *
- *   ime_tests DICTIONARY FONT_DIR
+ *   ime_tests DICTIONARY FONT_DIR|--score=LIST
  */
 #include "engine.h"
 #include "panel.h"
+
+#include <time.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,6 +130,21 @@ static void test_dictionary(const char* data, size_t size)
         copy[at] = data[at];
     }
     CHECK(ime_dict_open(&other, copy, size) == 0, "restored");
+    if (dict.matrix)
+    {
+        /* A corrupt class must fail even if the file checksum is valid. */
+        copy[dict.tags[1] - dict.data] = (char)IME_CLASSES;
+        uint32_t checksum = 0x811c9dc5u;
+        for (size_t at = 16; at < size; ++at)
+        {
+            checksum = (checksum ^ (uint8_t)copy[at]) * 0x01000193u;
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            copy[12 + i] = (char)(checksum >> (8 * i));
+        }
+        CHECK(ime_dict_open(&other, copy, size) == -1, "invalid language model tag");
+    }
     free(copy);
 
     char name[IME_SYLLABLE + 1];
@@ -363,6 +380,64 @@ static void test_punctuation(void)
     /* What the punctuation writes is in the CJK font (tests/tools checks the set). */
 }
 
+static void test_options(void)
+{
+    const unsigned toggle = GUI_MOD_CTRL | GUI_MOD_ALT;
+    restart();
+    type("nh");
+    CHECK(!strcmp(candidate(0), "你好"), "greeting by initials");
+    CHECK(press(GUI_KEY_CHAR, "i", toggle, 23) && !engine.initials && place_of("你好") < 0, "strict spelling");
+    CHECK(press(GUI_KEY_CHAR, "i", toggle, 23) && !strcmp(candidate(0), "你好"), "recompute in place");
+    ime_engine_reset(&engine);
+    type("zongguo");
+    CHECK(place_of("中国") < 0, "fuzzy off by default");
+    CHECK(press(GUI_KEY_CHAR, "f", toggle, 33) && place_of("中国") >= 0, "z and zh");
+    ime_engine_reset(&engine);
+    type("lihao");
+    CHECK(place_of("你好") >= 0, "n and l");
+    ime_engine_reset(&engine);
+    type("beijin");
+    CHECK(place_of("北京") >= 0, "in and ing");
+    ime_engine_reset(&engine);
+    type("shi");
+    CHECK(!strcmp(candidate(0), "是"), "exact spelling wins");
+    press(GUI_KEY_END, "", 0, 107);
+    CHECK(engine.selected == ime_engine_candidates(&engine) - 1, "End");
+    press(GUI_KEY_HOME, "", 0, 102);
+    CHECK(!engine.selected, "Home");
+    ime_engine_reset(&engine);
+    type("nihao ");
+    CHECK(learn.count, "learning on");
+    CHECK(
+        press(GUI_KEY_DELETE, "", GUI_MOD_CTRL | GUI_MOD_SHIFT, 111) && learn.changed && !learn.count && !learn.clock,
+        "forget learned words"
+    );
+    learn.changed = 0;
+    CHECK(press(GUI_KEY_CHAR, "l", toggle, 38) && engine.no_learning, "pause learning");
+    type("nihao,");
+    type("woaibeijing");
+    ime_engine_choose(&engine, 0, committed);
+    CHECK(!learn.changed && !learn.count && !learn.clock, "no punctuation or pointer learning");
+    CHECK(press(GUI_KEY_CHAR, "l", toggle, 38) && !engine.no_learning, "resume learning");
+    type("nihao ");
+    CHECK(learn.count && learn.changed, "learn again");
+
+    restart();
+    type("nihao");
+    CHECK(!character('O') && !strcmp(committed, "你好") && !character('p') && !character('2'), "literal word");
+    CHECK(character(',') && !strcmp(committed, "你好，") && character('n'), "punctuation ends Latin input");
+    ime_engine_reset(&engine);
+    CHECK(press(GUI_KEY_CHAR, ".", GUI_MOD_CTRL, 52) && !character(','), "ASCII punctuation");
+    committed[0] = 0;
+    type("nihao");
+    CHECK(!character('.') && !strcmp(committed, "你好"), "forward punctuation after conversion");
+    committed[0] = 0;
+    CHECK(press(GUI_KEY_CHAR, " ", GUI_MOD_SHIFT, 57), "width toggle");
+    type("Ab3+ ");
+    CHECK(!strcmp(committed, "Ａｂ３＋　"), "full width: %s", committed);
+    CHECK(press(GUI_KEY_CHAR, " ", GUI_MOD_SHIFT, 57) && !character('4'), "half width");
+}
+
 /* ---- learning --------------------------------------------------------------------------- */
 
 /* A learned word must not reach past the letters typed so far. */
@@ -532,14 +607,64 @@ static void test_panel(const char* font_dir)
     gui_fontset_close(panel.small);
 }
 
+/* Each spelling starts with no history. Count only complete first choices. */
+static int score(const char* path)
+{
+    FILE* file = fopen(path, "r");
+    if (!file)
+    {
+        return 2;
+    }
+    char spelling[IME_INPUT + 1], expected[IME_TEXT];
+    int total = 0, exact = 0;
+    long keys = 0;
+    clock_t elapsed = 0;
+    while (fscanf(file, "%48s %144s", spelling, expected) == 2)
+    {
+        restart();
+        clock_t begin = clock();
+        type(spelling);
+        elapsed += clock() - begin;
+        keys += (long)strlen(spelling);
+        ++total;
+        character(' ');
+        if (!ime_engine_composing(&engine) && !strcmp(committed, expected))
+        {
+            ++exact;
+        }
+        else
+        {
+            printf("%s expected %s got %s\n", spelling, expected, committed);
+        }
+    }
+    int ok = feof(file) && keys;
+    fclose(file);
+    printf(
+        "Top 1 %d/%d, %ld keys, %.1f us/key (CPU)\n",
+        exact,
+        total,
+        keys,
+        keys ? 1e6 * elapsed / CLOCKS_PER_SEC / keys : 0
+    );
+    return ok ? 0 : 2;
+}
+
 int main(int argc, char** argv)
 {
     char* data;
     size_t size;
     if (argc != 3 || gui_read_file(argv[1], 4u << 20, &data, &size) || ime_dict_open(&dict, data, size))
     {
-        fprintf(stderr, "usage: ime_tests DICTIONARY FONT_DIR\n");
+        fprintf(stderr, "usage: ime_tests DICTIONARY FONT_DIR|--score=LIST\n");
         return 2;
+    }
+    if (strncmp(argv[2], "--score=", 8) == 0)
+    {
+        int status = score(argv[2] + 8);
+        ime_engine_free(&engine);
+        ime_learn_free(&learn);
+        free(data);
+        return status;
     }
     test_dictionary(data, size);
     test_segmentation();
@@ -548,6 +673,7 @@ int main(int argc, char** argv)
     test_choosing();
     test_modes();
     test_punctuation();
+    test_options();
     test_learned_prefix();
     test_learning();
     test_random();

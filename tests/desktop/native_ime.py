@@ -91,8 +91,9 @@ def main():
                                 "lib/gui/canvas.c", *engine], "-Wl,--wrap=ioctl"))
         flags.append("-DOK_IME_HEADLESS")
         run(build("engine", ["tests/desktop/native_ime_engine.c", *engine]))
+        panel = ["-Wl,--wrap=connect,--wrap=recv"] if args.model_sockets else []
         run(build("session", ["tests/desktop/native_ime_session.c", "lib/gui/canvas.c", *engine],
-                  "-Wl,--wrap=accept4,--wrap=ti_peer"))
+                  "-Wl,--wrap=accept4,--wrap=ti_peer", *panel))
         widgets = ["lib/gui/" + name + ".c" for name in ("widget", "preedit", "secret", "canvas")]
         client = ["tests/desktop/native_ime_client.c", *widgets, *engine, *native.CLIENT]
         wraps = ["-Wl,--wrap=ti_" + name for name in ("socket", "peer", "now")]

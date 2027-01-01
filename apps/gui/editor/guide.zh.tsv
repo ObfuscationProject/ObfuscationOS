@@ -60,8 +60,8 @@ In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.	设置中�
 Music: Ctrl+O adds a folder, Space plays or pauses, Left or Right seeks.	音乐：Ctrl+O 添加文件夹，Space 播放暂停，左右键移动进度。
 9 / Keyboard and languages	9 / 键盘与语言
 In Settings > Language, Auto follows the system. Reopen apps.	设置中语言选自动跟随系统。重开应用生效。
-Ctrl+Space toggles pinyin. Type nihao. Space accepts the highlight. Keys 1-7 choose words.	Ctrl+Space 切换拼音。输入 nihao。Space 选高亮项或按 1-7 选词。
-Page Up and Page Down turn pages. Esc cancels. Password fields use direct input.	Page Up 和 Page Down 翻页。Esc 取消。口令框直接输入。
+Ctrl+Space toggles pinyin. Try nihao. Space or 1-7 picks. Page Up and Page Down turn pages. Esc cancels.	Ctrl+Space 切换拼音。试试 nihao。Space 或 1-7 选词。Page Up 和 Page Down 翻页。Esc 取消。
+Shift+Space changes width. Ctrl+. switches marks. Ctrl+Alt+I/F/L toggle initials/fuzzy/learning. Ctrl+Shift+Delete clears learning.	Shift+Space 切换全半角。Ctrl+. 切换标点。Ctrl+Alt+I/F/L 分别切换简拼、模糊音和学习。未输入拼音时按 Ctrl+Shift+Delete 清空学习记录。
 System sets key repeat, Y/Z order, scrolling and default readers.	系统可设按键重复、Y/Z 顺序、滚动和默认阅读程序。
 Use native Desktop keys for 2-8 desktops, reduced motion, larger text (reopen apps) and high contrast.	原生桌面与快捷键可设 2-8 桌面、减少动态、大字（重开应用）、高对比度。
 Select a shortcut, press Enter and type keys. Check warnings. Native Help lists current bindings.	选快捷键按 Enter 输入组合。注意警告。原生帮助列快捷键。

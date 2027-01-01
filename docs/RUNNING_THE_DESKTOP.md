@@ -402,11 +402,11 @@ Music: Ctrl+O adds a folder, Space plays or pauses, Left or Right seeks.
 
 In Settings > Language, Auto follows the system. Reopen apps.
 
-Ctrl+Space toggles pinyin. Type nihao. Space accepts the highlight. Keys
-1-7 choose words.
+Ctrl+Space toggles pinyin. Try nihao. Space or 1-7 picks. Page Up and
+Page Down turn pages. Esc cancels.
 
-Page Up and Page Down turn pages. Esc cancels. Password fields use direct
-input.
+Shift+Space changes width. Ctrl+. switches marks. Ctrl+Alt+I/F/L
+toggle initials/fuzzy/learning. Ctrl+Shift+Delete clears learning.
 
 System sets key repeat, Y/Z order, scrolling and default readers.
 

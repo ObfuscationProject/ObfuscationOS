@@ -77,8 +77,7 @@ static ime_engine* prepare(struct ime_service* s)
     memcpy(s->candidates, s->engine.candidates, s->engine.count * sizeof(*s->candidates));
     s->learning = *s->engine.learn;
     s->learning.changed = 0;
-    s->learning.entries = s->entries;
-    memcpy(s->entries, s->engine.learn->entries, s->learning.count * sizeof(*s->entries));
+    s->learning.scratch = s->entries;
     s->trial.learn = &s->learning;
     s->tentative = 1;
     return &s->trial;
@@ -94,6 +93,10 @@ static void confirm(struct ime_service* s)
     ime_learn* live = s->engine.learn;
     if (s->learning.changed)
     {
+        if (!s->learning.count)
+        {
+            ime_learn_clear(live);
+        }
         memcpy(live->entries, s->entries, s->learning.count * sizeof(*s->entries));
         live->changed = 1;
         live->count = s->learning.count;
@@ -380,7 +383,9 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
     confirm(s);
 #ifndef OK_IME_HEADLESS
     /* Fresh context follows application of the previous decision. */
-    ti_popup_show(&s->popup, s->windows, &s->proposal);
+    char status[IME_STATUS];
+    ime_engine_status(&s->engine, status);
+    ti_popup_show(&s->popup, s->windows, &s->proposal, status);
 #endif
     s->context = *r;
     s->ready = 1;

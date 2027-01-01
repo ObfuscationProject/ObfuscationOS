@@ -802,8 +802,12 @@ keys it does not use go back.
   into syllables in every way the 406 syllables allow; an initial alone
   stands for its syllables (`zhg`: 中国), and so does an unfinished last one.
   Candidates are the words from the start of the letters, the longest first,
-  then by frequency; a sentence that no word covers is the cheapest sequence
-  of words (a unigram model, Viterbi over the cuts). Costs are integers with
+  then by frequency. The best sentence comes first. At each cut the decoder
+  retains up to six paths with distinct final word classes. It considers
+  up to eight homophones per dictionary reading in the sentence search.
+  Costs combine word frequency and a smoothed part-of-speech bigram. The
+  transition adjustment discounts the marginal probability of the new class.
+  Learned words and untagged phrases use the unigram. Costs are integers with
   total orders and the search has a step budget, so every profile offers the
   same list. The ranking does not use the surrounding text.
 - Pointer choices wait for presentation of the current candidate page.
@@ -824,12 +828,15 @@ keys it does not use go back.
   A damaged or oversized file is renamed to `pinyin-learned.bad`, or
   `.bad1` to `.bad9` if that name is taken. None is replaced.
 - Fields for digits, numbers, telephones, addresses, dates and times get
-  their keys unchanged. Traditional characters and fuzzy pinyin are not
-  supported.
-- The dictionary `/usr/share/okgui/pinyin.dat` (822096 bytes, 96716 records,
+  their keys unchanged. Hidden or sensitive hints, PIN and password purposes
+  also bypass the engine. Traditional characters are outside the dictionary.
+  See the [user guide](USER_GUIDE.md#language-and-chinese-input) for the
+  spelling, width, punctuation and learning options.
+- The dictionary `/usr/share/okgui/pinyin.dat` (935453 bytes, 96716 records,
   little-endian, checksummed, read in place) is compiled by
   `tools/desktop/pinyin_dict.py` from the readings of Unihan 16.0.0
-  (Unicode-3.0) and the word frequencies of jieba 0.42.1 (MIT), both pinned
+  (Unicode-3.0) and the word frequencies and numeric POS tables of jieba 0.42.1
+  (MIT), both pinned
   under `ports/`, with two lists written here: readings of common words with
   polyphonic characters, and everyday phrases.
 - The input method names keys only with both `--trace` and the report

@@ -18,11 +18,12 @@ struct ti_popup
     int width, height, step, rows, redraw, visible;
     int hit_width, hit_height, hit_rows, delay;
     int64_t retry;
+    char status[64];
     struct ti_reply page;
 };
 
 void ti_popup_close(struct ti_popup* popup, int windows);
-void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* reply);
+void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* reply, const char* status);
 int ti_popup_timeout(const struct ti_popup* popup, int timeout);
 void ti_popup_draw(struct ti_popup* popup, int windows);
 int ti_popup_event(struct ti_popup* popup, int windows, const ti_event* event);

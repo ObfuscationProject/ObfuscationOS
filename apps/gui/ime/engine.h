@@ -36,7 +36,8 @@ typedef struct ime_engine
 {
     const ime_dict* dict;
     ime_learn* learn;
-    int chinese;
+    int chinese, initials, fuzzy, no_learning, full_width, ascii_marks;
+    int latin; /* a capital starts a literal word until the next delimiter */
     char input[IME_INPUT + 1];
     int length;
     ime_word chosen[IME_INPUT]; /* words picked for the front of the input */
@@ -70,6 +71,8 @@ int ime_engine_composing(const ime_engine* engine);
 /* The words chosen so far, then the rest of the letters cut into syllables. */
 size_t ime_engine_preedit(const ime_engine* engine, char* out, size_t capacity);
 int ime_engine_candidates(const ime_engine* engine); /* how many, with the sentence */
+#define IME_STATUS 64
+void ime_engine_status(const ime_engine* engine, char out[IME_STATUS]);
 size_t ime_engine_candidate(const ime_engine* engine, int index, char out[IME_TEXT]);
 
 #endif

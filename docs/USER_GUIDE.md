@@ -323,10 +323,28 @@ Auto follows the system. Reopen programs. The input method is separate.
 1. Click in Text Editor. Press Ctrl+Space to switch to pinyin.
 2. Type `nihao`. Choose a candidate by number (1–7) or press Space for
    the highlighted one. Up and Down change the highlight. Page Up and
-   Page Down turn pages.
+   Page Down or - and = turn pages. Home and End jump to the first and
+   last choices.
 3. Use `v` for ü and an apostrophe to separate syllables, as in `xi'an`.
    Esc cancels the spelling. Enter keeps the letters. Ctrl+Space switches
-   back.
+   back. A capital starts a literal word, so you can type `Linux` followed
+   by a comma and continue in Chinese.
+
+These shortcuts work in Chinese mode for the rest of the session.
+
+| Keys | Effect |
+| --- | --- |
+| Ctrl+Alt+I | Toggle initials, initially on. Try `nh` for 你好 or `zhg` for 中国. |
+| Ctrl+Alt+F | Toggle fuzzy spelling, initially off. Try `zongguo` for 中国. |
+| Ctrl+Alt+L | Pause or resume learning. Existing words remain available. |
+| Ctrl+Shift+Delete | With no spelling in progress, clear all learned words. This cannot be undone. |
+| Ctrl+. | Switch Chinese and ASCII punctuation. |
+| Shift+Space | Switch half and full width for literal letters, numbers, symbols and spaces. |
+
+The candidate footer shows the page and changes from the defaults.
+The engine remembers up to 4096 words of up to eight characters each in
+`$HOME/.config/okgui/pinyin-learned`. Wait for the save or log out normally
+after clearing. Damaged files previously set aside as `.bad` are separate.
 
 Password boxes use direct keys. In native Terminal, Ctrl+Shift+P toggles
 private input. Use it before entering secrets in programs that cannot

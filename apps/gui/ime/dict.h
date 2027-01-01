@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define IME_CLASSES 129
+#define IME_SYLLABLES 512
 #define IME_WORD 8     /* the longest word, in characters */
 #define IME_SYLLABLE 6 /* the longest syllable, in letters */
 
@@ -18,6 +20,7 @@ typedef struct ime_dict
     const uint8_t* data;
     uint32_t syllables, characters;
     const uint8_t *names, *codes;
+    const uint8_t *tags[IME_WORD + 1], *matrix;
 
     struct
     {
@@ -31,6 +34,15 @@ typedef struct ime_dict
 int ime_dict_open(ime_dict* dict, const void* data, size_t size);
 /* The syllable spelled by letters, or -1 ("lue" and "nue" mean lve, nve). */
 int ime_dict_syllable(const ime_dict* dict, const char* letters, size_t length);
+
+/* Resolve a typed spelling and its prefix range together. */
+enum
+{
+    IME_PREFIX = 1,
+    IME_EXACT
+};
+
+int ime_dict_match(const ime_dict* dict, const char* letters, size_t length, uint16_t* low, uint16_t* high);
 /* The syllables [*low, *high) that start with the letters; 0 when none. */
 int ime_dict_prefix(const ime_dict* dict, const char* letters, size_t length, uint16_t* low, uint16_t* high);
 /* Its spelling, NUL-terminated; returns the length. */

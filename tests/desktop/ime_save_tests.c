@@ -1,8 +1,12 @@
 /* Delayed presentation, failed pool growth, a full home directory in an
  * ordinary session, and files that are not ours any more. */
 #define _GNU_SOURCE
+#include "virtual-keyboard-unstable-v1-client-protocol.h"
+
 #include <assert.h>
 #include <wayland-client.h>
+static int forwarded;
+#define zwp_virtual_keyboard_v1_key(keyboard, time, code, state) (++forwarded)
 static int hits, unmapped, commits;
 #define wl_surface_attach(s, b, x, y) ((void)(s), unmapped += (b) == NULL)
 #define wl_surface_commit(s) (++commits)
@@ -43,6 +47,30 @@ int panel_hit(const ime_panel* panel, const ime_engine* engine, int width, int x
 {
     hits++;
     return IME_HIT_NONE;
+}
+
+static void private_fields(void)
+{
+    static struct ime client;
+    method_activate(&client, NULL);
+    method_done(&client, NULL);
+    client.engine.chinese = 1;
+    unsigned hints[] = {ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT, ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA};
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        client.engine.length = 1;
+        client.engine.input[0] = 'n';
+        method_content_type(&client, NULL, hints[i], ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+        method_done(&client, NULL);
+        assert(!client.engine.length && client.private_field);
+        grab_key(&client, NULL, 0, 0, 49, WL_KEYBOARD_KEY_STATE_PRESSED);
+        grab_key(&client, NULL, 0, 0, 57, WL_KEYBOARD_KEY_STATE_PRESSED);
+        assert(!client.engine.length && !client.learn.changed && forwarded == 2);
+        forwarded = 0;
+        method_content_type(&client, NULL, 0, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+        method_done(&client, NULL);
+        assert(!client.private_field);
+    }
 }
 
 static void candidates(void)
@@ -105,6 +133,7 @@ int main(void)
 {
     static const char path[] = "home/config/words";
     setenv("OKGUI_TRACE", "0", 1);
+    private_fields();
     candidates();
     ime_learned entry;
     ime_learn learn = {.entries = &entry, .changed = 1};

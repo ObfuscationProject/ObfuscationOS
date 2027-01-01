@@ -25,12 +25,14 @@ typedef struct ime_learned
 typedef struct ime_learn
 {
     ime_learned* entries;
+    ime_learned* scratch; /* optional trial storage, copied on first mutation */
     int count;
     uint32_t clock;
     int changed; /* since the last ime_learn_format */
 } ime_learn;
 
 int ime_learn_init(ime_learn* learn);
+void ime_learn_clear(ime_learn* learn);
 void ime_learn_free(ime_learn* learn);
 void ime_learn_use(
     ime_learn* learn,

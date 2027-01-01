@@ -56,7 +56,8 @@ int ime_dict_open(ime_dict* dict, const void* data, size_t size)
 {
     const uint8_t* bytes = data;
     memset(dict, 0, sizeof(*dict));
-    if (size < HEADER || size > UINT32_MAX || memcmp(bytes, "OKPY0001", 8) || u32(bytes + 8) != size)
+    if (size < HEADER || size > UINT32_MAX || (memcmp(bytes, "OKPY0001", 8) && memcmp(bytes, "OKPY0002", 8))
+        || u32(bytes + 8) != size)
     {
         return -1;
     }
@@ -72,7 +73,7 @@ int ime_dict_open(ime_dict* dict, const void* data, size_t size)
     dict->data = bytes;
     dict->syllables = u32(bytes + 16);
     dict->characters = u32(bytes + 20);
-    if (!dict->syllables || dict->syllables > 512 || !dict->characters || dict->characters > 8192
+    if (!dict->syllables || dict->syllables > IME_SYLLABLES || !dict->characters || dict->characters > 8192
         || HEADER + NAME * (size_t)dict->syllables + 2 * (size_t)dict->characters > size)
     {
         return -1;
@@ -94,13 +95,15 @@ int ime_dict_open(ime_dict* dict, const void* data, size_t size)
             return -1;
         }
     }
+    size_t next = (size_t)(dict->codes - bytes) + 2 * dict->characters;
     for (int length = 1; length <= IME_WORD; ++length)
     {
         uint32_t count = u32(bytes + 24 + 8 * (length - 1)), offset = u32(bytes + 28 + 8 * (length - 1));
-        if (offset > size || count > (size - offset) / (size_t)(3 * length + 1))
+        if (offset != next || offset > size || count > (size - offset) / (size_t)(3 * length + 1))
         {
             return -1;
         }
+        next += count * (size_t)(3 * length + 1);
         dict->groups[length].count = count;
         dict->groups[length].records = bytes + offset;
         for (uint32_t index = 0; index < count; ++index)
@@ -119,7 +122,32 @@ int ime_dict_open(ime_dict* dict, const void* data, size_t size)
             }
         }
     }
-    return 0;
+    if (bytes[7] == '2')
+    {
+        for (int length = 1; length <= IME_WORD; ++length)
+        {
+            uint32_t count = dict->groups[length].count;
+            if (count > size - next)
+            {
+                return -1;
+            }
+            dict->tags[length] = bytes + next;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                if (bytes[next++] >= IME_CLASSES)
+                {
+                    return -1;
+                }
+            }
+        }
+        if (size - next != IME_CLASSES * IME_CLASSES)
+        {
+            return -1;
+        }
+        dict->matrix = bytes + next;
+        next += IME_CLASSES * IME_CLASSES;
+    }
+    return next == size ? 0 : -1;
 }
 
 /* Letters against a stored name: <0, 0 (the name starts with them), >0. */
@@ -157,23 +185,24 @@ int ime_dict_prefix(const ime_dict* dict, const char* letters, size_t length, ui
     return end > from;
 }
 
-int ime_dict_syllable(const ime_dict* dict, const char* letters, size_t length)
+int ime_dict_match(const ime_dict* dict, const char* letters, size_t length, uint16_t* low, uint16_t* high)
 {
-    char corrected[3];
-    uint16_t low, high;
     if (length == 3 && (letters[0] == 'l' || letters[0] == 'n') && letters[1] == 'u' && letters[2] == 'e')
     {
-        corrected[0] = letters[0];
-        corrected[1] = 'v';
-        corrected[2] = 'e';
-        letters = corrected;
+        letters = letters[0] == 'l' ? "lve" : "nve";
     }
-    if (!ime_dict_prefix(dict, letters, length, &low, &high))
+    if (!ime_dict_prefix(dict, letters, length, low, high))
     {
-        return -1;
+        return 0;
     }
     /* The shortest of them sorts first. */
-    return length == IME_SYLLABLE || dict->names[NAME * low + length] == 0 ? low : -1;
+    return length == IME_SYLLABLE || dict->names[NAME * *low + length] == 0 ? IME_EXACT : IME_PREFIX;
+}
+
+int ime_dict_syllable(const ime_dict* dict, const char* letters, size_t length)
+{
+    uint16_t low, high;
+    return ime_dict_match(dict, letters, length, &low, &high) == IME_EXACT ? low : -1;
 }
 
 size_t ime_dict_name(const ime_dict* dict, unsigned syllable, char out[IME_SYLLABLE + 1])

@@ -411,7 +411,14 @@ void gui_text_input_sync(struct gui_text_input* input)
         return;
     }
     gui_text_state state = {0};
-    if (!input->pending && current(input) && !geometry(input, &state))
+    if (!input->pending && !current(input))
+    {
+        /* The engine may still have the stream open. Stop reading it, but
+         * retain the field for recovered keys ahead of the ordered reset. */
+        disconnect(input);
+        input->ended = 1;
+    }
+    else if (!input->pending && !geometry(input, &state))
     {
         retire(input);
     }

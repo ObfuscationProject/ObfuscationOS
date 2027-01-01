@@ -4,7 +4,8 @@
   pinyin_dict.py --archives DIR --out FILE
 
 Sources, admitted by the pins of ports/unihan and ports/jieba: the Mandarin
-readings of the Unihan database and the word frequencies of jieba's dict.txt.
+readings of the Unihan database and the word frequencies and part-of-speech
+transitions of jieba.
 Two lists were written for this project: tools/desktop/pinyin_readings.txt fixes
 the reading of common words whose characters have several, and
 tools/desktop/pinyin_phrases.txt adds everyday phrases with a frequency.
@@ -15,7 +16,7 @@ a reading. Costs are -log2(share of the corpus) in eighths of a bit, one byte.
 
 The file, little-endian, read byte by byte so that every profile can use it:
 
-  0   "OKPY0001"
+  0   "OKPY0002" (0001 omits the model)
   8   u32 file size, u32 FNV-1a of the bytes from 16 on
   16  u32 syllables, u32 characters
   24  for each length 1..8: u32 records, u32 offset
@@ -23,10 +24,13 @@ The file, little-endian, read byte by byte so that every profile can use it:
       characters: u16 code points, sorted
       records of length n: n * u24 (syllable << 13 | character), u8 cost;
       sorted by the syllables, then the cost, then the characters
+      model: one byte per record in group order, then 129 x 129 bytes
+      of transition cost corrections biased by 128
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import io
 import itertools
@@ -154,12 +158,60 @@ def cost_of(share: float) -> int:
     return max(1, min(255, round(-8 * math.log2(share))))
 
 
-def compile_dictionary(unihan: bytes, words: str, fixed_text: str, phrase_text: str = "") -> tuple[bytes, dict]:
+def language_model(source: str, emissions: str) -> tuple[dict[tuple[str, bool], int], dict[str, int], bytes]:
+    """Quantize word-boundary transitions from jieba's BMES state table."""
+    # Read the pinned literal as data. Never import the package or unpickle it.
+    probabilities = ast.literal_eval(source.removeprefix("P=").strip())
+    tags = sorted({tag for _, tag in probabilities})
+    classes = {(tag, single): i for i, (tag, single) in
+               enumerate(itertools.product(tags, (False, True)), 1)}
+    if len(classes) != 128:
+        raise ValueError("unexpected jieba state inventory")
+    # A single character is both start and end. For longer words take the
+    # transition from E to B, ignoring the within-word B/M/E probabilities.
+    rows = [[math.exp(probabilities["S" if one else "E", left].get(
+        ("S" if two else "B", right), -math.inf))
+        for right, two in classes] for left, one in classes]
+    # The word unigram already pays for the new class's marginal probability.
+    # Estimate it by power iteration on the same chain, then score only lift.
+    prior = [1 / len(rows)] * len(rows)
+    for _ in range(32):
+        weights = [sum(a * b for a, b in zip(prior, column)) for column in zip(*rows)]
+        total = sum(weights)
+        prior = [weight / total for weight in weights]
+    # The lexicon lists only one tag per word. For a single character
+    # use its most probable standalone tag under the same state model.
+    emit = ast.literal_eval(emissions.split("P=", 1)[1].strip())
+    best = {}
+    for (tag, single), index in classes.items():
+        if single and prior[index - 1]:
+            for char, logp in emit["S", tag].items():
+                score = math.log(prior[index - 1]) + logp
+                if char not in best or score > best[char][0]:
+                    best[char] = score, index
+    # Class zero backs off to the unigram for user words and untagged phrases.
+    table = bytearray([128] * 129)
+    for (tag, single), row in zip(classes, rows):
+        # Column zero is a clause ending. Prefer final particles, and
+        # expect a complement after a preposition or conjunction.
+        ending = -24 if tag == "y" else 16 if tag in ("p", "c", "uj", "d") else 0
+        table.append(128 + ending)
+        for conditional, marginal in zip(row, prior):
+            ratio = conditional / marginal if marginal and any(row) else 1
+            adjustment = round(-6 * math.log2(0.25 + 0.75 * ratio))
+            table.append(128 + max(-20, adjustment))
+    return classes, {c: index for c, (_, index) in best.items()}, bytes(table)
+
+
+def compile_dictionary(unihan: bytes, words: str, fixed_text: str, phrase_text: str = "",
+                       transitions: str = "", emissions: str = "") -> tuple[bytes, dict]:
     characters = gb2312()
     allowed = set(characters)
     shares = readings(unihan, allowed)
     fixed = fixed_readings(fixed_text)
     frequency: dict[str, int] = {}
+    classes, singles, matrix = language_model(transitions, emissions) if transitions else ({}, {}, b"")
+    tags = {}
     corpus = 0
     for line in words.splitlines():
         fields = line.split(" ")
@@ -167,7 +219,10 @@ def compile_dictionary(unihan: bytes, words: str, fixed_text: str, phrase_text: 
             continue
         corpus += int(fields[1])
         if len(fields[0]) <= MAX_WORD and set(fields[0]) <= shares.keys():
+            if len(fields) == 3:
+                tags[fields[0]] = classes.get((fields[2], len(fields[0]) == 1), 0)
             frequency[fields[0]] = max(frequency.get(fields[0], 0), int(fields[1]))
+    tags.update(singles)
     for phrase, count in phrases(phrase_text).items():
         if len(phrase) > MAX_WORD or not set(phrase) <= shares.keys():
             raise ValueError(f"pinyin_phrases.txt: {phrase} is too long or outside GB 2312")
@@ -196,19 +251,25 @@ def compile_dictionary(unihan: bytes, words: str, fixed_text: str, phrase_text: 
     body = b"".join(name.encode().ljust(6, b"\0") for name in names)
     body += b"".join(ord(character).to_bytes(2, "little") for character in used)
     table = b""
+    model = bytearray()
     for length in range(1, MAX_WORD + 1):
-        group = sorted((tuple(syllable[n] for n in item[0]), item[1], tuple(index_of[c] for c in item[2]))
+        group = sorted((tuple(syllable[n] for n in item[0]), item[1], tuple(index_of[c] for c in item[2]),
+                        tags.get(item[2], 0))
                        for item in entries[length])
         table += len(group).to_bytes(4, "little") + (HEADER + len(body)).to_bytes(4, "little")
         body += b"".join(b"".join((s << 13 | c).to_bytes(3, "little") for s, c in zip(item[0], item[2])) +
                          bytes((item[1],)) for item in group)
+        if matrix:
+            model.extend(item[3] for item in group)
+    model.extend(matrix)
+    body += model
     tail = len(names).to_bytes(4, "little") + len(used).to_bytes(4, "little") + table + body
     checksum = 0x811C9DC5
     for byte in tail:
         checksum = ((checksum ^ byte) * 0x01000193) & 0xFFFFFFFF
-    data = MAGIC + (16 + len(tail)).to_bytes(4, "little") + checksum.to_bytes(4, "little") + tail
+    data = (b"OKPY0002" if matrix else MAGIC) + (16 + len(tail)).to_bytes(4, "little") + checksum.to_bytes(4, "little") + tail
     return data, {"syllables": len(names), "characters": len(used),
-                  "records": [len(group) for group in entries[1:]], "bytes": len(data),
+                  "records": [len(group) for group in entries[1:]], "bytes": len(data), "model_bytes": len(model),
                   "without_reading": len(allowed - shares.keys())}
 
 
@@ -224,8 +285,10 @@ def admit(archives: Path, name: str) -> bytes:
 def build(archives: Path) -> tuple[bytes, dict]:
     with tarfile.open(fileobj=io.BytesIO(admit(archives, "jieba")), mode="r:gz") as archive:
         words = archive.extractfile("jieba-0.42.1/jieba/dict.txt").read().decode("utf-8")
+        transitions = archive.extractfile("jieba-0.42.1/jieba/posseg/prob_trans.py").read().decode("utf-8")
+        emissions = archive.extractfile("jieba-0.42.1/jieba/posseg/prob_emit.py").read().decode("utf-8")
     return compile_dictionary(admit(archives, "unihan"), words, READINGS.read_text(encoding="utf-8"),
-                              PHRASES.read_text(encoding="utf-8"))
+                              PHRASES.read_text(encoding="utf-8"), transitions, emissions)
 
 
 def main() -> int:
