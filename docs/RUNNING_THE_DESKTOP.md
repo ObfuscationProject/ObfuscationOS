@@ -111,6 +111,10 @@ use `xmake qemu-desktop --smp=2` or `--smp=4`. The Python launcher,
 `--smp N`. Above one CPU the tests require the kernel to report all N CPUs
 online and a successful IPI check on each boot, including the workflow's
 second boot. The result JSON records the requested count and the reports.
+The shell, package, desktop service and session device gates also accept
+`--smp N`. On a clean multi-CPU shutdown they require user entries on
+each CPU and check the kernel's lock and assertion reports. See the
+[results and release options](qualification/DESKTOP_SMP.md).
 
 The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on
 loongarch64). `--memory=1024M` changes that. The kernel uses up to 1 GiB on x86

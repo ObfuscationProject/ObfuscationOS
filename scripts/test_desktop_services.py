@@ -42,7 +42,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from test_display_input import Qmp
+from qemu_desktop import check_desktop_smp, check_poweroff
+from qemu_distro import qemu_exit
+from test_display_input import Qmp, console_prompt
 from test_getty_login import KDF_SECONDS
 from test_seat_broker import Guest as SeatGuest
 
@@ -77,7 +79,7 @@ class Guest(SeatGuest):
     def run(self, command: str, pattern: str, what: str, timeout: float = 90) -> re.Match:
         start = self.send(command)
         self.wait(pattern, what, start, timeout)
-        self.wait(r'oksh> ', 'the prompt', start, timeout)
+        self.wait(console_prompt('oksh>'), 'the prompt', start, timeout)
         return re.search(pattern, self.view(start))
 
     def ask(self, uid: int, request: str, reply: str, timeout: float = 90) -> re.Match:
@@ -91,6 +93,11 @@ class Guest(SeatGuest):
                 for pid in pids}
 
 
+def check_stand_ins(text: str) -> None:
+    if not re.search(r'^OK_SESSIOND ready pid=\d+ protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd\r?$', text, re.M):
+        raise RuntimeError('the stand-in compositor requires sessiond with OKCOMP1 control')
+
+
 def secret(password: str) -> str:
     return password.encode().hex()
 
@@ -102,18 +109,19 @@ def main() -> int:
     parser.add_argument('--kernel', required=True, type=Path)
     parser.add_argument('--rootfs', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--smp', type=int, default=1)
     parser.add_argument('--timeout', type=float, default=3000)
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     enroll_s, login_s = (max(floor, 4 * value) for floor, value in zip((300, 150), KDF_SECONDS[args.arch]))
-    result: dict = {'arch': args.arch, 'scope': 'hardware (QEMU emulated devices)', 'stand_ins': True, 'steps': []}
+    result: dict = {'arch': args.arch, 'scope': 'hardware (QEMU emulated devices)', 'cpus': args.smp, 'stand_ins': True, 'steps': []}
 
     with tempfile.TemporaryDirectory(prefix='ok-dsserv-') as name:
         directory = Path(name)
         disk = directory / 'disk.img'
         shutil.copy2(args.rootfs, disk)
-        guest = Guest(args, disk, directory / 'qmp.sock')
+        guest = Guest(args, disk, directory / 'qmp.sock', cpus=args.smp)
         result['command'] = guest.command
         begun = time.monotonic()
 
@@ -175,10 +183,12 @@ def main() -> int:
             return greeter(start, 'lock', session, user)
 
         try:
-            Qmp(directory / 'qmp.sock', guest.deadline)
+            Qmp(directory / 'qmp.sock', guest.deadline, guest.process)
             # 1
             for service in ('OK_DEVD', 'OK_SEATD', 'OK_SESSIOND'):
                 guest.wait(rf'{service} ready', service, timeout=args.timeout)
+            guest.wait(r"OK_SESSIOND ready pid=\d+ protocols=[^\r\n]+\r?\n", "the control protocols")
+            check_stand_ins(guest.view())
             guest.wait(r'name=compositor started pid=\d+ uid=71 gid=71', 'the compositor', timeout=300)
             guest.wait(r'name=compositor nodes uid=71 seat=0 display=0 input=0', "the display user's nodes")
             guest.wait(r'name=compositor seat lease=pass', 'the seat lease')
@@ -197,6 +207,7 @@ def main() -> int:
             desktop = started('wldesktop', 0)
             if (desktop['uid'], desktop['OK_SESSION_ID'], desktop['HOME']) != (1000, str(session), f'/home/{FIRST}'):
                 raise RuntimeError(f'the first session is {desktop}')
+            guest.wait(rf'OK_SESSIOND event=ready id={session}\b', 'the first surface')
             guest.wait(r'OK_SESSIOND event=greeter-exit ', 'the greeter leaving')
             step('first-account-and-login', session=session)
 
@@ -207,12 +218,12 @@ def main() -> int:
             guest.logins_from = len(guest.serial)
 
             def console_login(password_prompt: int) -> None:
-                guest.wait(r'Password: ', 'the password prompt', password_prompt)
+                guest.wait(console_prompt('Password:'), 'the password prompt', password_prompt)
                 guest.send(ADMIN_PASSWORD)
 
             start = guest.send(ADMIN)
             console_login(start)
-            guest.wait(r'oksh> ', 'the console shell', start, login_s)
+            guest.wait(console_prompt('oksh>'), 'the console shell', start, login_s)
             console = int(guest.wait(r'OK_SESSIOND event=created id=(\d+) uid=0 leader=\d+ sid=\d+ tty=console ',
                                      "the console session's registration", start)[1])
             guest.run('sessionctl list', rf'SESSION id={console} uid=0 leader=\d+ sid=\d+ tty=console seat=0', 'the list')
@@ -244,19 +255,19 @@ def main() -> int:
             # 6
             start = guest.send('exit')
             guest.wait(rf'OK_SESSIOND event=ended id={console} ', "the console session's end", start)
-            guest.wait(r'Login: ', 'the login prompt', start)
+            guest.wait(console_prompt('Login:'), 'the login prompt', start)
             start = guest.send(':useradd')
             guest.wait(r'Authenticate the administrator', 'the administrator prompt', start)
-            guest.wait(r'Login: ', 'the login prompt', start)
+            guest.wait(console_prompt('Login:'), 'the login prompt', start)
             console_login(guest.send(ADMIN))
-            guest.wait(r'New account name: ', 'the new account prompt', start, login_s)
+            guest.wait(console_prompt('New account name:'), 'the new account prompt', start, login_s)
             guest.send(USER)
-            guest.wait(r'New password: ', 'the new password prompt', start)
+            guest.wait(console_prompt('New password:'), 'the new password prompt', start)
             guest.send(USER_PASSWORD)
-            guest.wait(r'Repeat new password: ', 'the repeat prompt', start)
+            guest.wait(console_prompt('Repeat new password:'), 'the repeat prompt', start)
             guest.send(USER_PASSWORD)
             guest.wait(r'Account created\.', 'the second account', start, enroll_s)
-            guest.wait(r'oksh> ', 'the console shell', start)
+            guest.wait(console_prompt('oksh>'), 'the console shell', start)
             console = int(guest.wait(r'event=created id=(\d+) uid=0 leader=\d+ sid=\d+ tty=console ', 'the registration', start)[1])
             guest.ask(72, 'USERS', rf'USER uid=1001 name={USER}')
             session, desktop = login(USER, USER_PASSWORD)
@@ -312,11 +323,15 @@ def main() -> int:
             guest.ask(1001, 'SHUTDOWN', 'ERROR code=permission')
             start = guest.send('touch /run/stand-in-power')
             ended(session, start)
-            guest.wait(r'OK_SESSIOND event=power operation=poweroff result=accepted', "PID1's answer", start)
             verdict = guest.wait(r'OK_SHUTDOWN (clean=1 action=poweroff|clean=0 failed=[^\r\n]*)', 'the shutdown verdict', start, 180)
             if verdict[1].startswith('clean=0') or SEALED not in guest.view(start):
                 raise RuntimeError(f'the root was not sealed clean: {verdict[0]}')
+            check_poweroff(guest.view(start).replace('\r', ''))
             guest.process.wait(timeout=60)
+            if guest.process.returncode:
+                raise RuntimeError(qemu_exit(guest.process.returncode))
+            if args.smp > 1:
+                result['smp'] = check_desktop_smp(guest.serial, args.arch, args.smp)
             step('shutdown', verdict=verdict[1], qemu_exit=guest.process.returncode)
             secrets = [word for line in re.findall(r'OK_SESSIOND [^\r\n]*', guest.view())
                        for word in (ADMIN_PASSWORD, USER_PASSWORD, secret(ADMIN_PASSWORD), secret(USER_PASSWORD)) if word in line]

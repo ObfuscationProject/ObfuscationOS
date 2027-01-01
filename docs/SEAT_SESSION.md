@@ -690,7 +690,10 @@ The greeter uses combined enrollment and the desktop acknowledges startup.
 The native daemons identify the corresponding protocols in their ready
 records. Rebuild mismatched components together. There is no run-time
 negotiation with older peers.
-`--desktop_session=stand-ins` packs the image of the gate above.
+`--desktop_session=stand-ins` packs the image of the gate above. The
+stand-in compositor speaks OKCOMP1, so this fixture selects the matching
+sessiond even when the default desktop backend is native. The graphical
+workflow exercises the native window protocol with the real programs.
 
 ## Kernel interfaces still missing
 

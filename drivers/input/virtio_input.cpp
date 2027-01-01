@@ -30,10 +30,7 @@ using namespace ok;
 namespace vio = os::drivers::virtio;
 
 constexpr u32 virtio_input_device = 18;
-// QEMU's virtio-input event queue holds 64 buffers; the staging ring keeps
-// four queues' worth of events between two seat0 service passes.
 constexpr u16 queue_size = 64;
-constexpr usize staging_capacity = 256;
 constexpr usize max_devices = 4;
 constexpr u8 config_select = 0, config_subsel = 1, config_size = 2, config_data = 8;
 constexpr u8 select_event_bits = 0x11, select_abs_info = 0x12;
@@ -372,7 +369,7 @@ private:
     vio::Transport transport_{};
     vio::DmaQueue<Queue> queue_{};
     u16 available_{0}, used_{0};
-    os::drivers::input_detail::Staging<staging_capacity> staging_{};
+    os::drivers::input_detail::DeviceStaging staging_{};
     u32 capabilities_{0};
     os::drivers::input_detail::Loss loss_{};
     display::InputAxis axes_[max_axes]{};

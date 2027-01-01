@@ -21,6 +21,12 @@ Alpha 3 packages with a [reviewed predecessor](design/UPGRADE.md) also
 include `SYSTEM.json` and `upgrade.pyz`. The launcher pins the manifest.
 Qualify each enabled profile with the previous published ZIP before release.
 
+The generated launchers default to one CPU. On x86_64, aarch64 and rv64,
+`sh ./start.sh -smp 2` or `start.cmd -smp 4` requests an experimental
+multi-CPU boot. Put `-snapshot` first for a temporary disk. The count can
+be 1, 2 or 4 and may appear only once. See the
+[desktop qualification](qualification/DESKTOP_SMP.md) before changing a default.
+
 ## Make the images
 
 Use clean committed trees. Export a release Kernel SDK in the kernel project

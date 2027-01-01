@@ -41,7 +41,7 @@ import traceback
 
 import desktop_session as ds
 import desktop_shell as shell
-from qemu_desktop import check_smp
+from qemu_desktop import check_desktop_smp
 import test_desktop_apps as apps
 import test_desktop_shell as gate
 import test_desktop_workflow as day
@@ -278,7 +278,7 @@ def main() -> int:
             if wrong:
                 raise RuntimeError(wrong)
             if args.smp > 1:
-                result["smp"] = check_smp(guest.serial, args.arch, args.smp)
+                result["smp"] = check_desktop_smp(guest.serial, args.arch, args.smp)
             result["replay"] = shell.replay(guest.tools(), shell.frames(guest.text(), None, guest.mode), guest.entries,
                                             out / "replay.txt", [f"users {gate.ADMINISTRATOR},{gate.USER}", f"lock {gate.USER}"])
             day.clean(disk, out, "boot")

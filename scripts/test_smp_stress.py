@@ -124,6 +124,8 @@ CHECK_NAMES = ('lock_violations', 'bkl_asserts', 'wait_depth_asserts', 'held_ass
                'poll_audit_ready', 'rcu_block_asserts', 'rcu_switch_asserts', 'rcu_depth_asserts',
                'rcu_context_asserts', 'rcu_retire_asserts', 'rcu_hotplug_asserts', 'rcu_barrier_asserts',
                'max_lock_depth')
+# report_kernel_checks emits RCU diagnostics only under OK_LOCK_DEBUG.
+RELEASE_CHECK_NAMES = tuple(name for name in CHECK_NAMES if not name.startswith('rcu_'))
 # What a release kernel counts as well (spec section 5); the lock order,
 # held, class, window, owner and wait-depth checks exist only in a debug
 # kernel (OK_LOCK_DEBUG) and read 0 in a release one. Every counter must be 0.
@@ -244,6 +246,8 @@ def named_counts(match, names, what):
     counts = {}
     for token in match.group(1).decode().split():
         name, value = token.split('=')
+        if name in counts:
+            raise RuntimeError(what + ' repeats ' + name)
         counts[name] = int(value)
     if tuple(counts) != names:
         raise RuntimeError(what + ' fields differ from the free-work report format')
@@ -255,7 +259,8 @@ def kernel_checks(line):
     match = CHECKS.fullmatch(line)
     if match is None:
         raise RuntimeError('OK_SMP_KERNEL_CHECKS line differs from the report format')
-    counts = named_counts(re.match(rb'((?: [a-z_]+=\d+)+)', match.group(2)), CHECK_NAMES, 'OK_SMP_KERNEL_CHECKS')
+    names = CHECK_NAMES if match.group(1) == b'1' else RELEASE_CHECK_NAMES
+    counts = named_counts(re.match(rb'((?: [a-z_]+=\d+)+)', match.group(2)), names, 'OK_SMP_KERNEL_CHECKS')
     counts['debug'] = int(match.group(1))
     return counts
 
@@ -290,7 +295,7 @@ def check_free(record, kernel, free_syscalls, free_families, bkl_families, bail_
         problems.append('OK_SMP_KERNEL online=%d, boot online=%d' % (kernel['online'], online))
     if kernel['lock_violations'] != 0:
         problems.append('lock_violations=%d' % kernel['lock_violations'])
-    for name in CHECK_NAMES:
+    for name in CHECK_NAMES if checks['debug'] else RELEASE_CHECK_NAMES:
         if name == 'max_lock_depth':
             continue
         if checks[name] != 0:

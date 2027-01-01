@@ -373,8 +373,33 @@ static int say(int fd, const char* line)
     return st_send(fd, line, size) == (ssize_t)size ? 0 : -1;
 }
 
-/* The control requests, answered as docs/plans/DESKTOP_CONTRACT.md says. A
- * session "shows its first surface" at once. */
+/* START allocates the display before sessiond commits the login. A real
+ * desktop cannot map its first surface until it has the startup permit. */
+static unsigned pending_map;
+
+static int report_map(int control)
+{
+    char state[SS_LINE + 1];
+    if (ask("STATE", 0, NULL, state) < 0)
+    {
+        return -1;
+    }
+    const char* active = find(state, " active=");
+    uint64_t id;
+    if (!active || sp_unsigned(active + 8, strlen(active + 8), UINT32_MAX, &id) < 0 || id != pending_map)
+    {
+        return 0;
+    }
+    struct text_line t;
+    text_reset(&t);
+    text_add(&t, "OKCOMP1 EVENT ready id=");
+    text_u64(&t, id);
+    text_add(&t, "\n");
+    t.bytes[t.size] = 0;
+    pending_map = 0;
+    return say(control, t.bytes);
+}
+
 static int control_request(int fd, const char* line)
 {
     static unsigned active, locked, sessions;
@@ -400,20 +425,18 @@ static int control_request(int fd, const char* line)
         text_kv(&t, "locked", locked);
         text_kv(&t, "greeter", !active || locked);
         text_kv(&t, "sessions", sessions);
-        text_kv(&t, "ready", active != 0);
+        text_kv(&t, "ready", active != 0 && !pending_map);
         text_add(&t, "\n");
         t.bytes[t.size] = 0;
         return say(fd, t.bytes);
     }
     if (!strncmp(line, "OKCOMP1 START ", 14))
     {
-        active = number;
+        active = pending_map = number;
         locked = 0;
         sessions = 1;
         text_reset(&t);
         text_add(&t, "OKCOMP1 OK display=/run/wayland/session-");
-        text_u64(&t, number);
-        text_add(&t, "\nOKCOMP1 EVENT ready id=");
         text_u64(&t, number);
         text_add(&t, "\n");
         t.bytes[t.size] = 0;
@@ -433,7 +456,7 @@ static int control_request(int fd, const char* line)
     }
     else if (!strncmp(line, "OKCOMP1 END ", 12))
     {
-        active = locked = sessions = 0;
+        active = pending_map = locked = sessions = 0;
     }
     else
     {
@@ -476,9 +499,13 @@ static int compositor(char** environment)
     close((int)descriptor);
     for (;;)
     {
+        if (pending_map && control >= 0 && report_map(control) < 0)
+        {
+            return fail("first-map");
+        }
         struct pollfd wait[3] =
             {{.fd = seatd, .events = POLLIN}, {.fd = listener, .events = POLLIN}, {.fd = control, .events = POLLIN}};
-        if (poll(wait, control < 0 ? 2 : 3, 1000) < 0 && errno != EINTR)
+        if (poll(wait, control < 0 ? 2 : 3, pending_map ? 100 : 1000) < 0 && errno != EINTR)
         {
             return fail("poll");
         }

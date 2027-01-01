@@ -69,7 +69,7 @@ import tempfile
 import time
 
 from test_display_input import Qmp, client_view, guest_command
-from test_smp_stress import CHECK_NAMES, CHECKS, MAX_LOCK_DEPTH, kernel_checks
+from test_smp_stress import CHECKS, MAX_LOCK_DEPTH, kernel_checks
 
 PROMPT = b"oksh> "
 LOADED = b"OK_DRIVER_MODULE name=files-fixture state=loaded"
@@ -128,7 +128,7 @@ def smp_checks(serial: bytes, start: int, cpus: int) -> dict:
     if not reports:
         raise RuntimeError("no OK_SMP_KERNEL_CHECKS report after the probes")
     checks = kernel_checks(reports[-1].group(0))
-    nonzero = {name: checks[name] for name in CHECK_NAMES if name != "max_lock_depth" and checks[name]}
+    nonzero = {name: value for name, value in checks.items() if name not in ("debug", "max_lock_depth") and value}
     if nonzero:
         raise RuntimeError(f"OK_SMP_KERNEL_CHECKS counters are not 0: {nonzero}")
     if checks["max_lock_depth"] > MAX_LOCK_DEPTH:

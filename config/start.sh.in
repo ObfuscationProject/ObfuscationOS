@@ -11,6 +11,21 @@ fail() {
     printf '%s\n' "$1" >&2
     exit 1
 }
+# Keep QEMU's argument list intact, including quoted paths.
+smp=
+for arg do
+    if [ "$smp" = pending ]; then
+        case "$arg" in
+            1|2|4) smp=set ;;
+            *) fail "Use -smp 1, -smp 2 or -smp 4." ;;
+        esac
+    elif [ "$arg" = -smp ] || [ "$arg" = --smp ]; then
+        [ "@SMP@" = yes ] || fail "@ARCH@ runs with one processor only."
+        [ -z "$smp" ] || fail "Specify -smp only once."
+        smp=pending
+    fi
+done
+[ "$smp" != pending ] || fail "Missing processor count after -smp."
 version=$("$QEMU" --version 2>/dev/null) || fail "Cannot run $QEMU. Install @QEMU@ or set QEMU (see README.txt)."
 version=${version#*version }
 major=${version%%.*}

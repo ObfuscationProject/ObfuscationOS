@@ -61,6 +61,8 @@ Keep the old folder for recovery. Check any .new files in /etc.
 命名为 alpha2.img，与新 disk.img 并排。运行 sh ./start.sh。
 如遇中断，请再次运行。用原密码登录。请备份 upgraded 文件夹。
 
+@PROCESSORS@
+
 Use
 ---
 
@@ -108,8 +110,8 @@ root, run `pkg recover` and then `service-ctl reboot`.
 Known limits
 ------------
 
-- It was tested in QEMU only, with one processor and the devices the scripts
-  give it. Other devices, and real computers, are not supported yet.
+- The supported setup uses one processor in QEMU with the supplied devices.
+  Other devices, and real computers, are not supported yet.
 - A program you start can do all that you can: read your files, and read what
   you type in a terminal, the administrator's password included.
 - Open WAV, FLAC, MP3 or Ogg Vorbis in Files. In Music use Ctrl+O to add

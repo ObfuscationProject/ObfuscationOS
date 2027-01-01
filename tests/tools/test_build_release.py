@@ -813,6 +813,54 @@ exit 37
             self.assertIn("writable", run().stderr)
         self.assertIn("<-snapshot>", run("-snapshot").stdout)
 
+    def test_processor_option_is_profile_specific(self):
+        work = self.base / "launch"
+        work.mkdir()
+        for file in ("kernel.bin", "disk.img"):
+            (work / file).touch()
+        script = work / "start.sh"
+        qemu = work / "qemu"
+        qemu.write_text("""#!/bin/sh
+case "$1:$2" in
+--version:) echo "QEMU emulator version 10.2.0" ;;
+-display:help) echo gtk ;;
+-netdev:help) echo "$NETWORK" ;;
+*) printf '%s\\n' "$@" ;;
+esac
+""")
+        qemu.chmod(0o755)
+
+        def run(*args, network="user"):
+            return subprocess.run(["sh", str(script), *args], capture_output=True, text=True,
+                                  env={"PATH": "/usr/bin:/bin", "QEMU": str(qemu), "NETWORK": network})
+
+        for arch in release.ARCHES:
+            script.write_text(release.start_sh(arch))
+            batch = release.start_cmd(arch)
+            multiple = arch in ("aarch64", "rv64", "x86_64")
+            with self.subTest(arch=arch):
+                default = run()
+                self.assertEqual(default.returncode, 0, default.stderr)
+                self.assertEqual(default.stdout.splitlines().count("-smp"), int(arch == "ppc"))
+                self.assertIn('if "%~1"=="-smp" goto processors', batch)
+                self.assertIn('if "%s"=="no" goto single' % ("yes" if multiple else "no"), batch)
+                self.assertIn('for %%N in (1 2 4) do if "%~1"=="%%N" goto counted', batch)
+                self.assertIn("start.cmd -smp 2" if multiple else "runs with one processor",
+                              release.readme(arch, {"kernel": KERNEL, "os": SYSTEM}, "10.2.0"))
+                for n in ("1", "2", "4"):
+                    for network in ("user", "socket"):
+                        extra = ["-snapshot", "-smp", n, "-name", "test machine"]
+                        result = run(*extra, network=network)
+                        if multiple:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            machine = release.machine(arch, network == "user")[1:]
+                            self.assertEqual(result.stdout.splitlines(), ["-display", "gtk", *machine, *extra])
+                        else:
+                            self.assertNotEqual(result.returncode, 0)
+                for args in (("-smp",), ("-smp", "0"), ("-smp", "3"), ("-smp", "2,cores=2"),
+                             ("--smp", "8"), ("-smp", "2", "-smp", "4")):
+                    self.assertNotEqual(run(*args).returncode, 0)
+
     def test_every_archive_is_checked_even_with_a_local_notice(self):
         for name in ("pixman", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba", release.SOFTFP):
             broken = self.archives / self.records[name]["archive"]

@@ -96,6 +96,13 @@ class SmpTests(unittest.TestCase):
     def test_clean_report_passes(self):
         self.assertEqual(harness.smp_checks(self.report(), 4)["checks"]["bkl_asserts"], 0)
 
+    def test_boot_checks_cannot_stand_in_for_a_probe_report(self):
+        boot = self.report()
+        with self.assertRaisesRegex(RuntimeError, "after seatprobe"):
+            harness.smp_checks(boot + b"oksh> ", 4, len(boot))
+        with self.assertRaisesRegex(RuntimeError, "queue_asserts"):
+            harness.smp_checks(boot + self.report(queue_asserts=1), 4, len(boot))
+
     def test_any_counter_code_sync_or_cpu_count_fails(self):
         for name in ("bkl_asserts", "lock_violations", "poll_audit_ready", "held_asserts"):
             with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, name):
@@ -117,6 +124,12 @@ class InterjectionTests(unittest.TestCase):
         serial = b"OK_SEAT_CLIENT displays=2\r\nOK_NATIVE scope=hardware timer=preempted\r\nOK_INPUT_CLIENT ready\r\n"
         self.assertEqual(harness.client_view(serial), b"OK_SEAT_CLIENT displays=2\nOK_INPUT_CLIENT ready\r\n")
 
+    def test_timer_between_sessiond_and_pid1_keeps_the_protocol_line_complete(self):
+        ready = b"OK_SESSIOND ready pid=61 protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd"
+        report = b"NATIVE_PID1 scope=hardware event=simple-ready service=console\r\n"
+        serial = ready + b"\r\nOK_NATIVE scope=hardware timer=preempted\r\n" + report
+        self.assertEqual(harness.client_view(serial), ready + b"\n" + report)
+
     def test_a_long_record_is_rejoined_before_the_kernels_reports(self):
         report = b"\r\nOK_ENTRY_STACKS version=1 scope=actual-user cpu=0\r\nOK_IRQ_PLATFORM scope=hardware waits=1\r\n"
         for start, end in ((b"OK_TERM pty offset=143 hex=", b"6"), (b"OK_DESKTOP frame=1 ", b"settin")):
@@ -135,6 +148,34 @@ class InterjectionTests(unittest.TestCase):
                            head[:-1] + report + b"abc: done\r\n"):
                 with self.subTest(start=start, serial=serial[-12:]):
                     self.assertEqual(harness.client_view(serial), serial)
+
+    def test_pty_finishes_between_the_diagnostic_newline_and_its_header(self):
+        head = b"OK_TERM pty offset=501 hex=" + b"6" * 229
+        tail = b"2356561393064620d0a"
+        diagnostic = b"\r\nOK_ENTRY_STACKS version=1 scope=actual-user cpu=0\r\n"
+        split = head + b"\r\n" + tail + diagnostic
+        self.assertEqual(harness.client_view(split), head + tail + b"\r\n" + diagnostic)
+        for serial in (split[1:], split.replace(b"66", b"6", 1), split.replace(tail, b"invalid"),
+                       split.replace(b"OK_ENTRY_STACKS", b"OK_TERM")):
+            self.assertEqual(harness.client_view(serial), serial)
+
+    def test_child_wait_between_terminal_chunks_keeps_both_reports(self):
+        head = b"OK_TERM pty offset=501 hex=" + b"6" * 229
+        tail = b"56561393064620d0a\r\n"
+        wait = b"OK_NATIVE_CHILD_WAIT pid=74 tid=74 request=131 wait=131 outcome=complete result=77 live=0\r\n"
+        self.assertEqual(harness.client_view(head + wait + tail), head + tail + wait)
+        for data in (head[:-1] + wait + tail, head + wait + tail[:-2], head + wait + b"other\r\n"):
+            self.assertEqual(harness.client_view(data), data)
+
+    def test_service_ready_in_the_same_read_as_the_prompt(self):
+        for prompt in ("oksh>", "Login:", "Password:", "New account name:", "New password:", "Repeat new password:"):
+            with self.subTest(prompt=prompt):
+                row = prompt.encode() + b" NATIVE_PID1 scope=hardware event=simple-ready service=console\r\n"
+                pattern = harness.console_prompt(prompt)
+                self.assertRegex(harness.client_view(row).decode(), pattern)
+                self.assertRegex(harness.client_view(row[:len(prompt) + 1]).decode(), pattern)
+                for other in (prompt, prompt + "x", prompt + "\nother", row[len(prompt):].decode()):
+                    self.assertNotRegex(other, pattern)
 
     def test_a_report_behind_a_console_prompt_is_a_line(self):
         for prompt in (b"Login:", b"Account name:", b"Password:", b"New account name:", b"Repeat new password:", b"oksh>"):

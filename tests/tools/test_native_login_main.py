@@ -104,9 +104,10 @@ void login_main_fail_lock(int call) { lock_failure = call; }
 int login_main_locks(void) { return lock_calls; }
 int login_main_locked(void) { return lock_held; }
 int login_main_registrations(void) { return registrations; }
+static int idle_poll;
 int ok_account_lock(struct ok_account_lock *lock, uint32_t timeout)
 {
- check(!lock_held && lock->directory == -1 && timeout == 30000);
+ check(!lock_held && lock->directory == -1 && timeout == (idle_poll ? 0U : 30000U));
  if (++lock_calls == lock_failure) { errno = ETIMEDOUT; return -1; }
  lock_held = 1; lock->directory = 20; return 0;
 }
@@ -322,7 +323,14 @@ int test_read_secret(uint32_t epoch, const char *prompt, unsigned char *buffer, 
 int test_read_enrollment(uint32_t epoch, const char *prompt, unsigned char *buffer, size_t capacity,
                          size_t *length, int secret, int (*enrolled)(void))
 {
- if (input_index == input_count && enrolled() == 1) return OK_LOGIN_INPUT_ENROLLED;
+ if (input_index == input_count) {
+  idle_poll = 1;
+  int state = enrolled();
+  if (!state && lock_calls == lock_failure) state = enrolled();
+  idle_poll = 0;
+  if (state < 0) return OK_LOGIN_INPUT_ERROR;
+  if (state == 1) return OK_LOGIN_INPUT_ENROLLED;
+ }
  return (secret ? test_read_secret : test_read_line)(epoch, prompt, buffer, capacity, length);
 }
 static int read_line(uint32_t epoch, const char *prompt, unsigned char *buffer, size_t capacity, size_t *length)
@@ -707,6 +715,13 @@ class NativeLoginMainTests(unittest.TestCase):
                 self.assertEqual(self.lib.login_main_commits(), 0)
                 self.assertNotIn(b'X', events)
                 self.assertIn(b'The first account exists already. Log in with it.', self.lib.login_main_output())
+
+    def test_idle_console_rechecks_after_a_busy_graphical_commit(self):
+        result, events = self.run_login(state=0, lines=[], lock_failure=2, enrolled_at=1)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.lib.login_main_commits(), 0)
+        self.assertNotIn(b'X', events)
+        self.assertIn(b'The first account exists already.', self.lib.login_main_output())
 
     def test_login_requires_durable_publication(self):
         for name, fault in ((b'chosen_admin', 512), (b'alice', 1024)):

@@ -125,6 +125,10 @@ private:
     std::atomic<u32> head_{0}, tail_{0}, peak_{0}, dropped_{0};
 };
 
+// A key and its SYN consume two records. Hold a full seat0 queue between
+// service passes even when interrupts repost device buffers much sooner.
+using DeviceStaging = Staging<512>;
+
 // Buffers given back, and records poll() can now deliver. A loss counts as
 // the one record that tells of it: the backlog it replaced is gone.
 struct Harvest

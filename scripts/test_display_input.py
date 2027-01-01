@@ -39,7 +39,7 @@ import subprocess
 import tempfile
 import time
 
-from qemu_distro import command_for
+from qemu_distro import command_for, qemu_exit
 from test_smp_stress import CHECK_NAMES, CHECKS, MAX_LOCK_DEPTH, kernel_checks
 
 MMIO = {"aarch64", "arm32", "rv64", "rv32"}
@@ -136,7 +136,7 @@ class Qmp:
         while True:
             if process is not None and process.poll() is not None:
                 output = (process.stdout.read() if process.stdout else b"").decode(errors="replace").strip()
-                raise RuntimeError(f"QEMU exited with {process.returncode}: {output[-500:]}")
+                raise RuntimeError(f"{qemu_exit(process.returncode)}: {output[-500:]}")
             try:
                 connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 connection.connect(str(path))
@@ -205,8 +205,9 @@ KERNEL_INTERJECTION = re.compile(rb"\r?\nOK_NATIVE scope=hardware (?:interrupt|t
 
 # The console's login and shell prompts end without a newline, so a line another
 # program writes next follows on the same row. It is still a line of its own.
+REPORT_START = rb"(?:OK_|NATIVE_PID1 |netd: )"
 PROMPT_BEFORE_REPORT = re.compile(rb"^((?:Login|(?:New a|A)ccount name|(?:New p|Repeat new p|P)assword):|oksh>) "
-                                  rb"(?=OK_|NATIVE_PID1 |netd: )", re.M)
+                                  rb"(?=" + REPORT_START + rb")", re.M)
 
 # The console takes a long line in pieces of 256 bytes, and the kernel's periodic
 # reports can come between two of them.
@@ -215,28 +216,48 @@ SPLIT_RECORD = re.compile(rb"^((?!OK_[A-Z0-9_]+ (?:version=\d+ )?scope=)OK_[^\r\
                           rb"((?!OK_)[^\r\n]+)(?=\r?\n)", re.M)
 
 
+# On another CPU the terminal can finish its write between the leading
+# newline of a kernel report and OK_ENTRY_STACKS itself.
+SPLIT_PTY = re.compile(rb"^(?=OK_TERM pty offset=\d+ hex=[0-9a-f]+\r?\n)"
+                       rb"((?:[^\r\n]{256})+)(\r?\n)([0-9a-f]+)(?=\r?\nOK_ENTRY_STACKS version=1 scope=actual-user )",
+                       re.M)
+
+
+# The child wait diagnostic writes the whole line without a leading newline.
+PTY_CHILD_WAIT = re.compile(rb"^(?=OK_TERM pty offset=\d+ hex=[0-9a-f]+OK_NATIVE_CHILD_WAIT )"
+                            rb"((?:[^\r\n]{256})+)(OK_NATIVE_CHILD_WAIT pid=\d+ tid=\d+ [^\r\n]+\r?\n)"
+                            rb"([0-9a-f]+)(\r?\n)", re.M)
+
+
+def console_prompt(text: str) -> str:
+    """Match the trailing space, including the separator inserted by client_view."""
+    return re.escape(text) + r"(?: |\n(?=" + REPORT_START.decode() + r"))"
+
+
 def client_view(data: bytes) -> bytes:
     def rejoin(match: re.Match) -> bytes:
-        rest = data[match.end():match.end() + 3]
-        return b"\n" if not rest or rest.startswith(b"OK_") or rest.startswith(b"oks") else b""
+        rest = data[match.end():match.end() + len(b"NATIVE_PID1 ")]
+        return b"\n" if not rest or rest.startswith((b"OK_", b"oks", b"NATIVE_PID1 ", b"netd: ")) else b""
     # As long as before: callers keep offsets into the view.
     view = PROMPT_BEFORE_REPORT.sub(rb"\1\n", KERNEL_INTERJECTION.sub(rejoin, data))
+    view = SPLIT_PTY.sub(rb"\1\3\2", view)
+    view = PTY_CHILD_WAIT.sub(rb"\1\3\4\2", view)
     joined = 1
     while joined:
         view, joined = SPLIT_RECORD.subn(rb"\1\3\2", view)
     return view
 
 
-def smp_checks(serial: bytes, cpus: int) -> dict:
+def smp_checks(serial: bytes, cpus: int, start: int = 0) -> dict:
     """The SMP requirements of a passing --smp run; raises on the first problem."""
     sync = re.findall(rb"OK_DRIVER_MODULE code_sync=(\S+) online_cpus=(\d+)", serial)
     if not sync or sync[-1] != (b"pass", str(cpus).encode()):
         raise RuntimeError(f"driver module code did not reach {cpus} CPUs: {sync[-1:] if sync else 'no report'}")
-    reports = list(CHECKS.finditer(serial))
+    reports = list(CHECKS.finditer(serial, start))
     if not reports:
         raise RuntimeError("no OK_SMP_KERNEL_CHECKS report after seatprobe exited")
     checks = kernel_checks(reports[-1].group(0))
-    nonzero = {name: checks[name] for name in CHECK_NAMES if name != "max_lock_depth" and checks[name]}
+    nonzero = {name: value for name, value in checks.items() if name not in ("debug", "max_lock_depth") and value}
     if nonzero:
         raise RuntimeError(f"OK_SMP_KERNEL_CHECKS counters are not 0: {nonzero}")
     if checks["max_lock_depth"] > MAX_LOCK_DEPTH:
@@ -281,7 +302,7 @@ def main() -> int:
                     continue
                 chunk = os.read(process.stdout.fileno(), 4096)
                 if not chunk:
-                    raise RuntimeError(f"QEMU exited while waiting for {what}")
+                    raise RuntimeError(f"{qemu_exit(process.wait(timeout=5))} while waiting for {what}")
                 serial.extend(chunk)
                 for bad in (b"OK_TEST_FAIL ", b"OK_SEAT_CLIENT fail=", b"isolation=fail", b"state=failed"):
                     if bad in serial:
@@ -404,10 +425,11 @@ def main() -> int:
                 result["rescue_reclaim"] = colours != QUADRANTS
                 if colours == QUADRANTS:
                     raise RuntimeError("ramfb still shows the client's buffer after the lease was revoked")
-            receive_until(lambda: b"oksh> " in client_view(serial[start:])[transcript.find("revoked=pass"):], "the prompt")
+            receive_until(lambda: re.search(console_prompt("oksh>").encode(),
+                                            client_view(serial[start:])[transcript.find("revoked=pass"):]), "the prompt")
             if args.smp > 1:
                 # The report seatprobe's exit printed precedes the prompt.
-                result["smp"] = smp_checks(bytes(serial), args.smp)
+                result["smp"] = smp_checks(bytes(serial), args.smp, start)
             result["status"] = "passed"
             smp = f" smp={args.smp} checks=0" if args.smp > 1 else ""
             print(f"PASS scope=hardware arch={args.arch} displays={sorted(devices)} inputs={sorted(received)} "

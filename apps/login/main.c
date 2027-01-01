@@ -106,12 +106,18 @@ enum
 
 /* Whether the first account exists by now: on an image with a desktop the
  * graphical login asks for it as well, while this form waits for its answers. */
-static int login_enrolled_elsewhere(void)
+static int login_check_enrollment(uint32_t timeout_ms)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     struct ok_account_store now = {.directory = -1};
     int result = -1;
-    if (ok_account_lock(&lock, LOGIN_LOCK_MS) == 0 && ok_account_store_open(&now) == 0)
+    if (ok_account_lock(&lock, timeout_ms) < 0)
+    {
+        /* The idle prompt can poll again while the greeter commits. An
+         * actual answer still needs a successful, locked store read. */
+        return !timeout_ms && errno == ETIMEDOUT ? 0 : -1;
+    }
+    if (ok_account_store_open(&now) == 0)
     {
         result = now.account.state != OK_ACCOUNT_UNCONFIGURED;
     }
@@ -127,6 +133,11 @@ static int login_enrolled_elsewhere(void)
     return result;
 }
 
+static int login_poll_enrollment(void)
+{
+    return login_check_enrollment(0);
+}
+
 /* One hidden line. OK_LOGIN_INPUT_ENROLLED only while enrolling. */
 static int login_secret(
     uint32_t epoch,
@@ -140,13 +151,12 @@ static int login_secret(
     {
         return ok_login_read_secret(epoch, prompt, secret, OK_PASSWORD_MAX + 1, size);
     }
-    int status =
-        ok_login_read_enrollment(epoch, prompt, secret, OK_PASSWORD_MAX + 1, size, 1, login_enrolled_elsewhere);
+    int status = ok_login_read_enrollment(epoch, prompt, secret, OK_PASSWORD_MAX + 1, size, 1, login_poll_enrollment);
     if (status == OK_LOGIN_INPUT_ENROLLED || status == OK_LOGIN_INPUT_ERROR)
     {
         return status;
     }
-    int exists = login_enrolled_elsewhere();
+    int exists = login_check_enrollment(LOGIN_LOCK_MS);
     return !exists ? status : exists < 0 ? OK_LOGIN_INPUT_ERROR : OK_LOGIN_INPUT_ENROLLED;
 }
 
@@ -236,7 +246,7 @@ static int login_enroll(struct ok_account_store* store, struct ok_users_store* u
             sizeof(next.name),
             &name_size,
             0,
-            login_enrolled_elsewhere
+            login_poll_enrollment
         );
         if (status == OK_LOGIN_INPUT_ENROLLED)
         {
@@ -247,7 +257,7 @@ static int login_enroll(struct ok_account_store* store, struct ok_users_store* u
         {
             goto done;
         }
-        if ((result = login_enrolled_elsewhere()) != 0)
+        if ((result = login_check_enrollment(LOGIN_LOCK_MS)) != 0)
         {
             goto done;
         }
@@ -263,7 +273,7 @@ static int login_enroll(struct ok_account_store* store, struct ok_users_store* u
         }
     }
     if ((result = login_choose_password(epoch, 1, next.salt, next.verifier)) != 0
-        || (result = login_enrolled_elsewhere()) != 0)
+        || (result = login_check_enrollment(LOGIN_LOCK_MS)) != 0)
     {
         goto done;
     }

@@ -75,7 +75,7 @@ import desktop_shell as shell
 import test_desktop_apps as apps
 import test_desktop_shell as gate
 from net_services_peer import ServicesPeer  # noqa: E402
-from qemu_desktop import SIZES, check_smp, desktop_command
+from qemu_desktop import SIZES, check_desktop_smp, desktop_command
 from test_tablet_input import axis_value
 
 USER, PASSWORD, WRONG = gate.USER, gate.PASSWORD, gate.WRONG
@@ -882,7 +882,7 @@ def main() -> int:
     def finish(name: str) -> None:
         guest.stop()
         if args.smp > 1:
-            result[f"{name}_smp"] = check_smp(guest.serial, args.arch, args.smp)
+            result[f"{name}_smp"] = check_desktop_smp(guest.serial, args.arch, args.smp)
         result[f"{name}_replay"] = replays(guest, name)
         clean(disk, out, name)
 

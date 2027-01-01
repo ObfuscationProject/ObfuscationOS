@@ -60,6 +60,7 @@ import traceback
 
 import desktop_session as ds
 from test_compositor import guest_command
+from qemu_distro import qemu_exit
 from test_display_input import Qmp, client_view, read_ppm
 
 SAMPLE = "/usr/share/desktop-apps/cjk-sample.txt"
@@ -98,7 +99,7 @@ class Guest:
     def machine(self, args, disk: Path, qmp_path: Path) -> tuple[list[str], tuple[int, ...]]:
         """The QEMU command and the descriptors it inherits."""
         return guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, qmp_path,
-                             args.native_profile), ()
+                             args.native_profile, cpus=getattr(args, "smp", 1)), ()
 
     def pump(self, timeout: float) -> None:
         readable, _, _ = select.select([self.process.stdout], [], [], timeout)
@@ -106,7 +107,8 @@ class Guest:
             return
         chunk = os.read(self.process.stdout.fileno(), 65536)
         if not chunk:
-            raise RuntimeError(f"QEMU exited ({self.label})")
+            status = self.process.wait(timeout=5)
+            raise RuntimeError(f"{qemu_exit(status)} ({self.label})")
         self.serial.extend(chunk)
         with (self.out / f"serial-{self.label}.log").open("ab") as log:  # to follow a run
             log.write(chunk)
@@ -142,9 +144,13 @@ class Guest:
         self.process.stdin.write(line.encode() + b"\n")
         self.process.stdin.flush()
 
+    def keys(self, changes: list[tuple[str, bool]]) -> None:
+        self.qmp.command("input-send-event", device="gpu0", events=[
+            {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": qcode}}}
+            for qcode, down in changes])
+
     def key(self, qcode: str, down: bool) -> None:
-        self.qmp.command("input-send-event", device="gpu0",
-                         events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": qcode}}}])
+        self.keys([(qcode, down)])
 
     def tap(self, qcode: str, modifier: str | None = None, delivered: tuple[str, int] | None = None) -> None:
         """One key (with a held modifier). With `delivered` = (marker, count),
@@ -152,12 +158,11 @@ class Guest:
         Virtio input queue holds 32 events and is drained only when the
         compositor reads, so an unpaced burst loses keys (docs/DESKTOP_APPS.md)."""
         before = self.view().count(delivered[0]) if delivered else 0
+        # A QMP round trip between press and release can outlast key repeat.
+        changes = [(qcode, True), (qcode, False)]
         if modifier:
-            self.key(modifier, True)
-        self.key(qcode, True)
-        self.key(qcode, False)
-        if modifier:
-            self.key(modifier, False)
+            changes = [(modifier, True), *changes, (modifier, False)]
+        self.keys(changes)
         if delivered:
             self.until(lambda: self.view().count(delivered[0]) >= before + delivered[1],
                        f"the client's report of key {qcode}")

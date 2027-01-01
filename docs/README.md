@@ -225,6 +225,7 @@ guide. Dated test notes describe the versions tested.
 - [Shared musl build artifacts](qualification/SHARED_MUSL_BUILD.md)
 - [Dynamic musl — ld.so, dlopen, TLS and pthread cancellation in the guest](qualification/SHARED_MUSL_LOADER.md)
 - [glibc 2.44 as an optional package on x86_64](qualification/GLIBC.md)
+- [Desktop on two and four vCPUs](qualification/DESKTOP_SMP.md)
 - [Concurrent stress on several vCPUs](qualification/SMP_STRESS.md)
 - [Static ARP/IPv4/UDP service](qualification/STATIC_IPV4_UDP.md)
 - [virtio-input event queue](qualification/VIRTIO_INPUT_QUEUE.md)
