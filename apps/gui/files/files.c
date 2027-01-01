@@ -295,7 +295,7 @@ static void listed(void* context, int start_error)
             strcpy(top, row_key(app->entries + app->list->top));
         }
     }
-    if (r->automatic && !error && count)
+    if (r->automatic && !error && count && app->marked)
     {
         /* Search by name even when a file grew and moved in size order.
          * The outgoing rows are no longer needed, so reuse them for the marks. */
@@ -317,6 +317,7 @@ static void listed(void* context, int start_error)
         }
     }
     free(app->entries);
+    app->marked = 0;
     app->entries = NULL;
     app->count = 0;
     int previous = app->list->selected;
@@ -331,6 +332,7 @@ static void listed(void* context, int start_error)
         app->count = count;
         for (size_t index = 0; index < count; ++index)
         {
+            app->marked += entries[index].selected;
             char line[FILES_NAME_MAX + 48];
             if (entries[index].directory)
             {
@@ -346,6 +348,7 @@ static void listed(void* context, int start_error)
                 error = ENOMEM;
                 gui_list_clear(app->list);
                 app->entries = NULL;
+                app->marked = 0;
                 app->count = 0;
                 break;
             }
@@ -1082,20 +1085,10 @@ static int item_path(files_app* app, files_entry* entry, file_path* out)
     return files_join(out->path, sizeof(out->path), app->cwd, entry->name) ? ENAMETOOLONG : 0;
 }
 
-static size_t marked(files_app* app)
-{
-    size_t count = 0;
-    for (size_t i = 0; i < app->count; i++)
-    {
-        count += app->entries[i].selected;
-    }
-    return count;
-}
-
 /* What a command names: the only marked item, even with the cursor elsewhere. */
 static files_entry* subject(files_app* app)
 {
-    if (marked(app) == 1)
+    if (app->marked == 1)
     {
         for (size_t i = 0; i < app->count; i++)
         {
@@ -1110,7 +1103,7 @@ static files_entry* subject(files_app* app)
 
 static int collect(files_app* app, files_batch* batch, int single)
 {
-    size_t count = single ? 0 : marked(app);
+    size_t count = single ? 0 : app->marked;
     if (!selected(app))
     {
         return ENOENT;
@@ -1498,7 +1491,7 @@ void files_command(files_app* app, int command)
     else if (command == TRASH && selected(app) && app->confirm_delete != app->list->selected)
     {
         char message[512];
-        size_t count = marked(app);
+        size_t count = app->marked;
         if (count > 1)
         {
             snprintf(
@@ -1553,6 +1546,7 @@ void files_free(files_app* app)
 {
     gui_ui_free(&app->ui);
     free(app->entries);
+    app->marked = 0;
     app->entries = NULL;
     if (!app->pending)
     {

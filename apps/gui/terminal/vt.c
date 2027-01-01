@@ -1686,6 +1686,37 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
         {
             case GROUND:
             {
+                /* A plain run cannot split a wide cell or cross a pending
+                 * wrap. Leave both boundaries to the general printer. */
+                if (byte >= 32 && byte < 127 && !term->utf8.need && !term->insert_mode && !term->wrap_pending
+                    && !term->graphics[term->charset] && term->x < term->cols - 1)
+                {
+                    vt_cell* line = row_of(term, term->y);
+                    vt_cell cell = {
+                        .width = 1,
+                        .fg = term->fg,
+                        .bg = term->bg,
+                        .attrs = term->attrs,
+                        .underline = term->underline,
+                        .link = term->link
+                    };
+                    int x = term->x;
+                    size_t next = index;
+                    while (x < term->cols - 1 && line[x].width == 1 && next < length && data[next] >= 32
+                           && data[next] < 127)
+                    {
+                        cell.codepoint = data[next++];
+                        line[x++] = cell;
+                    }
+                    if (next != index)
+                    {
+                        term->x = x;
+                        term->last_printed = cell.codepoint;
+                        term->bytes += next - index - 1;
+                        index = next - 1;
+                        break;
+                    }
+                }
                 uint32_t out[2];
                 int produced = gui_utf8_feed(&term->utf8, byte, out);
                 for (int item = 0; item < produced; ++item)

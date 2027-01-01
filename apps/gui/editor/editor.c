@@ -3289,6 +3289,15 @@ void editor_key(editor* ed, const gui_key* key)
     gui_find_sync(&ed->find);
 }
 
+/* A matching bracket can be on a distant line. A horizontally clipped
+ * line can change which glyphs overhang the line box. */
+static int extended_damage(const editor* ed)
+{
+    return (ed->view_start && ed->data[ed->view_start - 1] != '\n')
+           || (ed->caret && strchr("()[]{}", ed->data[ed->caret - 1]))
+           || (ed->caret < ed->length && strchr("()[]{}", ed->data[ed->caret]));
+}
+
 /* Reflow, scrolling and commands can also change the scrollbar or chrome. */
 void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage)
 {
@@ -3303,6 +3312,11 @@ void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage)
     const int w = ed->width, h = ed->height, offset = ed->text->offset, extent = ed->text->content_height;
     char status[200];
     snprintf(status, sizeof(status), "%s", ed->status->text);
+    int arrow =
+        key->sym == GUI_KEY_UP || key->sym == GUI_KEY_DOWN || key->sym == GUI_KEY_LEFT || key->sym == GUI_KEY_RIGHT;
+    int moving = local && arrow && !key->mods && !ed->marked && !ed->ui.preedit.length && !ed->first_input
+                 && !ed->pending && !extended_damage(ed);
+    const size_t before = ed->caret;
     int pending = ed->ui.dirty;
     ed->ui.dirty = 0;
     editor_key(ed, key);
@@ -3318,9 +3332,28 @@ void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage)
         gui_damage_add(damage, w, h, (gui_rect){0, 0, w, h});
         return;
     }
-    /* The shaped ink can extend past either edge of the old or new line. */
     const gui_widget* view = ed->text;
-    gui_damage_add(damage, w, h, (gui_rect){view->x + 2, view->y + 2, view->width - 10, view->height - 4});
+    gui_rect body = {view->x + 2, view->y + 2, view->width - 10, view->height - 4};
+    /* Moving the caret changes the highlight and number on the old
+     * and new lines. Other edits can reflow the view. */
+    if (moving && !ed->marked && !extended_damage(ed))
+    {
+        int first = line_index(ed, before < ed->caret ? before : ed->caret);
+        int last = line_index(ed, before < ed->caret ? ed->caret : before);
+        int top = body.y + TEXT_PAD + first * line_height(ed) - offset;
+        int bottom = body.y + TEXT_PAD + (last + 1) * line_height(ed) - offset + 2;
+        if (top < body.y)
+        {
+            top = body.y;
+        }
+        if (bottom > body.y + body.height)
+        {
+            bottom = body.y + body.height;
+        }
+        body.y = top;
+        body.height = bottom - top;
+    }
+    gui_damage_add(damage, w, h, body);
     if (strcmp(status, ed->status->text))
     {
         gui_damage_add(damage, w, h, (gui_rect){0, h - STATUSBAR, w, STATUSBAR});

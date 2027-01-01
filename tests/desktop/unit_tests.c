@@ -100,6 +100,7 @@ static void test_vt_basic(void)
     feed(&term, "hello\r\nworld");
     CHECK(!strcmp(row(&term, 0), "hello") && !strcmp(row(&term, 1), "world"));
     CHECK(term.x == 5 && term.y == 1);
+    CHECK(term.bytes == 12 && term.last_printed == 'd');
     feed(&term, "\x1b[2;3H*");
     CHECK(!strcmp(row(&term, 1), "wo*ld") && term.x == 3);
     feed(&term, "\x1b[1;1H\x1b[K");
@@ -718,6 +719,11 @@ static void test_lazy_faces(gui_fontset* ui)
 
 static void test_text(gui_fontset* ui, gui_fontset* mono)
 {
+    char changing[] = "iii";
+    int narrow = gui_text_width(ui, changing, 3);
+    memcpy(changing, "WWW", 3);
+    CHECK(gui_text_width(ui, changing, 3) > narrow);
+    CHECK(gui_text_width(ui, "iii", 3) == narrow);
     CHECK(gui_fontset_cover(ui, 'A') == 0 && gui_fontset_cover(ui, 0x4e2d) == 1);
     CHECK(gui_fontset_cover(mono, 0x4e2d) == 0 && gui_fontset_cover(mono, 0x3042) == 0);
     CHECK(gui_fontset_cover(mono, 0x0e01) == -1); /* Thai is outside the subset */
@@ -1089,9 +1095,13 @@ static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* direc
         {
             CHECK(!damage.count);
         }
-        if (i == 3 || i == 4)
+        if (i == 3)
         {
             CHECK(damage.count == 1 && damage.rects[0].height == ed.text->height - 4);
+        }
+        if (i == 4)
+        {
+            CHECK(damage.count == 1 && damage.rects[0].height == gui_fontset_line_height(fonts) + 4);
         }
         check_picture(&pair, &damage, paint_editor, &ed);
     }
@@ -1107,6 +1117,26 @@ static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* direc
     editor_key_damage(&ed, &erase, &damage);
     CHECK(!ed.length);
     check_picture(&pair, &damage, paint_overhang, &ed);
+
+    gui_key bracket;
+    gui_key_translate(26, 0, 1, &bracket);
+    editor_key(&ed, &bracket);
+    type(&ed, "\nb\nc");
+    gui_key_translate(27, 0, 1, &bracket);
+    editor_key(&ed, &bracket);
+    CHECK(!strcmp(ed.data, "[\n    b\n    c]"));
+    damage.count = 0;
+    gui_damage_add(&damage, pair.w, pair.h, (gui_rect){0, 0, pair.w, pair.h});
+    check_picture(&pair, &damage, paint_editor, &ed);
+    gui_key left;
+    gui_key_translate(105, 0, 1, &left);
+    for (int i = 0; i < 2; i++)
+    {
+        damage.count = 0;
+        editor_key_damage(&ed, &left, &damage);
+        CHECK(damage.count && damage.rects[0].height >= ed.text->height - 4);
+        check_picture(&pair, &damage, paint_editor, &ed);
+    }
     editor_free(&ed);
     free(pair.pixels);
 
@@ -1714,6 +1744,9 @@ static void test_files(gui_fontset* fonts)
         && !strcmp(app.entries[2].name, "notes.txt")
     );
     CHECK(!strcmp(app.name_entry->text, "docs") && !strcmp(app.message, "3 entries"));
+    app.ui.dirty = 0;
+    files_wheel(&app, app.list->x + 2, app.list->y + 2, -1);
+    CHECK(!app.ui.dirty && !app.list->top);
     /* Size changes reorder the list, but the same file should stay marked. */
     press_mod(&app, 31, GUI_MOD_CTRL);
     CHECK(!strcmp(app.entries[1].name, "notes.txt"));
@@ -1722,8 +1755,13 @@ static void test_files(gui_fontset* fonts)
     press_mod(&app, 103, GUI_MOD_CTRL);
     tree.size[0] = 1;
     files_refresh(&app);
-    CHECK(app.entries[2].selected && !strcmp(app.entries[2].name, "notes.txt"));
+    CHECK(app.marked == 1 && app.entries[2].selected && !strcmp(app.entries[2].name, "notes.txt"));
+    press_mod(&app, 30, GUI_MOD_CTRL);
+    CHECK(app.marked == app.count);
+    press_mod(&app, 108, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    CHECK(app.marked == app.count);
     press_mod(&app, 102, 0);
+    CHECK(!app.marked);
     press_mod(&app, 31, GUI_MOD_CTRL);
     press_mod(&app, 31, GUI_MOD_CTRL);
     gui_focus(&app.ui, app.name_entry);

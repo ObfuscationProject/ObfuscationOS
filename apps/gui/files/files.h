@@ -149,6 +149,7 @@ typedef struct files_app
     unsigned mods, generation, progress;
     files_thumb* cache;
     unsigned slot;
+    size_t marked;
 } files_app;
 
 int files_probe(const char* path);

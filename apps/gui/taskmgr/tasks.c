@@ -150,9 +150,13 @@ static int contains(const char* text, const char* part)
 static int matches(const tasks_app* app, const tasks_row* row)
 {
     const char* wanted = app->search->text ? app->search->text : "";
+    if (!*wanted || contains(row->name, wanted) || contains(row->user, wanted))
+    {
+        return 1;
+    }
     char pid[24];
     snprintf(pid, sizeof(pid), "%ld", row->pid);
-    return contains(row->name, wanted) || contains(row->user, wanted) || !strncmp(pid, wanted, strlen(wanted));
+    return !strncmp(pid, wanted, strlen(wanted));
 }
 
 static int text_order(const char* a, const char* b)
@@ -295,6 +299,27 @@ static void tree_order(tasks_app* app)
     memcpy(app->shown, ordered, (size_t)out * sizeof(int));
 }
 
+static void update_controls(tasks_app* app)
+{
+    const int row = row_of(app, app->selected);
+    app->end_button->disabled = row < 0 || refusal(&app->rows[row]) != NULL;
+    const int asking = app->step == TASKS_ASK || app->step == TASKS_ASK_FORCE;
+    app->pause->disabled = app->end_button->disabled || asking;
+    int stopped = row >= 0 && (app->rows[row].state == 'T' || app->rows[row].state == 't');
+    gui_set_text(app->pause, stopped ? gui_text("Continue", "继续") : gui_text("Stop", "停止"));
+    app->question->visible = asking || app->message[0];
+    gui_set_text(app->question, app->message);
+    app->confirm_button->visible = app->cancel_button->visible = asking;
+    gui_set_text(
+        app->confirm_button,
+        app->signal == SIGSTOP         ? gui_text("Stop", "停止")
+        : app->signal == SIGCONT       ? gui_text("Continue", "继续")
+        : app->step == TASKS_ASK_FORCE ? gui_text("Force end", "强制结束")
+                                       : gui_text("End task", "结束任务")
+    );
+    app->ui.dirty = 1;
+}
+
 static void update(tasks_app* app)
 {
     app->shown_count = 0;
@@ -321,23 +346,7 @@ static void update(tasks_app* app)
     app->list->content_height = app->shown_count * row_height(app);
     gui_scroll_to(app->list, app->list->offset);
 
-    const int row = row_of(app, app->selected);
-    app->end_button->disabled = row < 0 || refusal(&app->rows[row]) != NULL;
-    const int asking = app->step == TASKS_ASK || app->step == TASKS_ASK_FORCE;
-    app->pause->disabled = app->end_button->disabled || asking;
-    int stopped = row >= 0 && (app->rows[row].state == 'T' || app->rows[row].state == 't');
-    gui_set_text(app->pause, stopped ? gui_text("Continue", "继续") : gui_text("Stop", "停止"));
-    app->question->visible = asking || app->message[0];
-    gui_set_text(app->question, app->message);
-    app->confirm_button->visible = app->cancel_button->visible = asking;
-    gui_set_text(
-        app->confirm_button,
-        app->signal == SIGSTOP         ? gui_text("Stop", "停止")
-        : app->signal == SIGCONT       ? gui_text("Continue", "继续")
-        : app->step == TASKS_ASK_FORCE ? gui_text("Force end", "强制结束")
-                                       : gui_text("End task", "结束任务")
-    );
-    app->ui.dirty = 1;
+    update_controls(app);
 }
 
 #include "services.h"
@@ -702,12 +711,19 @@ void tasks_apply(tasks_app* app, const tasks_snapshot* sample, gui_damage* chang
     {
         tasks_row* row = &app->rows[index];
         unsigned long long before = 0;
-        for (int old = 0; old < previous_count; ++old)
+        if (span && index < previous_count && previous[index].pid == row->pid && previous[index].start == row->start)
         {
-            if (previous[old].pid == row->pid && previous[old].start == row->start)
+            before = previous[index].ticks;
+        }
+        else if (span)
+        {
+            for (int old = 0; old < previous_count; ++old)
             {
-                before = previous[old].ticks;
-                break;
+                if (previous[old].pid == row->pid && previous[old].start == row->start)
+                {
+                    before = previous[old].ticks;
+                    break;
+                }
             }
         }
         const unsigned long long share = span && row->ticks > before ? (row->ticks - before) * 1000 / span : 0;
@@ -864,7 +880,8 @@ static void draw_cell(
     column_box(app, column, &x, &width);
     size_t length = strlen(text);
     const int room = width - PAD, right = column == TASKS_PID || column == TASKS_CPU || column == TASKS_MEMORY;
-    if (gui_text_width(app->fonts, text, length) > room)
+    int measured = gui_text_width(app->fonts, text, length);
+    if (measured > room)
     {
         const int dots = gui_text_width(app->fonts, "...", 3);
         char cut[TASKS_NAME + 20];
@@ -876,7 +893,7 @@ static void draw_cell(
         gui_draw_text(canvas, app->fonts, origin + x + PAD / 2, baseline, cut, strlen(cut), colour);
         return;
     }
-    const int shift = right ? room - gui_text_width(app->fonts, text, length) : 0;
+    const int shift = right ? room - measured : 0;
     gui_draw_text(canvas, app->fonts, origin + x + PAD / 2 + shift, baseline, text, length, colour);
 }
 
@@ -1459,7 +1476,11 @@ void tasks_key(tasks_app* app, const gui_key* key)
             say(app, gui_text("Copy failed", "复制失败"));
         }
     }
-    if (used)
+    if (used && focused == app->list)
+    {
+        update_controls(app);
+    }
+    else if (used)
     {
         update(app);
     }

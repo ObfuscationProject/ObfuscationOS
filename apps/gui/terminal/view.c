@@ -184,6 +184,7 @@ void term_view_damage(
         }
         int unit = view->cell_width ? view->cell_width : 1;
         int y = TERM_HEADER + view->tab_height + TERM_PAD + row * height;
+        int left = term->cols, right = 0;
         for (int col = 0; col < term->cols; ++col)
         {
             if (!all && !memcmp(old + col, cells + col, sizeof(*old))
@@ -195,11 +196,29 @@ void term_view_damage(
             }
             int start = col - ((!cells[col].width || (before->valid && !old[col].width)) && col > 0);
             int end = col + 1 + (cells[col].width == 2 || (before->valid && old[col].width == 2));
+            if (start > right && right > left)
+            {
+                gui_damage_add(
+                    damage,
+                    w,
+                    h,
+                    (gui_rect){GUI_CONTENT_X + TERM_PAD + left * unit, y, (right - left) * unit, height}
+                );
+                left = term->cols;
+            }
+            if (start < left)
+            {
+                left = start;
+            }
+            right = end;
+        }
+        if (right > left)
+        {
             gui_damage_add(
                 damage,
                 w,
                 h,
-                (gui_rect){GUI_CONTENT_X + TERM_PAD + start * unit, y, (end - start) * unit, height}
+                (gui_rect){GUI_CONTENT_X + TERM_PAD + left * unit, y, (right - left) * unit, height}
             );
         }
         memcpy(old, cells, bytes);

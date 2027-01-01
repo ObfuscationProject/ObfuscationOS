@@ -132,11 +132,21 @@ void gui_fill(gui_canvas* canvas, int x, int y, int width, int height, uint32_t 
     }
     int x0 = max_int(x, canvas->clip_x0), y0 = max_int(y, canvas->clip_y0);
     int x1 = min_int(x + width, canvas->clip_x1), y1 = min_int(y + height, canvas->clip_y1);
+    if (x0 >= x1)
+    {
+        return;
+    }
     rgb &= 0x00ffffffu;
     for (int row = y0; row < y1; ++row)
     {
         uint32_t* line = canvas->pixels + (size_t)row * (size_t)canvas->stride;
-        for (int column = x0; column < x1; ++column)
+        int column = x0;
+        for (; column <= x1 - 8; column += 8)
+        {
+            line[column] = line[column + 1] = line[column + 2] = line[column + 3] = rgb;
+            line[column + 4] = line[column + 5] = line[column + 6] = line[column + 7] = rgb;
+        }
+        for (; column < x1; ++column)
         {
             line[column] = rgb;
         }
@@ -189,11 +199,16 @@ void gui_fill_round(gui_canvas* canvas, int x, int y, int width, int height, int
     {
         radius = height / 2;
     }
-    for (int row = 0; row < height; ++row)
+    if (radius < 0)
     {
-        int edge = row < radius ? row : height - 1 - row;
-        int inset = corner_inset(radius, edge);
+        radius = 0;
+    }
+    gui_fill(canvas, x, y + radius, width, height - 2 * radius, rgb);
+    for (int row = 0; row < radius; ++row)
+    {
+        int inset = corner_inset(radius, row);
         gui_fill(canvas, x + inset, y + row, width - 2 * inset, 1, rgb);
+        gui_fill(canvas, x + inset, y + height - 1 - row, width - 2 * inset, 1, rgb);
     }
 }
 
@@ -284,7 +299,7 @@ void gui_blend_mask(
     }
     int x0 = max_int(x, canvas->clip_x0), y0 = max_int(y, canvas->clip_y0);
     int x1 = min_int(x + width, canvas->clip_x1), y1 = min_int(y + height, canvas->clip_y1);
-    uint32_t sr = (rgb >> 16) & 0xffu, sg = (rgb >> 8) & 0xffu, sb = rgb & 0xffu;
+    uint32_t rb = rgb & 0xff00ffu, sg = (rgb >> 8) & 0xffu;
     for (int row = y0; row < y1; ++row)
     {
         uint32_t* line = canvas->pixels + (size_t)row * (size_t)canvas->stride;
@@ -302,10 +317,12 @@ void gui_blend_mask(
                 line[column] = rgb & 0x00ffffffu;
                 continue;
             }
-            uint32_t r = blend_channel((dst >> 16) & 0xffu, sr, alpha);
+            /* Red and blue fit in separate 16-bit sums, even after
+             * rounding: 255*255 + 128 + 254 < 65536. */
+            uint32_t pair = (dst & 0xff00ffu) * (255u - alpha) + rb * alpha + 0x800080u;
+            pair += (pair >> 8) & 0xff00ffu;
             uint32_t g = blend_channel((dst >> 8) & 0xffu, sg, alpha);
-            uint32_t b = blend_channel(dst & 0xffu, sb, alpha);
-            line[column] = (r << 16) | (g << 8) | b;
+            line[column] = ((pair >> 8) & 0xff00ffu) | (g << 8);
         }
     }
 }

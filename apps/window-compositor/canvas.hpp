@@ -190,7 +190,13 @@ inline void fill(const Canvas& canvas, std::uint32_t colour, const Rect& area)
     for (int y = part.y; y < part.y + part.height; ++y)
     {
         auto* const line = canvas.row(y);
-        for (int x = part.x; x < part.x + part.width; ++x)
+        int x = part.x;
+        for (; x <= part.x + part.width - 8; x += 8)
+        {
+            line[x] = line[x + 1] = line[x + 2] = line[x + 3] = colour;
+            line[x + 4] = line[x + 5] = line[x + 6] = line[x + 7] = colour;
+        }
+        for (; x < part.x + part.width; ++x)
         {
             line[x] = colour;
         }
@@ -203,13 +209,37 @@ inline void fill(const Canvas& canvas, std::uint32_t colour, const Rect& area)
 constexpr void draw(const Canvas& canvas, const std::uint32_t* source, int pitch, bool alpha, const Rect& area)
 {
     const auto part = area.intersection(canvas.clip);
+    // A narrow caret has no complete group of four pixels on any row.
+    if (!alpha && part.width < 4)
+    {
+        for (int y = part.y; y < part.y + part.height; ++y)
+        {
+            const auto* from = source + static_cast<std::ptrdiff_t>(y - area.y) * pitch;
+            auto* line = canvas.row(y);
+            for (int x = part.x; x < part.x + part.width; ++x)
+            {
+                line[x] = from[x - area.x] & 0xffffff;
+            }
+        }
+        return;
+    }
     for (int y = part.y; y < part.y + part.height; ++y)
     {
         const auto* const from = source + static_cast<std::ptrdiff_t>(y - area.y) * pitch;
         auto* const line = canvas.row(y);
         if (!alpha)
         {
-            for (int x = part.x; x < part.x + part.width; ++x)
+            int x = part.x;
+            for (; x <= part.x + part.width - 4; x += 4)
+            {
+                const auto* pixel = from + (x - area.x);
+                const auto a = pixel[0], b = pixel[1], c = pixel[2], d = pixel[3];
+                line[x] = a & 0xffffff;
+                line[x + 1] = b & 0xffffff;
+                line[x + 2] = c & 0xffffff;
+                line[x + 3] = d & 0xffffff;
+            }
+            for (; x < part.x + part.width; ++x)
             {
                 line[x] = from[x - area.x] & 0xffffff;
             }

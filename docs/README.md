@@ -154,6 +154,7 @@ their own scope. Check the implementation before relying on an old limit.
 - [Desktop applications qualification](qualification/DESKTOP_APPS.md)
 - [Desktop file operations at integration](qualification/DESKTOP_APP_FAULTS.md)
 - [Desktop playback](qualification/DESKTOP_AUDIO.md)
+- [Desktop drawing and input costs](qualification/DESKTOP_COST.md)
 - [Desktop idle work in the hosted models](qualification/DESKTOP_IDLE.md)
 - [The desktop session, from power on to shut down](qualification/DESKTOP_SESSION.md)
 - [getty and login on a PTY](qualification/GETTY_LOGIN.md)
