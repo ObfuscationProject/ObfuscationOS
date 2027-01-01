@@ -34,7 +34,8 @@ void gui_pattern_set(gui_pattern* p, const gui_widget* entry, int exact)
 /* Advance only as far as needed, even for a long run of combining marks. */
 static int boundary(const char* text, size_t length, size_t* cursor, size_t at)
 {
-    if (at == length || (unsigned char)text[at] < 0x80)
+    if (at == length
+        || (at && (unsigned char)text[at - 1] < 0x80 && (unsigned char)text[at] < 0x80 && text[at] != '\n'))
     {
         *cursor = at;
         return 1;

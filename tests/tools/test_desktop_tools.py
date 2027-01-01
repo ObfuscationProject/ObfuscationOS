@@ -122,6 +122,10 @@ class FontSetTests(unittest.TestCase):
     def test_code_point_sets(self):
         sets = build_desktop.codepoint_sets()
         latin, cjk = sets["noto-sans"], sets["noto-sans-mono-cjk"]
+        self.assertTrue(set(map(ord, "ΩЖёά\u0301")) <= set(latin))
+        self.assertTrue(set(map(ord, "한ㄱかなカナ╬✓↔")) <= set(cjk))
+        self.assertFalse(set(range(0xAC00, 0xD7A4)) & set(cjk))
+        self.assertTrue({"ljmo", "vjmo", "tjmo"} <= set(build_desktop.FONT_FEATURES["noto-sans-mono-cjk"].split(",")))
         self.assertEqual(len(build_desktop.gb2312_hanzi()), 6763)
         self.assertEqual(len(set(cjk)), len(cjk))
         self.assertTrue({ord("A"), 0xE9, 0x2014} <= set(latin))

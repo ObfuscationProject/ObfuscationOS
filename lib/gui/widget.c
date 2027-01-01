@@ -75,10 +75,7 @@ int gui_set_text(gui_widget* widget, const char* text)
     }
     memmove(widget->text, text, length + 1);
     widget->length = length;
-    if (widget->caret > length)
-    {
-        widget->caret = length;
-    }
+    widget->caret = gui_cluster_floor(widget->text, length, widget->caret);
     widget->marked = 0;
     if (widget->ui)
     {
@@ -939,14 +936,14 @@ static int entry_replace(gui_widget* widget, const char* text, size_t length)
     memcpy(widget->text + from, text, length);
     ++widget->ui->revision;
     widget->length = kept + length;
-    widget->caret = from + length;
+    widget->caret = gui_cluster_ceil(widget->text, widget->length, from + length);
     widget->marked = 0;
     return 0;
 }
 
 /* Moves the caret; with `extend` the selection follows it from where it
  * was, else it ends. */
-void kit_entry_move(gui_widget* widget, size_t caret, int extend)
+static void entry_move(gui_widget* widget, size_t caret, int extend)
 {
     if (extend && !widget->marked)
     {
@@ -1031,24 +1028,25 @@ static int entry_key(gui_widget* widget, const gui_key* key)
             entry_replace(widget, "", 0);
             return 1;
         case GUI_KEY_LEFT:
-            kit_entry_move(
-                widget,
-                from != to && !extend ? from : gui_cluster_previous(widget->text, widget->length, widget->caret),
-                extend
-            );
-            return 1;
         case GUI_KEY_RIGHT:
-            kit_entry_move(
+            entry_move(
                 widget,
-                from != to && !extend ? to : gui_cluster_next(widget->text, widget->length, widget->caret),
+                gui_text_step(
+                    widget->ui->fonts,
+                    widget->text,
+                    widget->length,
+                    widget->caret,
+                    !extend && widget->marked ? widget->mark : widget->caret,
+                    key->sym == GUI_KEY_LEFT ? -1 : 1
+                ),
                 extend
             );
             return 1;
         case GUI_KEY_HOME:
-            kit_entry_move(widget, 0, extend);
+            entry_move(widget, 0, extend);
             return 1;
         case GUI_KEY_END:
-            kit_entry_move(widget, widget->length, extend);
+            entry_move(widget, widget->length, extend);
             return 1;
         case GUI_KEY_ENTER:
             activate(widget->ui, widget, 0);
@@ -1158,7 +1156,7 @@ static int text_change(gui_ui* ui, const gui_text_edit* edit, int reserve_only)
         from = edit->before < widget->caret ? widget->caret - edit->before : 0;
         to = edit->after < widget->length - widget->caret ? widget->caret + edit->after : widget->length;
         from = gui_cluster_floor(widget->text, widget->length, from);
-        to = gui_cluster_floor(widget->text, widget->length, to);
+        to = gui_cluster_ceil(widget->text, widget->length, to);
     }
     else if (!edit->commit_length)
     {

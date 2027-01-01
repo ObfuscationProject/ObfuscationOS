@@ -19,9 +19,8 @@ void gui_preedit_set(gui_preedit* preedit, const gui_text_edit* edit)
     memcpy(preedit->text, edit->preedit, length);
     preedit->text[length] = 0;
     preedit->length = length;
-    const int limit = (int)length;
-    preedit->begin = edit->begin < 0 ? -1 : edit->begin > limit ? limit : edit->begin;
-    preedit->end = edit->end < 0 ? -1 : edit->end > limit ? limit : edit->end;
+    preedit->begin = edit->begin < 0 ? -1 : (int)gui_cluster_floor(preedit->text, length, (size_t)edit->begin);
+    preedit->end = edit->end < 0 ? -1 : (int)gui_cluster_floor(preedit->text, length, (size_t)edit->end);
 }
 
 char* gui_preedit_splice(const gui_preedit* preedit, const char* text, size_t length, size_t caret)

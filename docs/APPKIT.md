@@ -96,7 +96,8 @@ return `EBUSY`. Other views can still change visibility or enabled state.
 A timer can dismiss a toast while the field waits for its commit.
 
 Directional text stays in logical UTF-8 order. AppKit shapes text with
-HarfBuzz. Field arrows move to the next distinct visual caret position.
+HarfBuzz. Fields and the editor share [Unicode grapheme boundaries](DESKTOP_APPS.md#rebuilding-and-checking-grapheme-data).
+Field arrows move to the next distinct visual caret position.
 Shift extends the selection and an unmodified arrow collapses it to the
 endpoint on that side. `AK_RTL` places directional runs from right to left,
 right-aligns text including dialog and toast messages, and mirrors tab,
@@ -104,8 +105,9 @@ tree and pane navigation. A font change within a run preserves its
 direction. For example, `版本3发布` reads left to right under either style.
 Neutrals inherit the current direction and decimal digits stay together,
 including full-width digits. This is a limited single-line model without full
-Unicode bidirectional embedding or isolate resolution. The stock Latin
-and CJK subsets lack many Arabic and Hebrew glyphs. Supply covering faces
+Unicode bidirectional embedding or isolate resolution. Many Arabic and Hebrew
+letters have no glyph in the stock fonts. Each unsupported base displays
+its hexadecimal code in a box. Supply covering faces
 under the same filenames in a custom font directory for those scripts.
 
 ## Services

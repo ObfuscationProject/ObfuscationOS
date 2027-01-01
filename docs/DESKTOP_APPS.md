@@ -74,10 +74,10 @@ The lower-level C11 toolkit remains available in [gui.h](../lib/gui/gui.h).
 | File | Content |
 | --- | --- |
 | `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
-| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, general toolkit widths from libc `wcwidth`. Terminal uses the utf8proc table in `widths.h` |
-| `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
+| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, Unicode 18.0.0 extended grapheme boundaries, general toolkit widths from libc `wcwidth`. Terminal uses the utf8proc table in `widths.h` |
+| `text.c` | font sets with per-grapheme fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `find.c` | shared find bar, literal UTF-8 matching on cluster boundaries, match offsets and navigation |
-| `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
+| `edit.c` | the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text using US or UK ASCII punctuation, with modifiers from `wl_keyboard.modifiers` (XKB default masks) |
 | `appkit.c`, `kit_loop.c`, `kit_files.c` | Views, table and tree navigation, overlay and split controls, timer and worker dispatch, file and settings services |
 | `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (inline on Wayland, a popup on native windows), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
@@ -261,9 +261,65 @@ The CJK subset holds the 6763 hanzi of GB 2312 (both levels), so that every
 character the input method can write is drawn. It also supplies the Greek
 and mathematical symbols in the DEC graphics set. Terminal draws the four
 scan lines and six control pictures missing from the font directly in the
-cell. Each ordinary application reads the two font files once. The content, bold title and status faces share
-those bytes until the window closes. The terminal keeps its monospaced
-content face, and controls that need bold text still use the title face.
+cell. Each ordinary application reads the two font files once. The content,
+bold title and status faces share those bytes until the window closes.
+Terminal looks in the monospaced face
+first and falls back to the shared UI face for missing letters such as
+Greek έ. It fits wide outlines to the column. Controls that need bold
+text still use the title face.
+
+### Pasted text and font budget
+
+Both subsets come from the same OFL-1.1 archives described in
+[decision 0006](decisions/0006-desktop-text-stack.md). The sizes below
+measure the two installed font files. They exclude the renderer, the
+licences and the generated segmentation table.
+
+| Installed file | Previous bytes | Current bytes |
+| --- | ---: | ---: |
+| Noto Sans Regular | 47,788 | 249,352 |
+| Noto Sans Mono CJK SC | 1,852,400 | 2,143,012 |
+| Total | 1,900,188 | 2,392,364 |
+
+The subsets include combining accents, Greek, Cyrillic, kana, box drawing
+and symbols where the source faces have them. HarfBuzz decomposes modern
+Hangul syllables and selects conjoining jamo through the CJK face's
+`ljmo`, `vjmo` and `tjmo` features. The subset omits the 11,172 individual
+syllable outlines. A nominal cmap lookup alone cannot test this path.
+
+Common emoji have original monochrome designs in `lib/gui/pictograms.h`.
+A flag shows its two region letters. A joined sequence uses one picture or
+a hexadecimal code box. Selectors and skin tones stay in copied text.
+Some variants share a picture. Unsupported bases, including most Hebrew
+and Arabic letters, show their hexadecimal scalar in a frame. Fields and
+the editor use the [AppKit directional model](APPKIT.md).
+Selections retain logical UTF-8 order. The model does not implement
+Unicode bidirectional embeddings or isolates. Terminal retains the PTY's
+column order. On long lines the editor computes visual arrow movement
+within a 1024-byte window around the caret.
+
+### Rebuilding and checking grapheme data
+
+The shared decoder implements UAX #29 extended graphemes. Its streaming
+state carries Indic linker context, pictographic joiners and flag parity
+across writes. A backward seek finds a definite break before replaying
+the rules. Width and locale do not decide boundaries.
+
+Use the extracted `ports/utf8proc` 2.12.0 pin as `U` and an existing
+scratch directory as `T`. The generated ranges contain Unicode 18.0.0
+properties. The desktop stages the notice from `ports/utf8proc/LICENSE.md`.
+The comparison checks all four-scalar combinations of 25 representatives
+against utf8proc. The hosted desktop's `unit_tests FONT_DIR --text` also
+checks explicit rule examples, byte offsets, drawing and application edits.
+
+```sh
+nice -n 10 cc -O2 -std=c11 -I"$U" -c "$U/utf8proc.c" -o "$T/utf8proc.o"
+nice -n 10 cc -O2 -std=c11 -I"$U" tools/desktop/grapheme_data.c "$T/utf8proc.o" -o "$T/generate"
+"$T/generate" > "$T/grapheme_data.h"
+cmp "$T/grapheme_data.h" lib/gui/grapheme_data.h
+nice -n 10 cc -O2 -std=c11 -Ilib/gui -I"$U" tests/desktop/grapheme_rules.c lib/gui/utf8.c "$T/utf8proc.o" -o "$T/grapheme_rules"
+"$T/grapheme_rules"
+```
 
 ## Finding text
 
@@ -334,8 +390,10 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   blinking independently.
 - Widths come from the pinned utf8proc port. Run
   `tools/desktop/terminal_widths.c` against that port to regenerate
-  `widths.h`. A cell holds a base plus up to four zero-width marks. A
-  double-width character occupies two cells and wraps whole. The primary
+  `widths.h`. Each leading cell stores up to ten scalars. Longer sequences
+  keep one cursor stop but lose the excess suffix in grid output and Copy.
+  A double-width grapheme occupies two columns and wraps whole, including
+  when a late selector or keycap changes its width. The primary
   screen reflows soft wraps together with up to 256 history rows. Alternate
   screen coordinates stay fixed. The grid is at most 256 by 128 cells.
   Use Shift+PageUp, Shift+PageDown or the wheel for history.

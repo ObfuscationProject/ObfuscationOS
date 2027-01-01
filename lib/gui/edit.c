@@ -1,5 +1,5 @@
 /*
- * okgui text editing helpers (gui.h): cluster and word boundaries over
+ * okgui text editing helpers (gui.h): word boundaries over
  * UTF-8, the shortcuts of the text fields, and the cleaning of pasted text.
  * Pure, so the hosted tests and the reference renderer run the same code.
  */
@@ -7,101 +7,6 @@
 
 #include <stdlib.h>
 #include <string.h>
-
-/* ---- clusters ------------------------------------------------------------ */
-
-static int regional(uint32_t codepoint)
-{
-    return codepoint >= 0x1f1e6u && codepoint <= 0x1f1ffu;
-}
-
-/* Joins the cluster before it: marks, joiners, variation selectors, medial
- * and final jamo (all zero width) and the emoji skin tones. */
-static int extends(uint32_t codepoint)
-{
-    return (codepoint && gui_wcwidth(codepoint) == 0) || (codepoint >= 0x1f3fbu && codepoint <= 0x1f3ffu);
-}
-
-size_t gui_cluster_next(const char* text, size_t length, size_t offset)
-{
-    uint32_t codepoint, next;
-    if (offset >= length)
-    {
-        return length;
-    }
-    offset += gui_utf8_next(text + offset, length - offset, &codepoint);
-    if (codepoint < 0x20u)
-    {
-        return offset; /* a newline or tab takes no mark */
-    }
-    if (regional(codepoint) && offset < length)
-    {
-        size_t used = gui_utf8_next(text + offset, length - offset, &next);
-        if (regional(next))
-        {
-            offset += used; /* a flag is a pair */
-        }
-    }
-    while (offset < length)
-    {
-        size_t used = gui_utf8_next(text + offset, length - offset, &next);
-        if (!extends(next))
-        {
-            break;
-        }
-        offset += used;
-        if (next == 0x200du && offset < length)
-        {
-            /* A joined emoji sequence continues with its next picture. */
-            used = gui_utf8_next(text + offset, length - offset, &next);
-            if (next >= 0x2190u && gui_wcwidth(next) > 0)
-            {
-                offset += used;
-            }
-        }
-    }
-    return offset;
-}
-
-size_t gui_cluster_floor(const char* text, size_t length, size_t offset)
-{
-    if (offset >= length)
-    {
-        return length;
-    }
-    /* An ASCII byte always starts a cluster; without one nearby, start 64
-     * characters back, where the scan has resynchronised by the offset. */
-    size_t start = offset;
-    for (int steps = 0; start > 0 && steps < 64; ++steps)
-    {
-        if ((unsigned char)text[start] < 0x80u)
-        {
-            break;
-        }
-        do
-        {
-            --start;
-        } while (start > 0 && ((unsigned char)text[start] & 0xc0u) == 0x80u);
-    }
-    for (;;)
-    {
-        size_t next = gui_cluster_next(text, length, start);
-        if (next > offset)
-        {
-            return start;
-        }
-        start = next;
-    }
-}
-
-size_t gui_cluster_previous(const char* text, size_t length, size_t offset)
-{
-    if (offset > length)
-    {
-        offset = length;
-    }
-    return offset ? gui_cluster_floor(text, length, offset - 1) : 0;
-}
 
 /* ---- words ---------------------------------------------------------------- */
 

@@ -479,7 +479,7 @@ static void splice(editor* ed, size_t from, size_t to, const char* text, size_t 
     syntax_change(&ed->code, ed->data, ed->length, from, to - from, length);
     ed->indexed = ed->measured = 0;
     /* A drag still held selects from the caret on: the text of its press moved. */
-    ed->caret = ed->press_from = ed->press_to = from + length;
+    ed->caret = ed->press_from = ed->press_to = gui_cluster_ceil(ed->data, ed->length, from + length);
     ed->marked = 0;
     ed->quit_armed = ed->new_armed = 0;
     ed->open_armed[0] = 0;
@@ -618,8 +618,7 @@ static void keep_caret_visible(editor* ed)
     ed->view_start = start;
     if (anchor - start > 1024
         || (anchor - start > 8
-            && gui_text_caret_x(ed->fonts, ed->data + start, anchor - start, anchor - start)
-                   > text->width - 28 - ed->gutter))
+            && gui_text_width(ed->fonts, ed->data + start, anchor - start) > text->width - 28 - ed->gutter))
     {
         size_t at = anchor;
         for (int i = 0; i < 8 && at > start; ++i)
@@ -1065,19 +1064,11 @@ static void edit_range(const editor* ed, const gui_text_edit* edit, size_t* from
     if (edit->before || edit->after)
     {
         *from = gui_cluster_floor(ed->data, ed->length, edit->before < ed->caret ? ed->caret - edit->before : 0);
-        *to = gui_cluster_floor(
+        *to = gui_cluster_ceil(
             ed->data,
             ed->length,
             edit->after < ed->length - ed->caret ? ed->caret + edit->after : ed->length
         );
-        if (*from && pair_at(ed, *from - 1))
-        {
-            --*from;
-        }
-        if (*to && pair_at(ed, *to - 1))
-        {
-            ++*to;
-        }
     }
 }
 
@@ -1499,11 +1490,46 @@ static int apply_key(editor* ed, const gui_key* key)
             );
             break;
         case GUI_KEY_LEFT:
-            move_caret(ed, selected && !extend ? from : previous_boundary(ed, ed->caret), extend);
-            break;
         case GUI_KEY_RIGHT:
-            move_caret(ed, selected && !extend ? to : next_boundary(ed, ed->caret), extend);
+        {
+            int left = key->sym == GUI_KEY_LEFT;
+            size_t start = line_start(ed, ed->caret), end = line_end(ed, ed->caret);
+            /* Limit shaping work on a long line, retaining context on both
+             * sides of the caret and complete clusters at both edges. */
+            if (end - start > 1024)
+            {
+                if (ed->caret - start > 512)
+                {
+                    start = gui_cluster_ceil(ed->data, ed->length, ed->caret - 512);
+                }
+                end = visible_end(ed, start, end);
+            }
+            size_t next;
+            if (selected && !extend && (from < start || to > end))
+            {
+                next = left ? from : to;
+            }
+            else
+            {
+                size_t anchor = selected && !extend ? ed->mark : ed->caret;
+                next = start
+                       + gui_text_step(
+                           ed->fonts,
+                           ed->data + start,
+                           end - start,
+                           ed->caret - start,
+                           anchor - start,
+                           left ? -1 : 1
+                       );
+                if (next == ed->caret && (!selected || extend) && (next == start || next == end))
+                {
+                    int backward = start == end ? left : next == start;
+                    next = backward ? previous_boundary(ed, next) : next_boundary(ed, next);
+                }
+            }
+            move_caret(ed, next, extend);
             break;
+        }
         case GUI_KEY_HOME:
             move_caret(ed, control ? 0 : line_start(ed, ed->caret), extend);
             break;

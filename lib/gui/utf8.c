@@ -1,5 +1,6 @@
 /* okgui UTF-8 and terminal cell widths. */
 #define _XOPEN_SOURCE 700
+#include "grapheme_data.h"
 #include "gui.h"
 
 #include <locale.h>
@@ -165,4 +166,199 @@ int gui_wcwidth(uint32_t codepoint)
     }
 #endif
     return width;
+}
+
+static unsigned properties(uint32_t cp)
+{
+    if (cp >= 32 && cp < 127)
+    {
+        return GCB_OTHER;
+    }
+    if (cp >= 0xac00 && cp <= 0xd7a3)
+    {
+        return (cp - 0xac00) % 28 ? GCB_LVT : GCB_LV;
+    }
+    size_t low = 0, high = sizeof(grapheme_ranges) / sizeof(*grapheme_ranges);
+    while (low + 1 < high)
+    {
+        size_t mid = (low + high) / 2;
+        if (cp < (grapheme_ranges[mid] >> 8))
+        {
+            high = mid;
+        }
+        else
+        {
+            low = mid;
+        }
+    }
+    return grapheme_ranges[low] & 255;
+}
+
+enum
+{
+    PICTURE = 64,
+    STARTED = 128,
+    AFTER_PICTURE = 256,
+    JOIN_PICTURE = 512,
+    AFTER_LINKER = 2048,
+    ODD_FLAG = 4096
+};
+
+int gui_pictographic(uint32_t cp)
+{
+    return (properties(cp) & PICTURE) != 0;
+}
+
+/* UAX #29, extended grapheme clusters. Only GB9c, GB11 and GB12/13
+ * need more context than the immediately preceding scalar. */
+static int joins(unsigned state, unsigned props)
+{
+    unsigned a = state & 15, b = props & 15;
+    if (a == GCB_CR && b == GCB_LF)
+    {
+        return 1;
+    }
+    if ((a >= GCB_CR && a <= GCB_CONTROL) || (b >= GCB_CR && b <= GCB_CONTROL))
+    {
+        return 0;
+    }
+    if (a == GCB_L && (b == GCB_L || b == GCB_V || b == GCB_LV || b == GCB_LVT))
+    {
+        return 1;
+    }
+    if ((a == GCB_LV || a == GCB_V) && (b == GCB_V || b == GCB_T))
+    {
+        return 1;
+    }
+    return ((a == GCB_LVT || a == GCB_T) && b == GCB_T) || b == GCB_EXTEND || b == GCB_ZWJ || b == GCB_SPACINGMARK
+           || a == GCB_PREPEND || ((state & AFTER_LINKER) && ((props >> 4) & 3) == INCB_CONSONANT)
+           || ((state & JOIN_PICTURE) && (props & PICTURE)) || ((state & ODD_FLAG) && b == GCB_REGIONAL_INDICATOR);
+}
+
+int gui_grapheme_feed(uint16_t* state, uint32_t cp)
+{
+    unsigned props = properties(cp), gcb = props & 15, incb = (props >> 4) & 3;
+    int split = !*state || !joins(*state, props);
+    unsigned prev = split ? 0 : *state;
+    unsigned next = STARTED | gcb;
+    if ((props & PICTURE) || (gcb == GCB_EXTEND && (prev & AFTER_PICTURE)))
+    {
+        next |= AFTER_PICTURE;
+    }
+    if (gcb == GCB_ZWJ && (prev & AFTER_PICTURE))
+    {
+        next |= JOIN_PICTURE;
+    }
+    if (incb == INCB_LINKER || (incb == INCB_EXTEND && (prev & AFTER_LINKER)))
+    {
+        next |= AFTER_LINKER;
+    }
+    if (gcb == GCB_REGIONAL_INDICATOR && !(prev & ODD_FLAG))
+    {
+        next |= ODD_FLAG;
+    }
+    *state = (uint16_t)next;
+    return split;
+}
+
+size_t gui_cluster_next(const char* text, size_t length, size_t offset)
+{
+    if (offset >= length)
+    {
+        return length;
+    }
+    if ((unsigned char)text[offset] < 128 && offset + 1 < length && (unsigned char)text[offset + 1] < 128)
+    {
+        return offset + 1 + (text[offset] == '\r' && text[offset + 1] == '\n');
+    }
+    uint16_t state = 0;
+    while (offset < length)
+    {
+        uint32_t cp;
+        size_t used = gui_utf8_next(text + offset, length - offset, &cp);
+        int first = !state;
+        if (gui_grapheme_feed(&state, cp) && !first)
+        {
+            break;
+        }
+        offset += used;
+    }
+    return offset;
+}
+
+/* Reconstruct the same maximal subparts as the forward decoder even when
+ * offset points into a malformed sequence. */
+static size_t scalar_start(const char* text, size_t length, size_t offset, unsigned* props)
+{
+    size_t start = offset;
+    while (start && offset - start < 3 && ((unsigned char)text[start] & 0xc0) == 0x80)
+    {
+        --start;
+    }
+    uint32_t cp;
+    if (start + gui_utf8_next(text + start, length - start, &cp) <= offset)
+    {
+        start = offset;
+        cp = GUI_REPLACEMENT;
+    }
+    *props = properties(cp);
+    return start;
+}
+
+size_t gui_cluster_floor(const char* text, size_t length, size_t offset)
+{
+    if (offset >= length)
+    {
+        return length;
+    }
+    unsigned right;
+    size_t start = scalar_start(text, length, offset, &right);
+    /* Stop at a definite break, then replay with exact context. A fixed
+     * lookbehind can lose a base, a linker or the parity of a flag run. */
+    while (start)
+    {
+        unsigned left;
+        size_t before = scalar_start(text, length, start - 1, &left);
+        unsigned possible = left & 15;
+        if ((left & 15) == GCB_ZWJ)
+        {
+            possible |= JOIN_PICTURE;
+        }
+        if ((left & 15) == GCB_REGIONAL_INDICATOR)
+        {
+            possible |= ODD_FLAG;
+        }
+        if (((left >> 4) & 3) == INCB_LINKER || ((left >> 4) & 3) == INCB_EXTEND)
+        {
+            possible |= AFTER_LINKER;
+        }
+        if (!joins(possible, right))
+        {
+            break;
+        }
+        start = before;
+        right = left;
+    }
+    while (start < offset)
+    {
+        size_t next = gui_cluster_next(text, length, start);
+        if (next > offset)
+        {
+            break;
+        }
+        start = next;
+    }
+    return start;
+}
+
+size_t gui_cluster_previous(const char* text, size_t length, size_t offset)
+{
+    offset = offset > length ? length : offset;
+    return offset ? gui_cluster_floor(text, length, offset - 1) : 0;
+}
+
+size_t gui_cluster_ceil(const char* text, size_t length, size_t offset)
+{
+    size_t start = gui_cluster_floor(text, length, offset);
+    return start < offset ? gui_cluster_next(text, length, start) : start;
 }

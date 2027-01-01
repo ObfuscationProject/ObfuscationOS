@@ -974,11 +974,6 @@ void kit_key(ak_app* app, const gui_key* k)
     {
         branch_key(v, step > 0);
     }
-    else if (v && v->kind == AK_FIELD && step)
-    {
-        int extend = !!(k->mods & GUI_MOD_SHIFT);
-        kit_entry_move(v->w, kit_text_step(v->w, visual, extend), extend);
-    }
     else
     {
         gui_ui_key(ui, k);

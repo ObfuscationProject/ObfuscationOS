@@ -217,6 +217,15 @@ static void transfers(void)
     intact(other);
     assert(!stat(name, &mode) && !mode.st_size);
     assert(!unlink(name) && !unlink(other));
+    /* The suffix budget ends after the base but before its accent. */
+    memset(name, 'a', 246);
+    strcpy(name + 246, "e\u0301.txt");
+    memcpy(other, name, 246);
+    strcpy(other + 246, " (2).txt");
+    make(name);
+    assert(!files_transfer(&task, &src, name, 0));
+    intact(other);
+    assert(!unlink(name) && !unlink(other));
     task = (file_task){.replace = 1};
     assert(!truncate("target", 0) && !files_transfer(&task, &src, "target", 0));
     intact("target");

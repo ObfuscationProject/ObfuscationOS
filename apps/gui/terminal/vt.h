@@ -16,7 +16,8 @@
 #define VT_MAX_COLS 256
 #define VT_MAX_ROWS 128
 #define VT_SCROLLBACK 256
-#define VT_MARKS 4
+/* Bounded grid storage includes ten-scalar family and couple sequences. */
+#define VT_MARKS 9
 #define VT_CELL_BYTES (4 * (1 + VT_MARKS))
 #define VT_ROW_BYTES (VT_MAX_COLS * VT_CELL_BYTES + 1)
 #define VT_DEFAULT 256u
@@ -47,6 +48,7 @@ typedef struct vt_cell
 {
     uint32_t codepoint, marks[VT_MARKS];
     uint32_t fg, bg, link;
+    uint16_t grapheme;
     uint8_t width, attrs, underline, reserved;
 } vt_cell;
 
@@ -104,6 +106,7 @@ typedef struct vt
 int vt_init(vt* term, int cols, int rows);
 void vt_free(vt* term);
 int vt_width(uint32_t codepoint);
+int vt_cluster_width(const char* text, size_t length);
 int vt_resize(vt* term, int cols, int rows);
 const char* vt_link(const vt* term, const vt_cell* cell);
 size_t vt_mouse(const vt* term, int col, int row, int button, int motion, int release, unsigned mods, char out[40]);
@@ -116,7 +119,7 @@ const vt_cell* vt_view_cell(const vt* term, int view, int row, int col);
  * first one that scrolled off the primary screen; row 0 of the screen is line
  * history_total, so a line keeps its number while it scrolls. */
 const vt_cell* vt_line(const vt* term, long long line);
-/* One leading cell with its zero-width suffix, without a terminator. */
+/* One leading cell with its grapheme suffix, without a terminator. */
 size_t vt_cell_text(const vt_cell* cell, char out[VT_CELL_BYTES]);
 /* One row as UTF-8 (continuation cells skipped, trailing blanks trimmed);
  * returns its length. `wide` receives the columns of double-width cells

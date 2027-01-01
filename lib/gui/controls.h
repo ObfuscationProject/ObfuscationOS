@@ -8,7 +8,6 @@ gui_widget* kit_control(gui_ui* ui, int kind, ak_rect r, const char* text, gui_a
 void kit_background(gui_ui* ui, gui_canvas* canvas, int width, int height);
 int kit_visible_rows(const gui_widget* widget);
 int kit_row_at(const gui_widget* widget, int x, int y);
-void kit_entry_move(gui_widget* widget, size_t caret, int extend);
 
 static inline void kit_frame(gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* status)
 {

@@ -476,8 +476,15 @@ static void delete_chars(vt* term, int count)
 {
     vt_cell* line = row_of(term, term->y);
     count = clamp(count, 1, term->cols - term->x);
-    break_wide(term, line, term->x);
-    break_wide(term, line, term->x + count - 1);
+    if (term->x && !line[term->x].width)
+    {
+        --term->x;
+        ++count;
+    }
+    if (term->x + count < term->cols && !line[term->x + count].width)
+    {
+        ++count;
+    }
     line[term->cols - 1].attrs &= (uint8_t)~(VT_WRAPPED | VT_WRAP_PAD);
     memmove(line + term->x, line + term->x + count, (size_t)(term->cols - term->x - count) * sizeof(vt_cell));
     for (int col = term->cols - count; col < term->cols; ++col)
@@ -488,6 +495,10 @@ static void delete_chars(vt* term, int count)
 
 int vt_width(uint32_t c)
 {
+    if (c >= 0x1f1e6 && c <= 0x1f1ff)
+    {
+        return 2;
+    }
     if (c >= 32 && c < 127)
     {
         return 1;
@@ -512,6 +523,113 @@ int vt_width(uint32_t c)
     return 1;
 }
 
+static int widens(uint32_t base, uint32_t suffix)
+{
+    return (suffix == 0xfe0f && gui_pictographic(base))
+           || (suffix == 0x20e3 && (base == '#' || base == '*' || (base >= '0' && base <= '9')))
+           || vt_width(suffix) == 2;
+}
+
+int vt_cluster_width(const char* text, size_t length)
+{
+    uint32_t base;
+    size_t at = gui_utf8_next(text, length, &base);
+    int width = vt_width(base);
+    while (at < length)
+    {
+        uint32_t cp;
+        at += gui_utf8_next(text + at, length - at, &cp);
+        if (widens(base, cp))
+        {
+            return 2;
+        }
+    }
+    return width;
+}
+
+static void advance(vt* term, int width)
+{
+    term->x += width;
+    if (term->x >= term->cols)
+    {
+        term->x = term->cols - 1;
+        term->printed_edge = 1;
+        term->wrap_pending = term->autowrap;
+    }
+}
+
+/* A selector can arrive after a narrow base in the last column. Move
+ * the entire cell, including its original attributes, before reflow. */
+static void widen(vt* term, vt_cell* cell)
+{
+    vt_cell value = *cell;
+    if (term->wrap_pending)
+    {
+        *cell = blank(term);
+        cell->attrs = VT_WRAPPED | VT_WRAP_PAD;
+        term->x = 0;
+        linefeed(term);
+        cell = row_of(term, term->y);
+        break_wide(term, cell, 0);
+        ++term->x;
+    }
+    if (term->insert_mode)
+    {
+        insert_blanks(term, 1);
+    }
+    break_wide(term, row_of(term, term->y), term->x);
+    value.width = 2;
+    *cell = value;
+    cell[1] = (vt_cell){
+        .fg = value.fg,
+        .bg = value.bg,
+        .link = value.link,
+        .attrs = value.attrs,
+        .underline = value.underline
+    };
+    advance(term, 1);
+}
+
+static int append_suffix(vt* term, uint32_t cp)
+{
+    /* A pending wrap still belongs to the last glyph on this row. */
+    const int edge = term->wrap_pending || term->printed_edge;
+    int col = edge ? term->x : term->x - 1;
+    if (col < 0)
+    {
+        return 0;
+    }
+    vt_cell* cell = row_of(term, term->y) + col;
+    if (!cell->width && col)
+    {
+        --cell;
+    }
+    uint16_t state = cell->grapheme;
+    if (gui_grapheme_feed(&state, cp))
+    {
+        return 0;
+    }
+    cell->grapheme = state;
+    for (int i = 0; i < VT_MARKS; ++i)
+    {
+        if (!cell->marks[i])
+        {
+            cell->marks[i] = cp;
+            break;
+        }
+    }
+    if (cell->codepoint == term->last_printed)
+    {
+        memcpy(term->last_marks, cell->marks, sizeof(cell->marks));
+    }
+    /* Without autowrap the last column has no room for the second half. */
+    if (cell->width == 1 && term->cols > 1 && (!edge || term->wrap_pending) && widens(cell->codepoint, cp))
+    {
+        widen(term, cell);
+    }
+    return 1;
+}
+
 static void print(vt* term, uint32_t codepoint, int repeat)
 {
     int set = repeat ? 0 : term->graphics[term->single_shift ? term->single_shift : term->charset];
@@ -531,31 +649,13 @@ static void print(vt* term, uint32_t codepoint, int repeat)
                                             U'┴', U'┬', U'│', U'≤', U'≥', U'π', U'≠', U'£', U'·'};
         codepoint = graphics[codepoint - 96];
     }
+    if (append_suffix(term, codepoint))
+    {
+        return;
+    }
     int width = vt_width(codepoint);
     if (width <= 0)
     {
-        /* A pending wrap still belongs to the last glyph on this row. */
-        int col = term->wrap_pending || term->printed_edge ? term->x : term->x - 1;
-        if (width == 0 && col >= 0)
-        {
-            vt_cell* cell = row_of(term, term->y) + col;
-            if (!cell->width && col > 0)
-            {
-                --cell;
-            }
-            for (int i = 0; i < VT_MARKS; ++i)
-            {
-                if (!cell->marks[i])
-                {
-                    cell->marks[i] = codepoint;
-                    if (cell->codepoint == term->last_printed)
-                    {
-                        memcpy(term->last_marks, cell->marks, sizeof(cell->marks));
-                    }
-                    break;
-                }
-            }
-        }
         return;
     }
     if (term->wrap_pending && term->autowrap)
@@ -595,30 +695,21 @@ static void print(vt* term, uint32_t codepoint, int repeat)
         .underline = term->underline,
         .link = term->link
     };
-    if (repeat)
-    {
-        memcpy(cell.marks, term->last_marks, sizeof(cell.marks));
-    }
-    else
+    if (!repeat)
     {
         memset(term->last_marks, 0, sizeof(term->last_marks));
     }
+    gui_grapheme_feed(&cell.grapheme, codepoint);
     line[term->x] = cell;
     if (width == 2)
     {
-        memset(cell.marks, 0, sizeof(cell.marks));
+        cell.grapheme = 0;
         cell.codepoint = 0;
         cell.width = 0;
         line[term->x + 1] = cell;
     }
     term->last_printed = codepoint;
-    term->x += width;
-    if (term->x >= term->cols)
-    {
-        term->x = term->cols - 1;
-        term->printed_edge = 1;
-        term->wrap_pending = term->autowrap;
-    }
+    advance(term, width);
 }
 
 static void save_cursor(vt* term)
@@ -1062,9 +1153,17 @@ static void csi_dispatch(vt* term, char final)
         case 'C':
         case 'a':
             move_to(term, term->x + n, term->y);
+            if (!row_of(term, term->y)[term->x].width && term->x + 1 < term->cols)
+            {
+                ++term->x;
+            }
             break;
         case 'D':
             move_to(term, term->x - n, term->y);
+            if (term->x && !row_of(term, term->y)[term->x].width)
+            {
+                --term->x;
+            }
             break;
         case 'E':
             vertical(term, 0, n);
@@ -1155,11 +1254,19 @@ static void csi_dispatch(vt* term, char final)
             term->printed_edge = term->wrap_pending = 0;
             break;
         case 'b':
+        {
+            uint32_t marks[VT_MARKS];
+            memcpy(marks, term->last_marks, sizeof(marks));
             for (int step = 0; step < n && step < VT_REPEAT_LIMIT && term->last_printed; ++step)
             {
                 print(term, term->last_printed, 1);
+                for (int i = 0; i < VT_MARKS && marks[i]; ++i)
+                {
+                    append_suffix(term, marks[i]);
+                }
             }
             break;
+        }
         case 'd':
             move_to(term, term->x, n - 1 + (term->origin ? term->top : 0));
             break;
@@ -1444,6 +1551,10 @@ static void control(vt* term, uint32_t c)
             if (term->x > 0)
             {
                 --term->x;
+                if (term->x && !row_of(term, term->y)[term->x].width)
+                {
+                    --term->x;
+                }
             }
             term->printed_edge = term->wrap_pending = 0;
             break;
@@ -1687,9 +1798,12 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
             case GROUND:
             {
                 /* A plain run cannot split a wide cell or cross a pending
-                 * wrap. Leave both boundaries to the general printer. */
+                 * wrap, and a prefix before it would take its first letter.
+                 * Leave these boundaries to the general printer. */
+                const int set = term->graphics[term->charset];
                 if (byte >= 32 && byte < 127 && !term->utf8.need && !term->insert_mode && !term->wrap_pending
-                    && !term->graphics[term->charset] && term->x < term->cols - 1)
+                    && !term->single_shift && (!set || set == 'B') && term->x < term->cols - 1
+                    && (!term->x || row_of(term, term->y)[term->x - 1].codepoint < 0x300))
                 {
                     vt_cell* line = row_of(term, term->y);
                     vt_cell cell = {
@@ -1700,6 +1814,7 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
                         .underline = term->underline,
                         .link = term->link
                     };
+                    gui_grapheme_feed(&cell.grapheme, byte);
                     int x = term->x;
                     size_t next = index;
                     while (x < term->cols - 1 && line[x].width == 1 && next < length && data[next] >= 32
@@ -1712,6 +1827,7 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
                     {
                         term->x = x;
                         term->last_printed = cell.codepoint;
+                        memset(term->last_marks, 0, sizeof(term->last_marks));
                         term->bytes += next - index - 1;
                         index = next - 1;
                         break;

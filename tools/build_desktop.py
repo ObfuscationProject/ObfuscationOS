@@ -82,7 +82,7 @@ REPAINT_WRAPS = ("open", "opendir", "unlink", "rmdir", "mkdir", "rename", "kill"
                  "time", "gui_font_data_load", "sc_start", "sc_read", "sc_stop")
 # Layout features kept in the CJK subset: composition and positioning only
 # (no vertical, localized or alternate forms).
-FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
+FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk,ljmo,vjmo,tjmo"}
 FONT_FILES = {"noto-sans": "NotoSans-Regular-subset.ttf", "noto-sans-mono-cjk": "NotoSansMonoCJKsc-subset.otf"}
 
 HARFBUZZ = ["src/harfbuzz.cc"]
@@ -166,7 +166,7 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [*startup_flags.INPUTS, ROOT / "apps/gui/media.h", ROOT / "apps/gui/desktop/media_actions.h", ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
+HEADERS = [*startup_flags.INPUTS, ROOT / "lib/gui/grapheme_data.h", ROOT / "lib/gui/pictograms.h", ROOT / "apps/gui/media.h", ROOT / "apps/gui/desktop/media_actions.h", ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
            ROOT / "lib/gui/kit_internal.h", ROOT / "apps/about/content.h",
            ROOT / "apps/time/zone.h", ROOT / "apps/time/zone_read.h", ROOT / "apps/gui/local_clock.h", ROOT / "lib/gui/seat_options.h", ROOT / "lib/gui/notify.h", ROOT / "apps/gui/control.h",
            ROOT / "apps/gui/desktop/inbox.h", ROOT / "apps/gui/desktop/notification_service.h",
@@ -231,12 +231,14 @@ def codepoint_sets() -> dict[str, list[int]]:
                    (0x2122, 0x2122), (0x2190, 0x2193), (0x2212, 0x2212))
     # Every character of the display-name registry is covered too.
     registry = [ord(c) for c in NAMES.read_text(encoding="utf-8") if ord(c) >= 0x2E80]
-    # The terminal paints DEC scan lines and control pictures absent from the face.
-    graphics = [ord(c) for c in "≤≥π≠"]
-    cjk = sorted(set(latin + graphics + ranges((0x2500, 0x259F), (0x25A0, 0x25FF), (0x3000, 0x303F),
-                                               (0x3040, 0x309F), (0x30A0, 0x30FF), (0xFF00, 0xFFEF))
+    # HarfBuzz can decompose every modern Hangul syllable when the font has
+    # conjoining jamo and the three positional features in FONT_FEATURES.
+    common = ranges((0x300, 0x52F), (0x1E00, 0x1FFF), (0x2000, 0x27BF))
+    ui = sorted(set(latin + common))
+    cjk = sorted(set(ui + ranges((0x1100, 0x11FF), (0x3000, 0x30FF), (0x3130, 0x318F),
+                                 (0x31F0, 0x31FF), (0xFF00, 0xFFEF))
                      + gb2312_hanzi() + registry))
-    return {"noto-sans": latin, "noto-sans-mono-cjk": cjk}
+    return {"noto-sans": ui, "noto-sans-mono-cjk": cjk}
 
 
 def descriptors() -> dict[str, dict]:
@@ -481,7 +483,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         programs["archive_tests"] = builder.link("archive_tests", codecs, [], system)
         operations = builder.objects("files-operations", [ROOT / "tests/desktop/files_operations_tests.c",
                                                           ROOT / "apps/gui/files/operations.c"], app_flags)
-        programs["files_operations_tests"] = builder.link("files_operations_tests", operations + codecs[1:], [],
+        programs["files_operations_tests"] = builder.link("files_operations_tests", operations + codecs[1:], toolkit,
             [*system, "-Wl,--wrap=syscall,--wrap=fsync,--wrap=statvfs,--wrap=write,--wrap=geteuid,--wrap=unlinkat,--wrap=fchown"])
         viewer_test = builder.objects("viewer-tests", [ROOT / "tests/desktop/viewer_tests.c"], app_flags)
         programs["viewer_tests"] = builder.link("viewer_tests", viewer_test + viewer_core, toolkit, system)

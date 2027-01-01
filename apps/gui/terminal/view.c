@@ -78,11 +78,11 @@ static void draw_preedit(const term_view* view, const vt* term, gui_canvas* canv
 {
     const gui_preedit* preedit = view->preedit;
     int total = 0;
-    uint32_t codepoint;
     for (size_t at = 0; at < preedit->length;)
     {
-        at += gui_utf8_next(preedit->text + at, preedit->length - at, &codepoint);
-        int width = vt_width(codepoint);
+        size_t start = at;
+        at = gui_cluster_next(preedit->text, preedit->length, at);
+        int width = vt_cluster_width(preedit->text + start, at - start);
         total += width > 0 ? width : 0;
     }
     int col = term->x + total < view->cols ? term->x : view->cols - 1 - total;
@@ -97,8 +97,9 @@ static void draw_preedit(const term_view* view, const vt* term, gui_canvas* canv
         {
             break;
         }
-        at += gui_utf8_next(preedit->text + at, preedit->length - at, &codepoint);
-        int width = vt_width(codepoint);
+        size_t start = at;
+        at = gui_cluster_next(preedit->text, preedit->length, at);
+        int width = vt_cluster_width(preedit->text + start, at - start);
         if (width <= 0)
         {
             continue;
@@ -109,7 +110,7 @@ static void draw_preedit(const term_view* view, const vt* term, gui_canvas* canv
             /* The caret before it keeps its two pixels. */
             int caret = preedit->begin >= 0 && x > origin_x ? 2 : 0;
             gui_fill(canvas, x + caret, y, wide - caret, view->cell_height, DEFAULT_BG);
-            gui_draw_codepoint(canvas, view->mono, x, y + view->ascent, wide, codepoint, DEFAULT_FG);
+            gui_draw_text(canvas, view->mono, x, y + view->ascent, preedit->text + start, at - start, DEFAULT_FG);
             gui_fill(canvas, x, y + view->cell_height - 1, wide, 1, DEFAULT_FG);
         }
         col += width;

@@ -538,7 +538,8 @@ static size_t fit(gui_fontset* fonts, const char* text)
     for (size_t at = 0; at < length;)
     {
         uint32_t codepoint;
-        size_t next = at + gui_utf8_next(text + at, length - at, &codepoint);
+        gui_utf8_next(text + at, length - at, &codepoint);
+        size_t next = gui_cluster_next(text, length, at);
         if (gui_text_width(fonts, text, next) > NOTICE_TEXT)
         {
             return best ? best : at ? at : next;

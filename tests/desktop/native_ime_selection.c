@@ -21,6 +21,12 @@ static void* history_allocation(size_t n)
 
 #include <assert.h>
 
+size_t gui_text_step(gui_fontset* fonts, const char* text, size_t length, size_t caret, size_t anchor, int step)
+{
+    (void)fonts, (void)text, (void)length, (void)caret, (void)anchor, (void)step;
+    abort();
+}
+
 int gui_fontset_line_height(const gui_fontset* fonts)
 {
     (void)fonts;
@@ -42,6 +48,12 @@ size_t gui_text_offset_at(gui_fontset* fonts, const char* text, size_t length, i
 void gui_document_close(gui_document* doc)
 {
     assert(!doc);
+}
+
+int gui_text_width(gui_fontset* fonts, const char* text, size_t length)
+{
+    (void)fonts, (void)text;
+    return (int)length;
 }
 
 static unsigned measures;
