@@ -54,7 +54,7 @@ struct gui_font
 struct text_run
 {
     size_t length;
-    int bidi, rtl;
+    int rtl;
     gui_shaped shape;
     char text[RUN_LIMIT];
     gui_glyph glyphs[];
@@ -1011,8 +1011,7 @@ static const gui_shaped* layout(gui_fontset* fonts, const char* text, size_t len
     }
     unsigned slot = gui_fnv1a(text, length) % RUN_SLOTS;
     struct text_run* run = fonts->runs[slot];
-    if (run && run->length == length && run->bidi == fonts->bidi && run->rtl == fonts->rtl
-        && !memcmp(run->text, text, length))
+    if (run && run->length == length && run->rtl == fonts->rtl && !memcmp(run->text, text, length))
     {
         return &run->shape;
     }
@@ -1029,7 +1028,6 @@ static const gui_shaped* layout(gui_fontset* fonts, const char* text, size_t len
     if (next)
     {
         next->length = length;
-        next->bidi = fonts->bidi;
         next->rtl = fonts->rtl;
         memcpy(next->text, text, length);
         memcpy(next->glyphs, scratch->glyphs, bytes);
@@ -1168,10 +1166,6 @@ int gui_draw_text(
 int gui_text_caret_x(gui_fontset* fonts, const char* utf8, size_t length, size_t offset)
 {
     gui_shaped shaped = {0};
-    if (!fonts->bidi && offset >= length)
-    {
-        return gui_text_width(fonts, utf8, length);
-    }
     const gui_shaped* run = layout(fonts, utf8, length, &shaped);
     int x = run ? caret_x(run, gui_cluster_floor(utf8, length, offset)) : 0;
     gui_shaped_free(&shaped);

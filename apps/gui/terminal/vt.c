@@ -563,10 +563,14 @@ static void widen(vt* term, vt_cell* cell)
         term->x = 0;
         linefeed(term);
         cell = row_of(term, term->y);
+        if (term->insert_mode)
+        {
+            insert_blanks(term, 2);
+        }
         break_wide(term, cell, 0);
         ++term->x;
     }
-    if (term->insert_mode)
+    else if (term->insert_mode)
     {
         insert_blanks(term, 1);
     }
@@ -623,7 +627,8 @@ static int append_suffix(vt* term, uint32_t cp)
     return 1;
 }
 
-static void print(vt* term, uint32_t codepoint, int repeat)
+/* Returns whether the code point took a cell of its own. */
+static int print(vt* term, uint32_t codepoint, int repeat)
 {
     int set = repeat ? 0 : term->graphics[term->single_shift ? term->single_shift : term->charset];
     term->single_shift = 0;
@@ -642,14 +647,15 @@ static void print(vt* term, uint32_t codepoint, int repeat)
                                             U'┴', U'┬', U'│', U'≤', U'≥', U'π', U'≠', U'£', U'·'};
         codepoint = graphics[codepoint - 96];
     }
-    if (append_suffix(term, codepoint))
+    /* A repeated glyph is a new one, even where the two would join. */
+    if (!repeat && append_suffix(term, codepoint))
     {
-        return;
+        return 0;
     }
     int width = vt_width(codepoint);
     if (width <= 0)
     {
-        return;
+        return 0;
     }
     if (term->wrap_pending && term->autowrap)
     {
@@ -662,7 +668,7 @@ static void print(vt* term, uint32_t codepoint, int repeat)
     {
         if (!term->autowrap)
         {
-            return;
+            return 0;
         }
         clear_cells(term, term->y, term->x, term->cols);
         row_of(term, term->y)[term->cols - 1].attrs = VT_WRAPPED | VT_WRAP_PAD;
@@ -703,6 +709,7 @@ static void print(vt* term, uint32_t codepoint, int repeat)
     }
     term->last_printed = codepoint;
     advance(term, width);
+    return 1;
 }
 
 static void save_cursor(vt* term)
@@ -1146,10 +1153,6 @@ static void csi_dispatch(vt* term, char final)
         case 'C':
         case 'a':
             move_to(term, term->x + n, term->y);
-            if (!row_of(term, term->y)[term->x].width && term->x + 1 < term->cols)
-            {
-                ++term->x;
-            }
             break;
         case 'D':
             move_to(term, term->x - n, term->y);
@@ -1248,8 +1251,8 @@ static void csi_dispatch(vt* term, char final)
             memcpy(marks, term->last_marks, sizeof(marks));
             for (int step = 0; step < n && step < VT_REPEAT_LIMIT && term->last_printed; ++step)
             {
-                print(term, term->last_printed, 1);
-                for (int i = 0; i < VT_MARKS && marks[i]; ++i)
+                int printed = print(term, term->last_printed, 1);
+                for (int i = 0; printed && i < VT_MARKS && marks[i]; ++i)
                 {
                     append_suffix(term, marks[i]);
                 }

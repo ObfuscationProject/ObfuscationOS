@@ -129,34 +129,51 @@ static void rendition(void)
     /* Programs count columns. A step back never skips half of a glyph. */
     feed(&t, "a界b\b\b");
     assert(t.x == 2);
-        feed(&t, CSI "D" CSI "D");
-        assert(!t.x);
-        static const char* erases[] =
-            {CSI "2J", CSI "2K", CSI "X", CSI "P", CSI "@", CSI "4M", CSI "L", CSI "T", CSI "4S"};
-        for (size_t i = 0; i < sizeof(erases) / sizeof(*erases); ++i)
-        {
-            feed(&t, "\033c" CSI "1;7;31;48:2::1:2:3m界\r");
-            feed(&t, erases[i]);
-            const vt_cell* blank = t.screen;
-            assert(blank->width == 1 && blank->codepoint == ' ' && blank->bg == (VT_DIRECT | 0x010203));
-            assert(!blank->attrs && !blank->link && !blank->marks[0]);
-        }
-        feed(&t, "\033c" CSI "31;mA" CSI "38;5;255;48;5;0;4:5;3;9mB" CSI "4:0;23;29;39;49mC");
-        assert(t.screen[0].fg == VT_DEFAULT && t.screen[1].fg == 255 && !t.screen[1].bg);
-        assert(t.screen[1].underline == 5 && t.screen[1].attrs == (VT_ITALIC | VT_STRIKE | VT_UNDERLINE));
-        assert(!t.screen[2].attrs && t.screen[2].fg == VT_DEFAULT && t.screen[2].bg == VT_DEFAULT);
-        for (int i = 0; i <= 6; ++i)
-        {
-            char seq[] = CSI "0 q";
-            seq[2] = (char)('0' + i);
-            feed(&t, seq);
-            assert(t.cursor_shape == i);
-        }
-        feed(&t, CSI "7 q" CSI "?25l");
-        assert(!t.cursor_visible && t.cursor_shape == 6);
-        feed(&t, CSI "4h" CSI "?1;6h" CSI "!p");
-        assert(t.cursor_visible && !t.insert_mode && !t.origin && !t.app_cursor);
-        vt_free(&t);
+    feed(&t, CSI "D" CSI "D");
+    assert(!t.x);
+    feed(&t, CSI "C");
+    assert(t.x == 1);
+    /* Two repeated letters stay two cells, although the pair is a flag. */
+    feed(
+        &t,
+        "\033c"
+        "🇯" CSI "b"
+    );
+    assert(t.x == 4 && t.screen[2].codepoint == 0x1f1ef && !t.screen[0].marks[0]);
+    /* A heart that grows in the last column moves down and pushes the row. */
+    feed(
+        &t,
+        "\033c\nxy" CSI "4h" CSI "1;8H"
+        "❤\xef\xb8\x8f"
+    );
+    assert(
+        t.y == 1 && t.x == 2 && t.screen[8].width == 2 && t.screen[10].codepoint == 'x' && t.screen[11].codepoint == 'y'
+    );
+    static const char* erases[] = {CSI "2J", CSI "2K", CSI "X", CSI "P", CSI "@", CSI "4M", CSI "L", CSI "T", CSI "4S"};
+    for (size_t i = 0; i < sizeof(erases) / sizeof(*erases); ++i)
+    {
+        feed(&t, "\033c" CSI "1;7;31;48:2::1:2:3m界\r");
+        feed(&t, erases[i]);
+        const vt_cell* blank = t.screen;
+        assert(blank->width == 1 && blank->codepoint == ' ' && blank->bg == (VT_DIRECT | 0x010203));
+        assert(!blank->attrs && !blank->link && !blank->marks[0]);
+    }
+    feed(&t, "\033c" CSI "31;mA" CSI "38;5;255;48;5;0;4:5;3;9mB" CSI "4:0;23;29;39;49mC");
+    assert(t.screen[0].fg == VT_DEFAULT && t.screen[1].fg == 255 && !t.screen[1].bg);
+    assert(t.screen[1].underline == 5 && t.screen[1].attrs == (VT_ITALIC | VT_STRIKE | VT_UNDERLINE));
+    assert(!t.screen[2].attrs && t.screen[2].fg == VT_DEFAULT && t.screen[2].bg == VT_DEFAULT);
+    for (int i = 0; i <= 6; ++i)
+    {
+        char seq[] = CSI "0 q";
+        seq[2] = (char)('0' + i);
+        feed(&t, seq);
+        assert(t.cursor_shape == i);
+    }
+    feed(&t, CSI "7 q" CSI "?25l");
+    assert(!t.cursor_visible && t.cursor_shape == 6);
+    feed(&t, CSI "4h" CSI "?1;6h" CSI "!p");
+    assert(t.cursor_visible && !t.insert_mode && !t.origin && !t.app_cursor);
+    vt_free(&t);
 }
 
 static void input(void)
