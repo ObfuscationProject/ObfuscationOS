@@ -119,7 +119,14 @@ static int clocks(void)
     int failed = 0;
     const clockid_t ids[] = {CLOCK_MONOTONIC, CLOCK_REALTIME, CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
     void* image = dlopen("linux-vdso.so.1", RTLD_NOW | RTLD_NOLOAD);
-    int (*vdso)(clockid_t, struct timespec*) = image ? dlvsym(image, "__vdso_clock_gettime", "LINUX_2.6") : NULL;
+#if defined(__aarch64__)
+    const char *symbol = "__kernel_clock_gettime", *version = "LINUX_2.6.39";
+#elif defined(__riscv)
+    const char *symbol = "__vdso_clock_gettime", *version = "LINUX_4.15";
+#else
+    const char *symbol = "__vdso_clock_gettime", *version = "LINUX_2.6";
+#endif
+    int (*vdso)(clockid_t, struct timespec*) = image ? dlvsym(image, symbol, version) : NULL;
     for (size_t i = 0; i < sizeof ids / sizeof *ids; ++i)
     {
         int wrapped = clock_gettime(ids[i], &ts) ? -errno : 0;
@@ -144,7 +151,7 @@ static int terminal(void)
     struct termios state;
     unsigned int buffer[11];
     int legacy = ioctl(1, TCGETS, buffer) ? -errno : 0;
-    // TCGETS2 on x86-64 encodes the 44-byte kernel record size.
+    // TCGETS2 encodes the 44-byte kernel record size.
     int extended = ioctl(1, 0x802c542aUL, buffer) ? -errno : 0;
     int attr = tcgetattr(1, &state) ? -errno : 0;
     int tty = isatty(1);

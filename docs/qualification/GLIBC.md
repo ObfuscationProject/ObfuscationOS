@@ -1,4 +1,174 @@
-# GNU libc 2.44 on x86_64
+# GNU libc 2.44 guest qualification
+
+## Cross builds and the release gate
+
+All four producers use the same SHA-256 pin and stock glibc. The Linux
+cross packages were unpacked under `CROSS_ROOT` on x86_64, with
+`usr/bin`, `usr/lib/x86_64-linux-gnu`, `usr/lib/gcc-cross` and
+`usr/TRIPLE-linux-gnu/{include,lib}`. They supplied GCC/G++ 13.3.0,
+Linux 6.8 UAPI, binutils, libgcc, libgcc_eh and static libstdc++.
+For i386 use i686. The Ubuntu compiler defaults to CET, which glibc
+rejects for this ABI. Configure uses `--disable-cet` and CFLAGS includes
+`-fcf-protection=none`. For cross builds install QEMU user emulators
+on PATH for target localedef. The system emulator comes from the
+matching SysToolchain directory.
+
+| Profile | GNU triple | SysToolchain | QEMU suffix | Interpreter |
+| --- | --- | --- | --- | --- |
+| aarch64 | aarch64-linux-gnu | aarch64-elf | aarch64 | /lib/ld-linux-aarch64.so.1 |
+| i386 | i686-linux-gnu | i386-elf | i386 | /lib/ld-linux.so.2 |
+| rv64 | riscv64-linux-gnu | riscv64-elf | riscv64 | /lib/ld-linux-riscv64-lp64d.so.1 |
+| x86_64 | x86_64-linux-gnu | x86_64-elf | x86_64 | /lib64/ld-linux-x86-64.so.2 |
+
+Set `arch`, `triple` (the SysToolchain column), `qemu_suffix`, `mode`,
+`cpus`, `SDK`, `TC` (the directory containing the target bin directory),
+`archive` and `CROSS_ROOT`. The example uses Bash and a fresh output
+directory. Use `cpus=1` for the three cross profiles. For x86_64 run with
+one and two CPUs in release and two in debug. Reuse the runtime and pin
+when changing mode or processor count.
+
+```sh
+export PYTHONDONTWRITEBYTECODE=1
+work="$PWD/.codex-tmp/gnu-$arch"
+mkdir -p "$work/tmp"
+export TMPDIR="$work/tmp"
+cross=()
+if [ "$arch" != x86_64 ]; then cross=(--cross-root "$CROSS_ROOT"); fi
+nice -n 10 python3 -B tools/build_glibc.py --arch "$arch" --jobs 2 "${cross[@]}" \
+    --archive "$archive" --out "$work/runtime"
+pin=$(sha256sum "$work/runtime/manifest.json" | cut -d' ' -f1)
+python3 -B tools/kernel_sdk.py validate --sdk "$SDK" --arch "$arch" --mode "$mode" \
+    --compiler "$TC/bin/$triple-g++" --require-fat-filesystem
+nice -n 10 xmake f -P . -c -y -a "$arch" -m "$mode" --systoolchain_dir="$TC" \
+    --kernel_sdk="$SDK" --native_console_login=n
+nice -n 10 xmake build -P . -j2 glibc-guest-image
+nice -n 10 xmake build -P . -j2 rootfs-ext4
+nice -n 10 xmake glibc-test --build="$work/runtime" --manifest-sha256="$pin" \
+    --qemu="$TC/bin/qemu-system-$qemu_suffix" --smp="$cpus" --out="$work/$mode-$cpus"
+```
+
+The new build manifest has schema 2 and status `staged`. The gate verifies
+its identity, inventory and probes, then runs on a private journalled root.
+All 19 checks must pass, including C++ exceptions. If shared musl is staged,
+its additional check must pass too. Only then does the gate write
+`packages/glibc-2.44.oap` under the **result** directory and add the
+producer record to `result.json`. A schema 1 x86_64 build already contains
+an OAP. The runner still validates and extracts that OAP for regression
+runs. The port's profiles list does not advertise failed candidates.
+
+## QEMU results
+
+The first three profiles ran release with one CPU. The first result in
+each pair uses the supplied release SDK. The second uses an SDK exported
+from a private copy of ObfuscationKernel at
+`94845cb9fa5e9b77270eb13482b5bc880c30b706` with the candidate fixes
+below. The supplied SDKs predate that revision. Unmodified main at that
+revision was not tested separately. All SDKs reported module ABI 110.
+The patches are local proposals, outside the distribution. To test them,
+apply them to a private kernel copy, export the SDK there, then repeat the
+OS image and gate steps above with that SDK.
+
+```sh
+nice -n 10 xmake f -P . -c -y -m release -a "$arch" --systoolchain_dir="$TC"
+nice -n 10 xmake build -P . -j2 kernel-sdk
+```
+
+The x86_64 column covers **each** of release with one CPU, release with
+two and debug with two, on the supplied SDKs. Both SMP boots reported two
+online processors, SIPI startup, passing IPIs and synchronised TSCs.
+These runs reused the original schema 1 runtime and probes with manifest
+SHA-256 `eae4775918b8201fabff93bcc89f37167c6296789d098967b206bdc7a642be13`.
+
+`T` means `/usr/libexec/glibc-tests` and `L` is the interpreter in the
+profile table. The runner appends ` && echo EXIT_ZERO` to each command
+and checks for that line as well as the expected program output.
+
+| Check | Guest command | aarch64 | i386 | rv64 | x86_64 |
+| --- | --- | --- | --- | --- | --- |
+| `abi_survey` | `T/abi` | pass / pass | pass / pass | pass / pass | pass |
+| `static` | `T/static probe` | pass / pass | FAIL / pass | pass / pass | pass |
+| `dynamic` | `T/dynamic probe` | pass / pass | FAIL / pass | pass / pass | pass |
+| `dlopen` | `T/features dlopen` | pass / pass | FAIL / pass | pass / pass | pass |
+| `tls` | `T/features tls` | pass / pass | FAIL / pass | pass / pass | pass |
+| `threads` | `T/features threads` | pass / pass | FAIL / pass | pass / pass | pass |
+| `clocks` | `T/features clocks` | pass / pass | FAIL / pass | pass / pass | pass |
+| `locale` | `T/features locale` | pass / pass | FAIL / pass | pass / pass | pass |
+| `iconv` | `T/features iconv` | pass / pass | FAIL / pass | pass / pass | pass |
+| `files` | `T/resolve files` | pass / pass | FAIL / pass | pass / pass | pass |
+| `dns` | `T/resolve dns` | pass / pass | FAIL / pass | pass / pass | pass |
+| `signals` | `T/features signals` | FAIL / pass | FAIL / pass | pass / pass | pass |
+| `terminal` | `T/features terminal` | pass / pass | FAIL / pass | pass / pass | pass |
+| `exceptions` | `T/exceptions` | pass / pass | FAIL / pass | pass / pass | pass |
+| `sysv` | `T/abi T/sysv probe` | pass / pass | FAIL / pass | pass / pass | pass |
+| `low` | `T/abi T/low probe` | FAIL / FAIL | FAIL / FAIL | FAIL / pass | pass |
+| `loader_cli` | `T/abi L --verify T/sysv` | pass / pass | pass / pass | pass / pass | pass |
+| `native_after` | `hello \| cat` | pass / pass | pass / pass | pass / pass | pass |
+| `dynamic_again` | `T/dynamic probe` | pass / pass | FAIL / pass | pass / pass | pass |
+| **Passed** | **out of 19** | **17 / 18** | **3 / 18** | **18 / 19** | **19 each** |
+
+Only rv64 yielded a new OAP. It requires the low-address kernel change.
+Two guest runs, including one through xmake, packaged the same staged
+runtime byte for byte. SHA-256 is
+`6bfe2085e1dda919158b2e9cd3036fa0e184f1b67a3a0859a092c8dba4ef34af`
+for 2,759,624 bytes, with 11 ELF objects, 12 locale files and five
+notices. This compares two packaging runs from one build. The aarch64
+and i386 candidates remain unpackaged. All three had usable libgcc and
+libstdc++ archives. No glibc source change, preload or syscall shim was
+used. The cross runs did not exercise shared musl coexistence, product
+activation, a desktop session, multiple processors or physical hardware.
+
+### Kernel gaps and controls
+
+* **Fixed executable.** `execve("T/low", {"T/low", "probe", NULL}, envp)`
+  (221 on aarch64 and rv64, 11 on i386) returned `-22 EINVAL` on all
+  three supplied SDKs. Linux replaces the process image and does not
+  return on success. The same ET_EXEC at 0x400000 ran successfully in
+  all three Linux QEMU user-mode controls. The normal static and survey
+  executables use 0x10400000 on aarch64 and 0x40400000 elsewhere.
+  The candidate `rv64-low-exec.patch` adds the second private Sv39 middle
+  table, tracks both sets of leaves and allows fixed loads from 64 KiB,
+  retaining the automatic layout base. The M-mode kernel accesses physical
+  memory untranslated. On aarch64 the user window starts at 0x10000000
+  above the low virt MMIO region in TTBR0. On i386 PAE the first GiB
+  contains supervisor identity mappings. Lowering a constant would leave
+  mapping conflicts on both. These need separate address-space work, as
+  described in the kernel's `docs/design/LOW_USER_ADDRESSES.md`.
+* **i386 startup.** The supplied kernel advertised `AT_SYSINFO_EHDR` (33)
+  without a callable `AT_SYSINFO` (32). QEMU interrupt tracing showed
+  faults at EIP 0 before the trap for static `set_tid_address(0x404ac5a0)`
+  (258, Linux returns the thread ID) and dynamic
+  `ugetrlimit(RLIMIT_STACK=3, 0x7feffab8)` (191, Linux returns 0 and
+  writes the limits). This prevented 15 checks from completing. The
+  syscall entry part of `i386-sysinfo.patch` supplies the vDSO `int 0x80`
+  entry and records it in auxv. With that part alone on the newer SDK,
+  16 checks passed and DNS, signals and low failed.
+* **Signals.** After installing a 65536-byte alternate stack,
+  `rt_sigaction(10, {handler=handle, flags=SA_ONSTACK, mask=empty}, NULL, 8)`
+  (134 on aarch64, 174 on i386) should return 0 on Linux. With no
+  SA_RESTORER, the guest reported errno 95 (EOPNOTSUPP) on aarch64 and
+  after restoring i386 syscall entry. `aarch64-sigreturn.patch` supplies
+  a mapped RX rt_sigreturn trampoline. The full `i386-sysinfo.patch`
+  supplies both signal return entries in the vDSO. Both guests then ran
+  the handler on the alternate stack and returned successfully.
+* **i386 DNS.** Tracing after the startup fix showed `socketcall` (102),
+  selector 9 (SYS_SEND). The expected four words from glibc's resolver
+  and the test question are `[3, query, 32, MSG_NOSIGNAL=0x4000]` for
+  the IN A query for `glibc-dns.test.` on connected UDP to 127.0.0.1:53.
+  The trace identified the selector, without capturing the pointed-to
+  words. Linux returns 32 on successful send. The guest decoder rejected
+  the selector as unsupported, the peer timed out (wait status 512) and
+  getaddrinfo returned EAI_AGAIN (-3). `i386-udp.patch` decodes the four
+  words for connected send and recv (9 and 10) and supplies null address
+  arguments. The guest then resolved 192.0.2.42.
+* **Registration.** `rseq(&record, 32, 0, signature)` with 32-byte
+  alignment and cpu_id=-1 returned `-38 ENOSYS` on all supplied SDKs.
+  Linux with rseq enabled returns 0 on fresh registration. The syscall
+  number and signature are 293 and 0xd428bc00 on aarch64, 386 and
+  0x53053053 on i386, 293 and 0xf1401073 on rv64, 334 and 0x53053053
+  on x86_64. The survey records this optional result. The newer kernel
+  already implements registration and all three new SDKs returned 0.
+
+## Original x86_64 debug qualification
 
 **All 19 checks pass.** With the debug SDK of the kernel with module
 ABI 110 stock glibc 2.44 starts programs, threads, locales, name lookup
@@ -7,7 +177,7 @@ needs that kernel, whose x86_64 user range starts at 64 KiB. See the
 [design](../design/GLIBC.md) for package scope and the ten-profile plan.
 No kernel change, glibc patch, preload, tunable or syscall shim is involved.
 
-## Reproduce
+### Reproduce on x86_64
 
 Use a fresh output directory per invocation. Start from an x86_64 Linux
 build host with GCC/G++ 13, binutils, exported Linux headers, GNU make,
@@ -26,7 +196,7 @@ export PYTHONDONTWRITEBYTECODE=1
 work="$PWD/.codex-tmp/gnu"
 mkdir -p "$work/tmp"
 export TMPDIR="$work/tmp"
-xmake glibc-build --arch=x86_64 --jobs=3 --archive="$archive" --out="$work/runtime"
+xmake glibc-build --arch=x86_64 --jobs=2 --archive="$archive" --out="$work/runtime"
 pin=$(sha256sum "$work/runtime/manifest.json" | cut -d' ' -f1)
 python3 -B tests/tools/test_glibc.py
 python3 -B tools/kernel_sdk.py validate --sdk "$SDK" --arch x86_64 --mode debug \
@@ -40,9 +210,10 @@ xmake glibc-test --build="$work/runtime" --manifest-sha256="$pin" \
 ```
 
 The builder can also run directly with
-`python3 -B tools/build_glibc.py --arch x86_64 --jobs 3 --archive "$archive" --out "$work/runtime"`.
-Use the manifest hash from a trusted build. The runner checks the OAP
-producer hash, package and probe identities and individual program hashes.
+`python3 -B tools/build_glibc.py --arch x86_64 --jobs 2 --archive "$archive" --out "$work/runtime"`.
+Use the manifest hash from a trusted build. For the original schema 1 build the runner checks
+the OAP producer hash,
+package and probe identities and individual program hashes.
 For a separate staged root use
 
 ```sh
@@ -75,8 +246,8 @@ xmake f -c -a x86_64 -m debug --systoolchain_dir="$TC" --kernel_sdk="$SDK" \
 ```
 
 The special image links the validated SDK with the OS's maintained root
-timestamps. The runner copies the staged root, extracts the actual OAP,
-creates the interpreter link and supplies isolated NSS files and probes.
+timestamps. The original run copied the staged root, extracted the actual OAP,
+created the interpreter link and supplied isolated NSS files and probes.
 It builds and checks a disposable journalled ext4 image. QEMU 10.2.0 uses
 `-accel tcg -nic none`, one CPU, 512 MiB and virtio block and RNG. The
 runner requires a durable writable mount and completed boot. It checks
@@ -84,7 +255,7 @@ program output and a separate shell success line, continues after failed
 commands and exits nonzero on any failure. Inspect `serial.log` and
 `result.json` in the result directory. Keep receipts outside the source tree.
 
-## Execution evidence
+### Original execution evidence
 
 Two independent build directories on the same producer yielded byte-identical
 OAPs and probe files. The first used a manual configure, build and parallel
@@ -135,9 +306,10 @@ The linker-produced PIE is also saved unchanged as `sysv`. Verify with
 `cmp -l tests/sysv tests/dynamic` in the runtime build directory. Only byte
 8 differs, from 0 to 3.
 
-## Differences from Linux that remain
+### Differences from Linux on the original debug SDK
 
-`T` is `/usr/libexec/glibc-tests` and `L` is `/lib64/ld-linux-x86-64.so.2`. `T/abi` is a freestanding system call
+`T` is `/usr/libexec/glibc-tests` and `L` is `/lib64/ld-linux-x86-64.so.2`.
+`T/abi` is a freestanding system call
 probe. With arguments it passes the first path and all following arguments
 to execve, including that path as argv[0], and inherits the environment.
 It prints a result only when exec fails.
@@ -182,7 +354,7 @@ do
 done
 ```
 
-### Successful kernel controls
+### Original successful kernel controls
 
 * This boot advertised a vDSO. A boot without one was not exercised.
   Both 8-byte getrandom calls (flags 0 and 1) returned 8.

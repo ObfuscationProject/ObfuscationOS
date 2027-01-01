@@ -1279,7 +1279,7 @@ end
 
 distribution_image("distro_image", "distro")
 -- Only the guest runner adds glibc to its disposable copy of the full root.
-if mode == "debug" and not startup_acceptance and not login_everywhere then
+if maintenance and not product then
     distribution_image("glibc-guest-image", "fixtures/glibc")
 end
 if desktop_session == true and not startup_acceptance then
