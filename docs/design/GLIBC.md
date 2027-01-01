@@ -167,8 +167,11 @@ This build creates a local package and source copy, with no publication.
 
 ## Kernel interface
 
-Use the Kernel SDK's matching machine, mode and compiler ABI. The kernel
-documents `qualification/LINUX_DYNAMIC_LOADER.md`,
+Use the Kernel SDK's matching machine, mode and compiler ABI. Module ABI 111
+supports fixed loads at 0x400000 on aarch64, i386 and rv64, including
+the classic i386 base at 0x08048000. The first 64 KiB remain reserved.
+Automatic interpreter and PIE placement retain their previous bases.
+The kernel documents `qualification/LINUX_DYNAMIC_LOADER.md`,
 `qualification/LINUX_EXEC_BOOTSTRAP.md`, `qualification/PC_DEADLINES_USER_CLOCK.md`
 and `modules/{syscalls,procfs,tty}.md` describe the underlying contracts.
 

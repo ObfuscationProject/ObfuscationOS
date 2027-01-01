@@ -58,13 +58,32 @@ runs. The port's profiles list does not advertise failed candidates.
 
 ## QEMU results
 
+### Module ABI 111
+
+The cross builds used the pinned schema 2 glibc 2.44 runtimes and probes
+with new distribution images linked to matching Kernel SDKs. The public
+UAPI is 0.25.0. Each run used one QEMU CPU and a private journalled root.
+All 19 commands in the table below passed on aarch64, i386 and rv64 in
+debug, including the dynamic ET_EXEC at 0x400000. Each successful run
+produced a local OAP. On the first rv64 debug run, a kernel child-wait
+trace interrupted the line printed by `hello | cat`. The command exited
+zero but the exact-line check failed. An unchanged repeat passed.
+
+A separate i386 check relinked the dynamic probe with
+`-Wl,-Ttext-segment=0x08048000`, verified the first PT_LOAD with
+`readelf -Wl` and ran `T/abi T/classic probe` on a fresh guest root.
+The loader ran the program and it printed `GLIBC_PASS dynamic` and
+exited zero. This extra check leaves the pinned 19 probes unchanged.
+
+### Module ABI 110 baseline and candidate patches
+
 The first three profiles ran release with one CPU. The first result in
 each pair uses the supplied release SDK. The second uses an SDK exported
 from a private copy of ObfuscationKernel at
 `94845cb9fa5e9b77270eb13482b5bc880c30b706` with the candidate fixes
 below. The supplied SDKs predate that revision. Unmodified main at that
 revision was not tested separately. All SDKs reported module ABI 110.
-The patches are local proposals, outside the distribution. To test them,
+The candidate tests used four local kernel patches. To reproduce those runs,
 apply them to a private kernel copy, export the SDK there, then repeat the
 OS image and gate steps above with that SDK.
 
@@ -128,11 +147,10 @@ activation, a desktop session, multiple processors or physical hardware.
   The candidate `rv64-low-exec.patch` adds the second private Sv39 middle
   table, tracks both sets of leaves and allows fixed loads from 64 KiB,
   retaining the automatic layout base. The M-mode kernel accesses physical
-  memory untranslated. On aarch64 the user window starts at 0x10000000
-  above the low virt MMIO region in TTBR0. On i386 PAE the first GiB
-  contains supervisor identity mappings. Lowering a constant would leave
-  mapping conflicts on both. These need separate address-space work, as
-  described in the kernel's `docs/design/LOW_USER_ADDRESSES.md`.
+  memory untranslated. On those kernels the aarch64 user window started
+  at 0x10000000 above low virt MMIO in TTBR0. On i386 the first GiB held
+  supervisor identity mappings. The kernel's `docs/design/LOW_USER_ADDRESSES.md`
+  describes the changes to both mappings for ABI 111.
 * **i386 startup.** The supplied kernel advertised `AT_SYSINFO_EHDR` (33)
   without a callable `AT_SYSINFO` (32). QEMU interrupt tracing showed
   faults at EIP 0 before the trap for static `set_tid_address(0x404ac5a0)`

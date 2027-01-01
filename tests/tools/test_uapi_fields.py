@@ -54,7 +54,7 @@ class UapiFieldsTests(unittest.TestCase):
         header = include / 'ok/uapi/syscall.h'
         self.assertTrue(header.is_file())
         values = parse_defines(header.read_text())
-        self.assertEqual(values['OK_UAPI_VERSION_MINOR'], 24)
+        self.assertEqual(values['OK_UAPI_VERSION_MINOR'], 25)
         self.assertEqual(values['OK_NATIVE_SESSIONS_VERSION'], 4)
         self.assertEqual(values['OK_NATIVE_CONSOLE_CONTROL_VERSION'], 2)
         self.assertEqual(values['OK_NATIVE_TTY_VERSION'], 1)
@@ -71,7 +71,7 @@ class UapiFieldsTests(unittest.TestCase):
         mode = os.environ.get('OK_TEST_KERNEL_MODE', 'debug')
         self.assertIn(mode, ('debug', 'release'))
         manifest = validate_sdk(sdk, os.environ.get('OK_TEST_KERNEL_ARCH', 'x86_64'), mode)
-        self.assertEqual(manifest['abi_version'], 110)
+        self.assertEqual(manifest['abi_version'], 111)
         self.assertEqual(manifest['native_pty_profile'], 'bootcpu-native-pair-devpts-counted-endpoints-ntty-hangup-v2')
         self.assertEqual(manifest['native_tty_profile'], 'bootcpu-ntty-template-console-pts8-devfs-ptmx-tty-console-v1')
         values = parse_defines((sdk / 'include/ok/uapi/syscall.h').read_text())

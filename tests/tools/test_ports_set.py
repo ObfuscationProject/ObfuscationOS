@@ -96,7 +96,7 @@ class PortsSet(unittest.TestCase):
         approved_keys(self, self.base)
         args = self.args
         args.sdk = args.stage_app_sdk = args.stage_toolchain = args.stage_musl_build = self.base
-        args.track, args.minimum_abi, args.serial, args.out = "trial", "110", 1, self.base / "out"
+        args.track, args.minimum_abi, args.serial, args.out = "trial", "111", 1, self.base / "out"
         with patch.object(image_inputs, "admit_sdk", return_value=("a" * 64, {})), \
                 patch.object(image_inputs, "admit_image") as images, patch.object(wayland_stage, "admit") as libraries:
             catalogue = ports_set.seed(args)

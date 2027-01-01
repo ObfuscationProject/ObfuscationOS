@@ -13,7 +13,7 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
-MODULE_ABI = 110
+MODULE_ABI = 111
 ARCH_TRIPLES = {
     "i386": "i386-elf", "x86_64": "x86_64-elf", "aarch64": "aarch64-elf",
     "arm32": "arm-none-eabi", "rv64": "riscv64-elf", "rv32": "riscv32-elf",
