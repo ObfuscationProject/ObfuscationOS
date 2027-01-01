@@ -733,7 +733,8 @@ static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
             break;
         case GUI_SCROLL:
         {
-            control_box(canvas, widget, 0, 0, ui->dark ? OK_THEME_DAI : GUI_SURFACE, focused, 0);
+            uint32_t paper = widget->ink ? OK_THEME_INK : ui->dark ? OK_THEME_DAI : GUI_SURFACE;
+            control_box(canvas, widget, 0, 0, paper, focused, 0);
             gui_canvas_clip(canvas, widget->x + 2, widget->y + 2, widget->width - 10, widget->height - 4);
             if (widget->draw_content)
             {
@@ -750,7 +751,8 @@ static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
                 }
                 int travel = view - thumb;
                 int y = widget->y + 2 + (int)((int64_t)travel * widget->offset / (widget->content_height - view));
-                gui_fill_round(canvas, widget->x + widget->width - 8, y, 4, thumb, 2, GUI_TEXT_SECONDARY);
+                uint32_t color = widget->ink ? OK_THEME_NOTE_TEXT : GUI_TEXT_SECONDARY;
+                gui_fill_round(canvas, widget->x + widget->width - 8, y, 4, thumb, 2, color);
             }
             break;
         }
