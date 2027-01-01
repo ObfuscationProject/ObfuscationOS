@@ -27,7 +27,7 @@ class MonitorModels(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "settings"
             subprocess.run(["cc", *FLAGS, "tests/desktop/settings_control_tests.c", "lib/gui/names.c", "lib/gui/fileio.c",
-                            "-o", binary], cwd=ROOT, check=True)
+                            "lib/gui/report.c", "lib/gui/canvas.c", "-o", binary], cwd=ROOT, check=True)
             subprocess.run([binary], cwd=directory, check=True, timeout=10)
 
     def test_monitor(self):

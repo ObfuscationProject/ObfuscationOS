@@ -290,18 +290,18 @@ int main()
     assert(input.poll(records) == 1 && records[0].record.code == 73 && records[0].origin == display::InputOrigin::poll);
     assert(acks == vio::TestInput::acks);
 
-    for (unsigned n = 0; n < 260; ++n)
+    for (unsigned n = 0; n < 516; ++n)
     {
         vio::TestInput::send(30);
         interrupt::fire();
     }
     // The loss takes the backlog with it; what follows it stays.
-    assert(interrupt::records_added == 262 && interrupt::wakes == 262 && !input.losses);
+    assert(interrupt::records_added == 518 && interrupt::wakes == 518 && !input.losses);
     assert(!input.poll(records) && input.losses == 1);
     assert(input.poll({records, 1}) == 1 && records[0].origin == display::InputOrigin::interrupt);
     assert(input.poll({records + 1, 4}) == 4);
     assert(
-        records[0].record.type == OK_INPUT_TYPE_SYN && records[0].record.code == 3 && records[0].record.value == 257
+        records[0].record.type == OK_INPUT_TYPE_SYN && records[0].record.code == 3 && records[0].record.value == 513
     );
     assert(
         records[1].record.code == 29 && records[2].record.code == 97 && records[3].record.code == 56
@@ -317,7 +317,7 @@ int main()
     assert(input.poll(records) == 3 && records[2].record.code == 30);
     assert(!input.poll(records) && input.losses == 1);
     // A loss, its suffix and pending DMA are all gone before the next lease.
-    for (unsigned n = 0; n < 258; ++n)
+    for (unsigned n = 0; n < 514; ++n)
     {
         vio::TestInput::send(30);
         interrupt::fire();

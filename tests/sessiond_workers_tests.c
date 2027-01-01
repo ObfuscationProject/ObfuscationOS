@@ -420,13 +420,18 @@ int main(void)
     verdict(&worker);
     assert(strstr(replies, "code=configured"));
 
-    /* Root was committed but the first ADD never reached staging. */
+    /* The first ADD never reaches staging: nothing is selected. */
     forget();
     close(creat("fail-add", 0600));
     ask(SS_ENROLL_LOGIN);
     verdict(&worker);
-    assert(strstr(replies, "code=configured") && !access("account", F_OK) && access("users", F_OK));
+    assert(strstr(replies, "code=failed") && access("account", F_OK) && access("users", F_OK));
     assert(!unlink("fail-add"));
+
+    /* Alpha 2 could leave root alone. Its password completes the setup. */
+    ask(SS_ENROLL);
+    verdict(&worker);
+    assert(strstr(replies, "OKSESS1 OK") && !access("account", F_OK) && !unlink("users") && !rmdir("prepared-ada"));
     ask_password(SS_ENROLL_LOGIN, "wrong");
     verdict(&worker);
     assert(strstr(replies, "code=denied") && access("users", F_OK));

@@ -16,7 +16,10 @@ void gui_preedit_set(gui_preedit* preedit, const gui_text_edit* edit)
     {
         length = gui_cluster_floor(edit->preedit, length, sizeof(preedit->text) - 1);
     }
-    memcpy(preedit->text, edit->preedit, length);
+    if (length)
+    {
+        memcpy(preedit->text, edit->preedit, length);
+    }
     preedit->text[length] = 0;
     preedit->length = length;
     preedit->begin = edit->begin < 0 ? -1 : (int)gui_cluster_floor(preedit->text, length, (size_t)edit->begin);
