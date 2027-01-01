@@ -531,7 +531,7 @@ static void test_grapheme_grid(void)
         CHECK(!strcmp(row(&t, 1), text));
         CHECK(!vt_resize(&t, 6, 3));
         CHECK(!strncmp(row(&t, 0), "abc", 3) && !strcmp(row(&t, 0) + 3, text));
-        feed(&t, "\b\033[P");
+        feed(&t, "\b\b\033[2P");
         CHECK(t.x == 3 && !strcmp(row(&t, 0), "abc"));
         vt_free(&t);
     }

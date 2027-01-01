@@ -162,6 +162,7 @@ guide. Dated test notes describe the versions tested.
 - [Desktop file operations at integration](qualification/DESKTOP_APP_FAULTS.md)
 - [Desktop playback](qualification/DESKTOP_AUDIO.md)
 - [Desktop drawing and input costs](qualification/DESKTOP_COST.md)
+- [Pinyin accuracy and latency](qualification/PINYIN.md)
 - [Desktop idle work in the hosted models](qualification/DESKTOP_IDLE.md)
 - [The desktop session, from power on to shut down](qualification/DESKTOP_SESSION.md)
 - [getty and login on a PTY](qualification/GETTY_LOGIN.md)

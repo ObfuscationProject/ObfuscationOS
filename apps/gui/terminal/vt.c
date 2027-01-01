@@ -476,15 +476,8 @@ static void delete_chars(vt* term, int count)
 {
     vt_cell* line = row_of(term, term->y);
     count = clamp(count, 1, term->cols - term->x);
-    if (term->x && !line[term->x].width)
-    {
-        --term->x;
-        ++count;
-    }
-    if (term->x + count < term->cols && !line[term->x + count].width)
-    {
-        ++count;
-    }
+    break_wide(term, line, term->x);
+    break_wide(term, line, term->x + count - 1);
     line[term->cols - 1].attrs &= (uint8_t)~(VT_WRAPPED | VT_WRAP_PAD);
     memmove(line + term->x, line + term->x + count, (size_t)(term->cols - term->x - count) * sizeof(vt_cell));
     for (int col = term->cols - count; col < term->cols; ++col)
@@ -1160,10 +1153,6 @@ static void csi_dispatch(vt* term, char final)
             break;
         case 'D':
             move_to(term, term->x - n, term->y);
-            if (term->x && !row_of(term, term->y)[term->x].width)
-            {
-                --term->x;
-            }
             break;
         case 'E':
             vertical(term, 0, n);
@@ -1551,10 +1540,6 @@ static void control(vt* term, uint32_t c)
             if (term->x > 0)
             {
                 --term->x;
-                if (term->x && !row_of(term, term->y)[term->x].width)
-                {
-                    --term->x;
-                }
             }
             term->printed_edge = term->wrap_pending = 0;
             break;
