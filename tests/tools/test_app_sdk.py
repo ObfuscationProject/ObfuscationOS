@@ -49,6 +49,16 @@ def write(path, data):
     return app_sdk.digest(path)
 
 
+class GameTests(unittest.TestCase):
+    def test_hosted_rules(self):
+        games = ROOT / "examples/games"
+        with tempfile.TemporaryDirectory() as tmp:
+            test = Path(tmp) / "games"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "tests.c",
+                            "mines.c", "pairs.c", "klondike.c", "-o", test], cwd=games, check=True)
+            subprocess.run([test], check=True)
+
+
 class ProfileTests(unittest.TestCase):
     def test_image_bundle_and_relative_emulator(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1262,12 +1272,14 @@ int main(void) { return 0; }
         source = self.sdk / "examples/app-sdk/hello.c"
         launcher = self.sdk / "examples/app-sdk/sdk-welcome.desktop"
         args = argparse.Namespace(command="build", name="sdk-welcome", version="1", gui=True, sources=[source],
-                                  launcher=launcher, out=out, toolchain=self.args.toolchain, ppc_clang=None)
+                                  launcher=launcher, out=out, toolchain=self.args.toolchain, ppc_clang=None,
+                                  summary="A bilingual welcome window")
         with patch.dict(os.environ):
             app_build.run(self.sdk, self.manifest, args)
             blob = (out / "repo" / oap.package_filename("sdk-welcome", "1")).read_bytes()
             self.assertIn(b"share/applications/sdk-welcome.desktop 0644", blob)
             self.assertIn(launcher.read_bytes(), blob)
+            self.assertEqual(oap.parse(blob)["summary"], args.summary)
             args.name = "another"
             with self.assertRaises(ValueError):
                 app_build.run(self.sdk, self.manifest, args)

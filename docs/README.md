@@ -26,6 +26,7 @@ choose **Help**. The handbook opens in your desktop language.
 - [Application interface and compatibility checks](SDK_INTERFACE.md)
 - [AppKit controls, drawing and events](APPKIT.md)
 - [Building a command or a window with the exported application SDK](APP_SDK.md)
+- [Three optional games built with the application SDK](../examples/games/README.md)
 - [Template for a package repository of its own](../sdk/templates/repository/README.md)
 - [GUI library, applications, text rendering and test tools](DESKTOP_APPS.md)
 - [English and Chinese names and the registry](NAMING.md)

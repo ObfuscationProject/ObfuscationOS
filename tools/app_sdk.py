@@ -295,6 +295,7 @@ def main() -> int:
         if name == "build":
             p.add_argument("--name", required=True)
             p.add_argument("--version", required=True)
+            p.add_argument("--summary", default="")
             p.add_argument("--gui", action="store_true")
             p.add_argument("--launcher", type=Path)
             p.add_argument("sources", type=Path, nargs="+")

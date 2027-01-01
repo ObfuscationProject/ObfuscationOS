@@ -192,7 +192,7 @@ def run(root: Path, sdk: dict, args) -> None:
             entry = directory / launcher.name
             entry.write_bytes(launcher.read_bytes())
             entry.chmod(0o644)
-        blob = oap.pack(name, version, sdk["arch"], "store", stage, ["bin/" + name])
+        blob = oap.pack(name, version, sdk["arch"], "store", stage, ["bin/" + name], getattr(args, "summary", ""))
         oap.admit_bytes("package", blob)
         record = oap.producer_record(blob, [root, tools, Path.cwd(), out, *source_dirs])
         record["app_sdk"] = app_sdk.package_target(sdk)

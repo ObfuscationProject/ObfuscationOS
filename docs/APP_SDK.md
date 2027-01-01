@@ -292,6 +292,10 @@ APP_ID=org.example.welcome
 ICON=app
 ```
 
+Set the optional `summary` rule field (CLI `--summary`) to a store description
+of up to 120 printable ASCII characters. The bilingual names stay in the
+launcher. Older rules ignore this field.
+
 Use a built-in icon in this rule. For an additional PNG or other assets
 follow the manual staging instructions below.
 The rule rechecks the SDK on every build. Omit `gui` for a console application.
