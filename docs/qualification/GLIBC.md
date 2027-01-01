@@ -68,12 +68,18 @@ debug, including the dynamic ET_EXEC at 0x400000. Each successful run
 produced a local OAP. On the first rv64 debug run, a kernel child-wait
 trace interrupted the line printed by `hello | cat`. The command exited
 zero but the exact-line check failed. An unchanged repeat passed.
+All 19 also passed in release on the three architectures, each on the
+first run, with the kernel rebased onto its main branch.
 
 A separate i386 check relinked the dynamic probe with
 `-Wl,-Ttext-segment=0x08048000`, verified the first PT_LOAD with
 `readelf -Wl` and ran `T/abi T/classic probe` on a fresh guest root.
 The loader ran the program and it printed `GLIBC_PASS dynamic` and
 exited zero. This extra check leaves the pinned 19 probes unchanged.
+
+The i386 release desktop passed `scripts/test_desktop_shell.py` on the same
+kernel with virtio-gpu and ramfb: first account, login, terminal, Settings,
+Files, lock, logout and shutdown.
 
 ### Module ABI 110 baseline and candidate patches
 
