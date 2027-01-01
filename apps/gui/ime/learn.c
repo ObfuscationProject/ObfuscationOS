@@ -60,11 +60,30 @@ static ime_learned* find(ime_learn* learn, const ime_learned* key)
     return NULL;
 }
 
+void ime_learn_clear(ime_learn* learn)
+{
+    if (learn->scratch)
+    {
+        learn->entries = learn->scratch;
+        learn->scratch = NULL;
+    }
+    memset(learn->entries, 0, (size_t)learn->count * sizeof(*learn->entries));
+    learn->count = 0;
+    learn->clock = 0;
+    learn->changed = 1;
+}
+
 void ime_learn_use(ime_learn* learn, const ime_dict* dict, const uint16_t* syllables, const uint16_t* codes, int length)
 {
     if (length < 1 || length > IME_WORD)
     {
         return;
+    }
+    if (learn->scratch)
+    {
+        memcpy(learn->scratch, learn->entries, (size_t)learn->count * sizeof(*learn->entries));
+        learn->entries = learn->scratch;
+        learn->scratch = NULL;
     }
     ime_learned key;
     memset(&key, 0, sizeof(key));

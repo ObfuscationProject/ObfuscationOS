@@ -52,6 +52,12 @@
 #define OK_THEME_CODE_NUMBER 0x67447fu
 #define OK_THEME_CODE_PROPERTY 0x265477u
 
+/* Syntax on ink and dai. */
+#define OK_THEME_CODE_KEYWORD_DARK 0xffaa85u
+#define OK_THEME_CODE_STRING_DARK 0xa9d79fu
+#define OK_THEME_CODE_NUMBER_DARK 0xe5b4f3u
+#define OK_THEME_CODE_PROPERTY_DARK 0x9acfffu
+
 #define OK_THEME_ANSI_NORMAL                                                                                           \
     OK_THEME_INK, OK_THEME_CINNABAR, 0x6f9a5bu, OK_THEME_GAMBOGE, 0x5b7fb0u, 0x9d6b9eu, 0x5f9ea0u, OK_THEME_NOTE_TEXT
 #define OK_THEME_ANSI_BRIGHT                                                                                           \

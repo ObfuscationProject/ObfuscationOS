@@ -1,6 +1,6 @@
 /*
  * okgui text: FreeType faces and rasterization, HarfBuzz shaping with
- * per-code-point font fallback, and a bounded glyph cache.
+ * grapheme-based font fallback, and a bounded glyph cache.
  *
  * HarfBuzz positions glyphs (its own OpenType tables at a 26.6 scale of the
  * pixel size); FreeType rasterizes each glyph at that pixel size into an
@@ -20,6 +20,8 @@
 #include <string.h>
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
+#include "pictograms.h"
+
 #include <hb.h>
 
 #define GUI_MAX_FONTS 4
@@ -44,22 +46,43 @@ struct gui_font
     hb_font_t* hb_font;
 };
 
+/* Only drawing and measurement borrow these runs. gui_shape still returns caller-owned
+ * storage. Keep the original bytes because callers edit their strings in place. */
+#define RUN_SLOTS 128u
+#define RUN_LIMIT 96u
+
+struct text_run
+{
+    size_t length;
+    int rtl;
+    gui_shaped shape;
+    char text[RUN_LIMIT];
+    gui_glyph glyphs[];
+};
+
+struct cell_glyph
+{
+    int font, advance;
+    hb_codepoint_t id;
+};
+
 struct gui_fontset
 {
     FT_Library library;
     struct gui_font fonts[GUI_MAX_FONTS];
-    int bidi, rtl, dark;
+    int rtl, dark;
     int count;
     int pixel_size, ascent, descent;
     int embolden; /* outline emboldening strength, 26.6 (0: none) */
     hb_buffer_t* buffer;
     struct glyph_entry* buckets[CACHE_BUCKETS];
     unsigned cached, misses;
+    struct text_run* runs[RUN_SLOTS];
+    struct cell_glyph latin[95];
 };
 
 void kit_font_style(gui_fontset* fonts, int dark, int rtl)
 {
-    fonts->bidi = 1;
     fonts->dark = dark;
     fonts->rtl = rtl;
 }
@@ -88,6 +111,10 @@ void gui_fontset_close(gui_fontset* fonts)
         return;
     }
     cache_flush(fonts);
+    for (unsigned i = 0; i < RUN_SLOTS; i++)
+    {
+        free(fonts->runs[i]);
+    }
     for (int index = 0; index < fonts->count; ++index)
     {
         struct gui_font* font = &fonts->fonts[index];
@@ -355,8 +382,8 @@ gui_fontset* gui_open_bold_fonts(const char* directory, int pixel_size)
 
 gui_fontset* gui_open_mono_fonts(const char* directory, int pixel_size)
 {
-    static const char* const names[] = {GUI_FONT_MONO};
-    return open_named(directory ? directory : GUI_FONT_DIR, names, 1, pixel_size);
+    static const char* const names[] = {GUI_FONT_MONO, GUI_FONT_UI};
+    return open_named(directory ? directory : GUI_FONT_DIR, names, 2, pixel_size);
 }
 
 struct gui_font_data
@@ -397,12 +424,9 @@ void gui_font_data_free(gui_font_data* data)
 gui_fontset* gui_font_data_open(const gui_font_data* data, enum gui_face face, int pixel_size)
 {
     const int first = face == GUI_FACE_MONO ? 1 : 0;
-    gui_fontset* fonts = gui_fontset_open_memory(
-        (const unsigned char* const*)data->data + first,
-        data->sizes + first,
-        2 - first,
-        pixel_size
-    );
+    const unsigned char* bytes[] = {data->data[first], data->data[1 - first]};
+    size_t sizes[] = {data->sizes[first], data->sizes[1 - first]};
+    gui_fontset* fonts = gui_fontset_open_memory(bytes, sizes, 2, pixel_size);
     if (fonts && face == GUI_FACE_BOLD)
     {
         embolden_for(fonts, pixel_size);
@@ -598,6 +622,16 @@ static void draw_glyph(
     uint32_t rgb
 )
 {
+    if (font_index == TILE_FONT)
+    {
+        int em = fonts->pixel_size;
+        if (x < canvas->clip_x1 && x + em > canvas->clip_x0 && baseline + em > canvas->clip_y0
+            && baseline - em < canvas->clip_y1)
+        {
+            draw_tile(canvas, (int)x, (int)baseline, em, em, id, rgb);
+        }
+        return;
+    }
     if (canvas->clip_x0 >= canvas->clip_x1 || canvas->clip_y0 >= canvas->clip_y1)
     {
         return;
@@ -616,19 +650,37 @@ static void draw_glyph(
     }
 }
 
+/* The terminal addresses individual characters, without shaping a run.
+ * The face and advance depend only on this font set and its fixed scale. */
+static struct cell_glyph lookup_cell(gui_fontset* fonts, uint32_t codepoint)
+{
+    struct cell_glyph* entry = codepoint >= 32 && codepoint < 127 ? &fonts->latin[codepoint - 32] : NULL;
+    if (entry && entry->id)
+    {
+        return *entry;
+    }
+    struct cell_glyph cell = {.font = -1, .advance = fonts->pixel_size};
+    for (int i = 0; i < fonts->count; ++i)
+    {
+        hb_codepoint_t id;
+        if (hb_font_get_nominal_glyph(shaping_font(fonts, i), codepoint, &id) && id)
+        {
+            cell.font = i;
+            cell.id = id;
+            cell.advance = (int)round26(hb_font_get_glyph_h_advance(fonts->fonts[i].hb_font, id));
+            break;
+        }
+    }
+    if (entry)
+    {
+        *entry = cell;
+    }
+    return cell;
+}
+
 int gui_fontset_advance(gui_fontset* fonts, uint32_t codepoint)
 {
-    int index = gui_fontset_cover(fonts, codepoint);
-    hb_codepoint_t id = 0;
-    if (index < 0)
-    {
-        index = 0;
-    }
-    else
-    {
-        hb_font_get_nominal_glyph(fonts->fonts[index].hb_font, codepoint, &id);
-    }
-    return (int)round26(hb_font_get_glyph_h_advance(fonts->fonts[index].hb_font, id));
+    return lookup_cell(fonts, codepoint).advance;
 }
 
 void gui_draw_codepoint(
@@ -641,18 +693,55 @@ void gui_draw_codepoint(
     uint32_t rgb
 )
 {
-    int index = gui_fontset_cover(fonts, codepoint);
-    hb_codepoint_t id = 0;
-    if (index < 0)
+    if (codepoint > 0x10ffffu || (codepoint >= 0xd800 && codepoint <= 0xdfff))
     {
-        index = 0;
+        codepoint = GUI_REPLACEMENT;
     }
-    else
+    if (codepoint >= 0xac00 && codepoint <= 0xd7a3)
     {
-        hb_font_get_nominal_glyph(fonts->fonts[index].hb_font, codepoint, &id);
+        char text[4];
+        int length = gui_utf8_encode(codepoint, text);
+        gui_draw_text(canvas, fonts, x, baseline, text, (size_t)length, rgb);
+        return;
     }
-    int advance = (int)round26(hb_font_get_glyph_h_advance(fonts->fonts[index].hb_font, id));
-    draw_glyph(canvas, fonts, index, id, x + (box_width - advance) / 2, baseline, rgb);
+    const struct cell_glyph cell = lookup_cell(fonts, codepoint);
+    if (cell.font < 0 || pictogram(codepoint))
+    {
+        draw_tile(canvas, x, baseline, box_width, fonts->pixel_size, codepoint, rgb);
+        return;
+    }
+    /* The CJK face has proportional Greek, Cyrillic and symbols. Keep
+     * both edges of a wide outline inside a single terminal column. */
+    if (cell.advance > box_width && box_width > 0 && box_width <= 256)
+    {
+        const struct glyph_entry* entry = glyph(fonts, cell.font, cell.id, canvas, x, baseline);
+        if (!entry || !entry->bitmap)
+        {
+            return;
+        }
+        if (entry->width > box_width)
+        {
+            uint8_t row[256];
+            for (int y = 0; y < entry->rows; y++)
+            {
+                const uint8_t* src = entry->bitmap + (size_t)y * entry->pitch;
+                for (int col = 0; col < box_width; col++)
+                {
+                    int first = col * entry->width / box_width;
+                    int last = (col + 1) * entry->width / box_width;
+                    unsigned sum = 0;
+                    for (int i = first; i < last; i++)
+                    {
+                        sum += src[i];
+                    }
+                    row[col] = (uint8_t)(sum / (last - first));
+                }
+                gui_blend_mask(canvas, x, baseline - entry->top + y, row, box_width, 1, box_width, rgb);
+            }
+            return;
+        }
+    }
+    draw_glyph(canvas, fonts, cell.font, cell.id, x + (box_width - cell.advance) / 2, baseline, rgb);
 }
 
 static int push(gui_shaped* out, const gui_glyph* glyph_value)
@@ -686,14 +775,33 @@ static int shape_run(
 {
     hb_buffer_t* buffer = fonts->buffer;
     hb_buffer_clear_contents(buffer);
-    hb_buffer_add_utf8(buffer, utf8, (int)length, (unsigned)start, (int)(end - start));
-    hb_buffer_set_cluster_level(
-        buffer,
-        fonts->bidi ? HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES : HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS
-    );
+    /* A HarfBuzz cluster can be finer (marks) or coarser (ligatures)
+     * than an editing stop. Supply our own byte indices before shaping. */
+    hb_buffer_set_content_type(buffer, HB_BUFFER_CONTENT_TYPE_UNICODE);
+    for (size_t pos = start; pos < end;)
+    {
+        size_t cluster = pos;
+        size_t limit = gui_cluster_next(utf8, length, pos);
+        while (pos < limit)
+        {
+            uint32_t cp;
+            pos += gui_utf8_next(utf8 + pos, limit - pos, &cp);
+            hb_buffer_add(buffer, cp, (unsigned)cluster);
+        }
+    }
+    hb_buffer_set_cluster_level(buffer, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS);
     hb_buffer_guess_segment_properties(buffer);
     hb_buffer_set_direction(buffer, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
-    hb_shape(fonts->fonts[font_index].hb_font, buffer, NULL, 0);
+    static const hb_feature_t features[] = {
+        {HB_TAG('l', 'i', 'g', 'a'), 0, 0, HB_FEATURE_GLOBAL_END},
+        {HB_TAG('c', 'l', 'i', 'g'), 0, 0, HB_FEATURE_GLOBAL_END}
+    };
+    hb_shape(fonts->fonts[font_index].hb_font, buffer, features, 2);
+    if (!hb_buffer_allocation_successful(buffer))
+    {
+        errno = ENOMEM;
+        return -1;
+    }
     unsigned count = 0;
     const hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buffer, &count);
     const hb_glyph_position_t* position = hb_buffer_get_glyph_positions(buffer, NULL);
@@ -724,6 +832,52 @@ static int shape_run(
     return 0;
 }
 
+static int invisible(uint32_t cp)
+{
+    return (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f)
+           || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0000 && cp <= 0xe01ef) || cp == 0xfeff;
+}
+
+/* A single fallback tile carries the whole sequence. A flag spells
+ * the region code. Joined pictures use their first recognizable image. */
+static int cluster_font(gui_fontset* fonts, const char* text, size_t at, size_t end, uint32_t cp, uint32_t* tile)
+{
+    int hangul = cp >= 0xac00 && cp <= 0xd7a3;
+    int font = gui_fontset_cover(fonts, hangul ? 0x1100 : cp);
+    if (invisible(cp))
+    {
+        return 0;
+    }
+    *tile = cp;
+    int picture = gui_pictographic(cp);
+    int joined = 0, plain = 0;
+    while (at < end)
+    {
+        uint32_t suffix;
+        at += gui_utf8_next(text + at, end - at, &suffix);
+        if (cp >= 0x1f1e6 && cp <= 0x1f1ff && suffix >= 0x1f1e6 && suffix <= 0x1f1ff)
+        {
+            *tile = FLAG_BASE + (cp - 0x1f1e6) * 26 + suffix - 0x1f1e6;
+            return TILE_FONT;
+        }
+        if (suffix == 0x20e3 && (cp == '#' || cp == '*' || (cp >= '0' && cp <= '9')))
+        {
+            *tile = KEY_BASE + cp;
+            return TILE_FONT;
+        }
+        plain |= suffix == 0xfe0e;
+        if (picture && gui_pictographic(suffix))
+        {
+            joined = 1;
+            if (!pictogram(*tile) || suffix == 0x1f4bb)
+            {
+                *tile = suffix;
+            }
+        }
+    }
+    return font < 0 || joined || (!plain && pictogram(cp)) ? TILE_FONT : font;
+}
+
 /* Directional runs are confined to one control. Neutrals inherit the run,
  * digits keep their order, and fallback is resolved before visual ordering. */
 static int directional(gui_fontset* fonts, const char* text, size_t length, gui_shaped* out)
@@ -731,16 +885,17 @@ static int directional(gui_fontset* fonts, const char* text, size_t length, gui_
     struct run
     {
         size_t start, end;
-        int font, rtl;
+        int font, rtl, hangul;
+        uint32_t tile;
     };
     struct run* runs = NULL;
     size_t count = 0, capacity = 0;
-    int rtl = fonts->rtl, font = 0;
+    int rtl = fonts->rtl;
     hb_unicode_funcs_t* unicode = hb_unicode_funcs_get_default();
     for (size_t pos = 0; pos < length;)
     {
         uint32_t cp;
-        gui_utf8_next(text + pos, length - pos, &cp);
+        size_t used = gui_utf8_next(text + pos, length - pos, &cp);
         size_t end = gui_cluster_next(text, length, pos);
         hb_script_t script = hb_unicode_script(unicode, cp);
         if (hb_unicode_general_category(unicode, cp) == HB_UNICODE_GENERAL_CATEGORY_DECIMAL_NUMBER)
@@ -751,12 +906,11 @@ static int directional(gui_fontset* fonts, const char* text, size_t length, gui_
         {
             rtl = hb_script_get_horizontal_direction(script) == HB_DIRECTION_RTL;
         }
-        int cover = gui_fontset_cover(fonts, cp);
-        if (cover >= 0)
-        {
-            font = cover;
-        }
-        if (!count || font != runs[count - 1].font || rtl != runs[count - 1].rtl)
+        uint32_t tile = 0;
+        int font = cluster_font(fonts, text, pos + used, end, cp, &tile);
+        int hangul = script == HB_SCRIPT_HANGUL;
+        if (!count || font == TILE_FONT || font != runs[count - 1].font || rtl != runs[count - 1].rtl
+            || hangul != runs[count - 1].hangul)
         {
             if (count == capacity)
             {
@@ -775,7 +929,7 @@ static int directional(gui_fontset* fonts, const char* text, size_t length, gui_
                 }
                 runs = grown;
             }
-            runs[count++] = (struct run){pos, end, font, rtl};
+            runs[count++] = (struct run){pos, end, font, rtl, hangul, tile};
         }
         runs[count - 1].end = end;
         pos = end;
@@ -803,7 +957,28 @@ static int directional(gui_fontset* fonts, const char* text, size_t length, gui_
     for (size_t i = 0; i < count && !error; ++i)
     {
         struct run* r = &runs[fonts->rtl ? count - i - 1 : i];
-        error = shape_run(fonts, r->font, r->rtl, text, length, r->start, r->end, &out->width, out);
+        if (r->font == TILE_FONT)
+        {
+            gui_glyph value = {
+                .font = TILE_FONT,
+                .id = r->tile,
+                .rtl = r->rtl,
+                .x = out->width,
+                .pen = out->width,
+                .cluster = (uint32_t)r->start
+            };
+            error = push(out, &value);
+            out->width += (int64_t)fonts->pixel_size * 64;
+            if (out->width > (int64_t)INT_MAX * 64)
+            {
+                errno = EOVERFLOW;
+                error = -1;
+            }
+        }
+        else
+        {
+            error = shape_run(fonts, r->font, r->rtl, text, length, r->start, r->end, &out->width, out);
+        }
     }
     free(runs);
     return error;
@@ -818,41 +993,7 @@ int gui_shape(gui_fontset* fonts, const char* utf8, size_t length, gui_shaped* o
         errno = EOVERFLOW;
         return -1;
     }
-    if (fonts->bidi)
-    {
-        return directional(fonts, utf8, length, out);
-    }
-    int64_t pen = 0;
-    size_t run_start = 0;
-    int run_font = -1;
-    for (size_t offset = 0; offset < length;)
-    {
-        uint32_t codepoint;
-        size_t used = gui_utf8_next(utf8 + offset, length - offset, &codepoint);
-        /* Marks and joiners stay with the preceding run; uncovered code
-         * points fall back to the first font's .notdef. */
-        int font = run_font >= 0 && gui_wcwidth(codepoint) == 0 ? run_font : gui_fontset_cover(fonts, codepoint);
-        if (font < 0)
-        {
-            font = run_font >= 0 ? run_font : 0;
-        }
-        if (font != run_font)
-        {
-            if (run_font >= 0 && shape_run(fonts, run_font, 0, utf8, length, run_start, offset, &pen, out))
-            {
-                return -1;
-            }
-            run_font = font;
-            run_start = offset;
-        }
-        offset += used;
-    }
-    if (run_font >= 0 && shape_run(fonts, run_font, 0, utf8, length, run_start, length, &pen, out))
-    {
-        return -1;
-    }
-    out->width = pen;
-    return 0;
+    return directional(fonts, utf8, length, out);
 }
 
 void gui_shaped_free(gui_shaped* shaped)
@@ -862,16 +1003,47 @@ void gui_shaped_free(gui_shaped* shaped)
     shaped->count = shaped->capacity = 0;
 }
 
+static const gui_shaped* layout(gui_fontset* fonts, const char* text, size_t length, gui_shaped* scratch)
+{
+    if (!length || length > RUN_LIMIT)
+    {
+        return gui_shape(fonts, text, length, scratch) ? NULL : scratch;
+    }
+    unsigned slot = gui_fnv1a(text, length) % RUN_SLOTS;
+    struct text_run* run = fonts->runs[slot];
+    if (run && run->length == length && run->rtl == fonts->rtl && !memcmp(run->text, text, length))
+    {
+        return &run->shape;
+    }
+    if (gui_shape(fonts, text, length, scratch))
+    {
+        return NULL;
+    }
+    if (!scratch->count || scratch->count > RUN_LIMIT)
+    {
+        return scratch;
+    }
+    size_t bytes = scratch->count * sizeof(gui_glyph);
+    struct text_run* next = malloc(sizeof(*next) + bytes);
+    if (next)
+    {
+        next->length = length;
+        next->rtl = fonts->rtl;
+        memcpy(next->text, text, length);
+        memcpy(next->glyphs, scratch->glyphs, bytes);
+        next->shape = (gui_shaped){next->glyphs, scratch->count, scratch->count, scratch->width};
+        free(run);
+        fonts->runs[slot] = next;
+    }
+    return scratch;
+}
+
 int gui_text_width(gui_fontset* fonts, const char* utf8, size_t length)
 {
-    gui_shaped shaped = {0};
-    if (gui_shape(fonts, utf8, length, &shaped))
-    {
-        gui_shaped_free(&shaped);
-        return 0;
-    }
-    int width = (int)((shaped.width + 63) >> 6);
-    gui_shaped_free(&shaped);
+    gui_shaped scratch = {0};
+    const gui_shaped* shaped = layout(fonts, utf8, length, &scratch);
+    int width = shaped ? (int)((shaped->width + 63) >> 6) : 0;
+    gui_shaped_free(&scratch);
     return width;
 }
 
@@ -886,15 +1058,16 @@ static int draw_run(
     const uint32_t* inks
 )
 {
-    gui_shaped shaped = {0};
-    if (gui_shape(fonts, utf8, length, &shaped))
+    gui_shaped scratch = {0};
+    const gui_shaped* shaped = layout(fonts, utf8, length, &scratch);
+    if (!shaped)
     {
-        gui_shaped_free(&shaped);
+        gui_shaped_free(&scratch);
         return 0;
     }
-    for (size_t index = 0; index < shaped.count; ++index)
+    for (size_t index = 0; index < shaped->count; ++index)
     {
-        const gui_glyph* value = &shaped.glyphs[index];
+        const gui_glyph* value = &shaped->glyphs[index];
         draw_glyph(
             canvas,
             fonts,
@@ -905,8 +1078,8 @@ static int draw_run(
             inks && value->cluster < length ? inks[value->cluster] : rgb
         );
     }
-    int advance = (int)round26(shaped.width);
-    gui_shaped_free(&shaped);
+    int advance = (int)round26(shaped->width);
+    gui_shaped_free(&scratch);
     return advance;
 }
 
@@ -916,12 +1089,32 @@ static int boundary(const gui_shaped* s, size_t i, int trailing)
     {
         return (int)((s->width + 63) >> 6);
     }
-    if (s->glyphs[i].rtl != trailing)
+    int rtl = s->glyphs[i].rtl;
+    if (rtl != trailing)
     {
         uint32_t cluster = s->glyphs[i].cluster;
         while (i < s->count && s->glyphs[i].cluster == cluster)
         {
             ++i;
+        }
+    }
+    /* Where two leading edges coincide, associate the embedded run's
+     * first logical offset with its other end. Each stop then has one x. */
+    if (!trailing && i && i < s->count && s->glyphs[i - 1].rtl && !s->glyphs[i].rtl)
+    {
+        if (rtl && s->glyphs[i - 1].cluster < s->glyphs[i].cluster)
+        {
+            while (i && s->glyphs[i - 1].rtl)
+            {
+                --i;
+            }
+        }
+        else if (!rtl && s->glyphs[i - 1].cluster > s->glyphs[i].cluster)
+        {
+            while (i < s->count && !s->glyphs[i].rtl)
+            {
+                ++i;
+            }
         }
     }
     return i == s->count ? (int)((s->width + 63) >> 6) : (int)round26(s->glyphs[i].pen);
@@ -973,16 +1166,8 @@ int gui_draw_text(
 int gui_text_caret_x(gui_fontset* fonts, const char* utf8, size_t length, size_t offset)
 {
     gui_shaped shaped = {0};
-    if (!fonts->bidi && offset >= length)
-    {
-        return gui_text_width(fonts, utf8, length);
-    }
-    if (gui_shape(fonts, utf8, length, &shaped))
-    {
-        gui_shaped_free(&shaped);
-        return 0;
-    }
-    int x = caret_x(&shaped, offset);
+    const gui_shaped* run = layout(fonts, utf8, length, &shaped);
+    int x = run ? caret_x(run, gui_cluster_floor(utf8, length, offset)) : 0;
     gui_shaped_free(&shaped);
     return x;
 }
@@ -1026,28 +1211,32 @@ size_t gui_text_offset_at(gui_fontset* fonts, const char* utf8, size_t length, i
     return gui_cluster_floor(utf8, length, best);
 }
 
-size_t kit_text_step(const gui_widget* field, int step, int extend)
+size_t gui_text_step(gui_fontset* fonts, const char* text, size_t length, size_t caret, size_t anchor, int step)
 {
     gui_shaped s = {0};
-    size_t next = field->caret;
-    if (!gui_shape(field->ui->fonts, field->text, field->length, &s))
+    size_t next = caret;
+    if (fonts && !gui_shape(fonts, text, length, &s))
     {
-        int x = caret_x(&s, field->caret);
-        if (!extend && field->marked && field->mark != field->caret)
+        int x = caret_x(&s, caret);
+        if (anchor != caret)
         {
-            int mark = caret_x(&s, field->mark);
+            int mark = caret_x(&s, anchor);
             if (step < 0 ? mark < x : mark > x)
             {
-                next = field->mark;
+                next = anchor;
             }
         }
         else
         {
-            next = nearest(&s, field->length, x, step, next);
+            next = nearest(&s, length, x, step, next);
         }
     }
+    else
+    {
+        next = step < 0 ? gui_cluster_previous(text, length, caret) : gui_cluster_next(text, length, caret);
+    }
     gui_shaped_free(&s);
-    return gui_cluster_floor(field->text, field->length, next);
+    return gui_cluster_floor(text, length, next);
 }
 
 void gui_draw_selected_text(
@@ -1093,7 +1282,6 @@ void gui_draw_colored_text(
     {
         return;
     }
-    if (fonts->bidi)
     {
         gui_shaped s = {0};
         if (!gui_shape(fonts, utf8, length, &s))
@@ -1135,28 +1323,11 @@ void gui_draw_colored_text(
                 }
             }
         }
+        if (newline)
+        {
+            int edge = caret_x(&s, length);
+            gui_fill(canvas, x + edge, top, height / 3, height, focused ? OK_THEME_INK : GUI_SELECTED_BG);
+        }
         gui_shaped_free(&s);
-        return;
-    }
-    int x0 = x + gui_text_caret_x(fonts, utf8, length, from), x1 = x + gui_text_caret_x(fonts, utf8, length, to);
-    if (newline)
-    {
-        x1 += height / 3;
-    }
-    gui_fill(canvas, x0, top, x1 - x0, height, focused ? OK_THEME_INK : GUI_SELECTED_BG);
-    /* The text again inside the box, so a cluster is never split in two
-     * colours and the shaping stays that of the whole line. */
-    gui_canvas clipped = *canvas;
-    if (clipped.clip_x0 < x0)
-    {
-        clipped.clip_x0 = x0;
-    }
-    if (clipped.clip_x1 > x1)
-    {
-        clipped.clip_x1 = x1;
-    }
-    if (clipped.clip_x0 < clipped.clip_x1)
-    {
-        gui_draw_text(&clipped, fonts, x, baseline, utf8, length, focused ? OK_THEME_PAPER_HI : GUI_TEXT);
     }
 }

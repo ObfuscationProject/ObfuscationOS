@@ -78,6 +78,13 @@ int home_openat(int fd,const char *path,int flags,...)
  check(fd==ETC&&!strcmp(path,"services.conf")&&(flags&O_NONBLOCK));
  if(step('V'))return -1;if(manifest_missing){errno=ENOENT;return -1;}read_offset=0;return opened(CONFIG);
 }
+int home_rmdir(const char *path)
+{
+ check(live[1] && child_exists && !strcmp(path, "/home/alice"));
+ if (step('Z')) return -1;
+ child_exists=0;
+ return 0;
+}
 int home_close(int fd)
 { check(live[slot(fd)]);live[slot(fd)]=0;return step(fd==ROOT?'r':fd==HOMES?'h':fd==CHILD?'c':fd==ETC?'e':'v'); }
 int home_fstat(int fd,struct stat *out)
@@ -141,7 +148,7 @@ class NativeLoginHomeTests(unittest.TestCase):
                   '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I', str(temporary),
                   '-I', str(ROOT / 'apps/login')]
         replacements = {'open':'home_open','openat':'home_openat','fstat':'home_fstat',
-            'fstatat':'home_fstatat','close':'home_close','fchmod':'home_fchmod','fchown':'home_fchown',
+            'rmdir':'home_rmdir','fstatat':'home_fstatat','close':'home_close','fchmod':'home_fchmod','fchown':'home_fchown',
             'read':'home_read','setresgid':'home_setresgid','setresuid':'home_setresuid',
             'getresgid':'home_getresgid','getresuid':'home_getresuid','ok_sync_persistent':'home_sync',
             'ok_syscall3':'home_syscall3','ok_syscall1':'home_syscall1','ok_syscall_ret':'home_ret'}
@@ -187,6 +194,22 @@ class NativeLoginHomeTests(unittest.TestCase):
             self.assertEqual(self.available(),-1)
             self.assertEqual(ctypes.get_errno(),errno.EEXIST)
             self.assertNotIn('K',self.events());self.clean()
+
+    def test_discard_only_the_matching_empty_home(self):
+        discard = self.lib.ok_login_home_discard
+        for mode, owner in ((0o40700, 0), (0o40700, 1000), (0o40700, 1001), (0o40755, 1000), (0o120700, 0)):
+            self.lib.home_reset()
+            self.lib.home_node(2, mode, owner, owner, 1)
+            expected = mode == 0o40700 and owner in (0, 1000)
+            self.assertEqual(discard(ctypes.byref(self.user)), 0 if expected else -1)
+            self.assertEqual(self.events(), 'RAHBNZPhr' if expected else 'RAHBNhr')
+            self.clean()
+        self.lib.home_reset()
+        self.exact_child()
+        self.lib.home_fail(6)
+        self.assertEqual(discard(ctypes.byref(self.user)), -1)
+        self.assertNotIn('P', self.events())
+        self.clean()
 
     def test_absence_is_durable_before_cancellation(self):
         confirm = self.lib.ok_login_home_confirm_absent

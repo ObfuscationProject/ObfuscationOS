@@ -535,7 +535,7 @@ The probe retries both with the bounded delays used by
   and pass through. The event queue has 64 buffers (QEMU's queue size) and
   QEMU drops an event that finds no posted buffer, so completed buffers are
   reposted as soon as their events arrive: a bottom half acknowledges its own
-  device, moves every completed event into a 256-event staging ring under the
+  device, moves every completed event into a 512-event staging ring under the
   queue lock and gives the buffer back (without a line, poll() does). After
   unlocking it reports only newly staged records through its input binding.
   Polling, activation and the harvest after enabling notifications post no

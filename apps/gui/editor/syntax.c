@@ -22,7 +22,8 @@ enum state
     REST,
     HEADER,
     INLINE,
-    VALUE
+    VALUE,
+    LUA_STRING
 };
 
 enum language syntax_language(const char* path)
@@ -104,10 +105,11 @@ static int keyword(enum language lang, const char* text, size_t n)
         " auto break case char const continue default do double else enum extern float for goto if inline int long "
         "register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while "
         "bool true false NULL ",
-        " alignas auto bool break case catch char class const constexpr continue decltype default delete do double "
+        " alignas alignof auto bool break case catch char class concept const consteval constexpr constinit continue "
+        "co_await co_return co_yield decltype default delete do double "
         "else enum explicit extern false float for friend if inline int long namespace new noexcept nullptr operator "
-        "override private protected public return short signed sizeof static struct switch template this throw true "
-        "try typedef typename union unsigned using virtual void volatile while ",
+        "override private protected public requires return short signed sizeof static struct switch template this "
+        "throw true try typedef typename union unsigned using virtual void volatile while ",
         " and as assert async await break class continue def del elif else except False finally for from global if "
         "import in is lambda None nonlocal not or pass raise return True try while with yield ",
         " case do done elif else esac export fi for function if in local return then until while echo exit ",
@@ -151,7 +153,8 @@ void syntax_step(syntax* s, const char* text, size_t length)
         if (c == '\n')
         {
             if (state != BLOCK && state != TRIPLE_SINGLE && state != TRIPLE_DOUBLE && state != FENCE
-                && state != LUA_BLOCK)
+                && state != LUA_BLOCK && state != LUA_STRING
+                && !(lang == SHELL && (state == SINGLE || state == DOUBLE)))
             {
                 state = START;
             }
@@ -160,10 +163,10 @@ void syntax_step(syntax* s, const char* text, size_t length)
         {
             tag = state == REST ? COMMENT : HEADING;
         }
-        else if (state == BLOCK || state == LUA_BLOCK)
+        else if (state == BLOCK || state == LUA_BLOCK || state == LUA_STRING)
         {
-            tag = COMMENT;
-            if ((state == BLOCK && c == '*' && next == '/') || (state == LUA_BLOCK && c == ']' && next == ']'))
+            tag = state == LUA_STRING ? STRING_LITERAL : COMMENT;
+            if ((state == BLOCK && c == '*' && next == '/') || (state != BLOCK && c == ']' && next == ']'))
             {
                 n = 2;
                 state = CODE;
@@ -175,7 +178,7 @@ void syntax_step(syntax* s, const char* text, size_t length)
         {
             tag = STRING_LITERAL;
             char quote = state == INLINE ? 96 : state == SINGLE || state == TRIPLE_SINGLE ? 39 : '"';
-            if (c == '\\' && next && next != '\n')
+            if (c == '\\' && next && next != '\n' && !(lang == SHELL && state == SINGLE))
             {
                 n = 2;
             }
@@ -268,6 +271,12 @@ void syntax_step(syntax* s, const char* text, size_t length)
                 state = c == 39 ? TRIPLE_SINGLE : TRIPLE_DOUBLE;
                 n = 3;
             }
+        }
+        else if (lang == LUA && c == '[' && next == '[')
+        {
+            state = LUA_STRING;
+            tag = STRING_LITERAL;
+            n = 2;
         }
         else if (lang == SHELL && c == '$')
         {

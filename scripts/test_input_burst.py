@@ -33,7 +33,8 @@ import tempfile
 import time
 
 from qemu_desktop import check_smp
-from test_display_input import Qmp, client_view, guest_command
+from qemu_distro import qemu_exit
+from test_display_input import Qmp, client_view, guest_command, smp_checks
 
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 EVDEV = {"a": 30, "b": 48, "c": 46, "d": 32, "e": 18, "f": 33, "g": 34, "h": 35, "i": 23, "j": 36, "k": 37,
@@ -71,6 +72,8 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path, help="New directory for the log and result")
     parser.add_argument("--native-profile", action="store_true", help="The qualified native PPC CPU profile")
+    parser.add_argument("--trace-queue-full", action="store_true",
+                        help="Trace QEMU virtio_input_queue_full in input.trace (requires QEMU log tracing)")
     parser.add_argument("--events", type=event_count, default=100, help="Key events (1-1638)")
     parser.add_argument("--busy-us", type=int, default=20000)
     parser.add_argument("--read-events", type=int, default=16, help="Records the client asks for per read (1-512)")
@@ -87,6 +90,8 @@ def main() -> int:
         qmp_path = Path(directory) / "qmp.sock"
         command = guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, qmp_path,
                                 args.native_profile, cpus=args.smp)
+        if args.trace_queue_full:
+            command.extend(["-trace", "enable=virtio_input_queue_full,file=" + str(out / "input.trace").replace(",", ",,")])
         result["command"] = command
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + args.timeout
@@ -96,7 +101,7 @@ def main() -> int:
             if readable:
                 chunk = os.read(process.stdout.fileno(), 65536)
                 if not chunk:
-                    raise RuntimeError("QEMU exited")
+                    raise RuntimeError(qemu_exit(process.wait(timeout=5)))
                 serial.extend(chunk)
                 for bad in (b"OK_TEST_FAIL ", b"OK_SEAT_CLIENT fail="):
                     if bad in serial:
@@ -109,7 +114,7 @@ def main() -> int:
                 pump(0.1)
 
         try:
-            qmp = Qmp(qmp_path, deadline)
+            qmp = Qmp(qmp_path, deadline, process)
             until(lambda: b"OK_DISTRIBUTION boot=complete" in serial and b"oksh> " in serial, "the shell")
             if args.smp > 1:
                 result["smp"] = check_smp(serial, args.arch, args.smp)
@@ -144,6 +149,9 @@ def main() -> int:
                 raise RuntimeError(f"{len(got)} of {len(want)} key events in order up to {first}, "
                                    f"kernel dropped {report.group(4)}, driver dropped {report.group(5)}, recovery {report.group(9)}")
             until(lambda: b"OK_SEAT_CLIENT release=pass" in serial[start:], "the lease release")
+            if args.smp > 1:
+                until(lambda: b"oksh> " in serial[start:], "the prompt after seatprobe")
+                result["probe"] = smp_checks(bytes(serial), args.smp, start)
             result["status"] = "passed"
             print(f"PASS scope=hardware arch={args.arch} burst={args.events} received={len(got)} in_order=yes "
                   f"device={report.group(2)} dropped=0 driver_dropped=0 busy_us={args.busy_us} read_events={args.read_events} "

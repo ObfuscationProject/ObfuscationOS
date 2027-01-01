@@ -319,6 +319,31 @@ static struct desktop* action_model(void)
     return &d;
 }
 
+static void program_help(void)
+{
+    struct desktop* d = action_model();
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    d->control = pair[0];
+    d->entry_count = 2;
+    d->entries[0] = (dk_entry){.id = "files", .app_id = "one", .name_key = "files"};
+    d->entries[1] = (dk_entry){.id = "help", .exec = "/bin/wledit --guide", .name_key = "help"};
+    program_menu(d, task_entry(d, 0), 0, 8);
+    int row = 0;
+    while (row < d->sheet.count && d->sheet.rows[row].action != OPEN_HELP)
+    {
+        ++row;
+    }
+    assert(row < d->sheet.count);
+    sheet_action(d, row);
+    struct native_command command;
+    assert(read(pair[1], &command, sizeof(command)) == sizeof(command));
+    assert(command.action == NATIVE_RUN && !strcmp(command.id, "help"));
+    assert(!strcmp(command.exec, "/bin/wledit --guide=files"));
+    close(pair[0]);
+    close(pair[1]);
+}
+
 static void lock_after_launch(void)
 {
     for (int document = 0; document <= 1; ++document)
@@ -331,7 +356,7 @@ static void lock_after_launch(void)
         strcpy(d->entries[0].id, "files");
         strcpy(d->entries[0].exec, "/bin/files");
         int launch = document ? NATIVE_DOCUMENT : NATIVE_RUN;
-        assert(!submit(d, launch, 0, 0));
+        assert(!submit(d, launch, 0, 0, NULL));
         struct native_command command;
         assert(read(pair[1], &command, sizeof(command)) == sizeof(command));
         if (document)
@@ -1114,11 +1139,12 @@ static void notification_channel(struct desktop* d)
     assert(!strcmp(d->inbox.items[0].reopen, "editor") && !strcmp(d->inbox.items[0].notice.body, "finished"));
     d->visible.layout = (struct dk_layout){.width = 800, .clock_x = 680, .power_x = 762};
     panel_button(d, 710, 10, 0x110u, 1);
-#ifdef OK_GUI_NATIVE
     assert(d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_DATE);
+    assert(dk_sheet_hit(&d->sheet, 150, 280) == 2);
+    calendar_key(d, &(gui_key){.pressed = 1, .sym = GUI_KEY_TAB});
+    assert(d->sheet.selected == 2);
     panel_button(d, 710, 10, 0x111u, 1);
     assert(!d->surfaces[SURFACE_SHEET].layer);
-#endif
     struct surface* inbox = &d->surfaces[SURFACE_INBOX];
     assert(inbox->layer);
     d->inbox.count = DK_VISIBLE + 2;
@@ -1143,6 +1169,52 @@ static void notification_channel(struct desktop* d)
     surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_DELETE});
     surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_ESCAPE});
     assert(!inbox->layer && !d->inbox.count);
+    d->inbox.quiet = 1;
+    for (int i = 0; i < 3; i++)
+    {
+        if (i == 1)
+        {
+            d->entries[0] = (dk_entry){.id = "clock", .name_key = "clock", .exec = "/bin/wlclock"};
+        }
+        int pair[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+        d->note_fd = pair[0];
+        d->note_pid = 77;
+        d->note_deadline = ms + 100;
+        assert(write(pair[1], i == 2 ? "OKCLOCK1 G 0\n" : "OKCLOCK1 T 1\n", 13) == 13);
+        note_read(d);
+#ifdef OK_GUI_NATIVE
+        struct native_command query;
+        assert(read(channel[1], &query, sizeof(query)) == sizeof(query));
+        assert(query.action == NATIVE_IDENTIFY && query.shot == 77);
+        struct native_fault reply = {.tag = '?'};
+        strcpy(reply.id, d->entries[0].id);
+        assert(write(channel[1], &reply, sizeof(reply)) == sizeof(reply));
+        session_reply(d);
+        session_reply(d);
+#endif
+        clock_snapshot snapshot;
+        ssize_t bytes = read(pair[1], &snapshot, sizeof(snapshot));
+        if (!i)
+        {
+            assert(!bytes && !d->reminders.serial);
+        }
+        else
+        {
+            assert(
+                bytes == sizeof(snapshot) && snapshot.timers[0].id == 1 && snapshot.timers[0].value == ms + 1000
+                && !snapshot.rejected
+            );
+        }
+        close(pair[1]);
+    }
+    assert(interval == 1000);
+    ms += 1000;
+    panel_time(d, ms);
+    panel_time(d, ms);
+    assert(d->inbox.count == 1 && !strcmp(d->inbox.items[0].reopen, "clock"));
+    assert(!d->surfaces[SURFACE_NOTICE].layer && !d->reminders.view.timers[0].id);
+    d->inbox = (dk_inbox){0};
 #ifdef OK_GUI_NATIVE
     close(channel[0]);
     close(channel[1]);
@@ -1503,6 +1575,7 @@ int main(int argc, char** argv)
     leave(d);
 #ifdef OK_GUI_NATIVE
     desktop_models(&d->fonts);
+    program_help();
     lock_after_launch();
     launch_in_progress();
     reduced_space();

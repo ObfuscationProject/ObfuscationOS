@@ -16,6 +16,13 @@ static int model_sync(int fd)
     return fd < 0;
 }
 
+static int full(int fd)
+{
+    (void)fd;
+    errno = ENOSPC;
+    return -1;
+}
+
 static int saved_step(void)
 {
     char text[9] = {0};
@@ -171,6 +178,9 @@ int main(int argc, char** argv)
     request.kind = SETUP_PREFS;
     assert(setup_parse(&request, sizeof(request), &parsed));
     assert(setup_save(directory, &parsed, model_sync) == SAVED);
+    parsed.step = 2;
+    assert(setup_save(directory, &parsed, full) == SAVE_FAILED && saved_step() == 3);
+    assert(faccessat(directory, ".setup", F_OK, 0) < 0 && errno == ENOENT);
     assert(!strcmp(ts_cities[53].en, "Sydney"));
     /* The last step must not count as saved before the choice to skip the
      * network is: without the marker netd would go online later. */

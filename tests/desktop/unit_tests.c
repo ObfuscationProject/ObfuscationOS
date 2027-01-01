@@ -5,7 +5,7 @@
  * and file handling with a fake file system. Built by tools/build_desktop.py
  * host (also with ASan/UBSan); tests/desktop/run_host_tests.py runs it.
  *
- *   unit_tests FONT_DIR NAMES_TSV
+ *   unit_tests FONT_DIR NAMES_TSV|--text
  */
 #define _POSIX_C_SOURCE 200809L
 #include "editor.h"
@@ -100,6 +100,7 @@ static void test_vt_basic(void)
     feed(&term, "hello\r\nworld");
     CHECK(!strcmp(row(&term, 0), "hello") && !strcmp(row(&term, 1), "world"));
     CHECK(term.x == 5 && term.y == 1);
+    CHECK(term.bytes == 12 && term.last_printed == 'd');
     feed(&term, "\x1b[2;3H*");
     CHECK(!strcmp(row(&term, 1), "wo*ld") && term.x == 3);
     feed(&term, "\x1b[1;1H\x1b[K");
@@ -452,6 +453,162 @@ static int command_of(uint32_t code, uint32_t mods)
     return gui_edit_command(&key);
 }
 
+/* Unicode 18.0.0 UAX #29. Each string in a row is one extended grapheme.
+ * Concatenate before testing so the no-break and break cases interact. */
+static void test_graphemes(void)
+{
+    static const char* const cases[][6] = {
+        {"\r\n", "\r", "a", "\n", "\u0301"},                  /* GB3-5 */
+        {"ᄀ각ᆨ", "ᄀ각", "힣ᆨ", "ᅡᅡ"},                    /* GB6-8 */
+        {"a\u0308\u0301", "b\u200d", "中", "か\u3099", "ﾊﾞ"}, /* GB9 */
+        {"\u0600A\u0903", "\u0600", "\t"},                    /* GB9a-b */
+        {"\u094d\u093cक", "x"},                               /* GB9c also applies without a preceding consonant. */
+        {"क्\u200dष", "क्क्त", "क्\u200c", "ष"},                  /* GB9c */
+        {"👩🏽‍💻",
+         "🧑🏾‍❤️‍💋‍🧑🏼",
+         "👨‍👩‍👧‍👦",
+         "x‍",
+         "🙂"},                       /* GB11 */
+        {"🇬🇧", "🇯🇵", "🇨", "!", "🇪🇺"}, /* GB12-13 */
+        {"🇦🇧\u0301", "🇨🇩", "🇪‍", "🇫"},
+        {"1️⃣", "☀︎", "☀️", "木\U000e0100", "🏴\U000e0067\U000e0062\U000e007f"},
+        {"a", "\u200b", "b", "\u2066", "c"},
+        {"\u0915\u093c", "\u0915", "\u0915\u094d\u093c\u0915"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++)
+    {
+        char line[256] = "";
+        for (int j = 0; cases[i][j]; j++)
+        {
+            strcat(line, cases[i][j]);
+        }
+        size_t n = strlen(line), start = 0;
+        for (int j = 0; cases[i][j]; j++)
+        {
+            size_t end = start + strlen(cases[i][j]);
+            CHECK(gui_cluster_next(line, n, start) == end);
+            CHECK(gui_cluster_previous(line, n, end) == start);
+            for (size_t at = start; at < end; at++)
+            {
+                CHECK(gui_cluster_floor(line, n, at) == start);
+                CHECK(gui_cluster_ceil(line, n, at) == (at == start ? start : end));
+            }
+            start = end;
+        }
+    }
+    char long_mark[2048] = "a";
+    for (int i = 0; i < 800; i++)
+    {
+        strcat(long_mark, ACUTE);
+    }
+    CHECK(!gui_cluster_previous(long_mark, strlen(long_mark), strlen(long_mark)));
+    CHECK(gui_cluster_floor("a\x80\x80", 3, 2) == 2);
+}
+
+static void test_grapheme_grid(void)
+{
+    const char* examples[] = {
+        "👨‍👩‍👧‍👦",
+        "🧑🏾‍❤️‍💋‍🧑🏼",
+        "🇯🇵",
+        "👩🏽‍💻",
+        "1️⃣",
+        "❤️",
+        "한",
+        "か\u3099"
+    };
+    for (size_t i = 0; i < sizeof(examples) / sizeof(*examples); i++)
+    {
+        vt t;
+        CHECK(!vt_init(&t, 4, 3));
+        feed(&t, "abc");
+        const char* text = examples[i];
+        for (size_t j = 0; text[j]; j++)
+        {
+            vt_write(&t, (const uint8_t*)text + j, 1);
+        }
+        CHECK(t.y == 1 && t.x == 2 && t.screen[4].width == 2 && !t.screen[5].width);
+        CHECK(!strcmp(row(&t, 1), text));
+        CHECK(!vt_resize(&t, 6, 3));
+        CHECK(!strncmp(row(&t, 0), "abc", 3) && !strcmp(row(&t, 0) + 3, text));
+        feed(&t, "\b\b\033[2P");
+        CHECK(t.x == 3 && !strcmp(row(&t, 0), "abc"));
+        vt_free(&t);
+    }
+}
+
+static void test_grapheme_draw(gui_fontset* ui, gui_fontset* mono)
+{
+    const char* samples[] =
+        {"e\u0301", "한", "한", "힣", "か\u3099", "👩🏽‍💻", "🇬🇧", "1️⃣", "❤️", "🙂", "\U0010ffff"};
+    for (size_t i = 0; i < sizeof(samples) / sizeof(*samples); i++)
+    {
+        const char* str = samples[i];
+        size_t n = strlen(str);
+        for (int face = 0; face < 2; face++)
+        {
+            gui_fontset* f = face ? ui : mono;
+            gui_shaped shaped = {0};
+            CHECK(!gui_shape(f, str, n, &shaped) && shaped.count && shaped.width > 0);
+            for (size_t j = 0; j < shaped.count; j++)
+            {
+                CHECK(!shaped.glyphs[j].cluster && shaped.glyphs[j].id);
+                if (i < 5)
+                {
+                    CHECK(shaped.glyphs[j].font < 2);
+                }
+            }
+            gui_shaped_free(&shaped);
+            int width = gui_text_width(f, str, n);
+            CHECK(width <= gui_fontset_size(f) + 1);
+            for (int x = 0; x <= width; x++)
+            {
+                size_t at = gui_text_offset_at(f, str, n, x);
+                CHECK(!at || at == n);
+            }
+        }
+    }
+    for (const char* p = "ΩЖёあカ한─╬≤→✓"; *p;)
+    {
+        uint32_t cp;
+        p += gui_utf8_next(p, strlen(p), &cp);
+        if (cp != U'한')
+        {
+            CHECK(gui_fontset_cover(ui, cp) >= 0);
+        }
+    }
+    uint32_t pixels[32 * 32] = {0};
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 32, 32, 32);
+    uint32_t blank = gui_canvas_digest(&canvas);
+    gui_draw_text(&canvas, ui, 2, 20, "\U0010ffff", 4, GUI_TEXT);
+    uint32_t digest = gui_canvas_digest(&canvas);
+    memset(pixels, 0, sizeof(pixels));
+    gui_draw_text(&canvas, ui, 2, 20, "\U0010fffe", 4, GUI_TEXT);
+    CHECK(digest != blank && digest != gui_canvas_digest(&canvas));
+    memset(pixels, 0, sizeof(pixels));
+    gui_draw_codepoint(&canvas, mono, 4, 20, 7, U'Ж', GUI_TEXT);
+    CHECK(blank != gui_canvas_digest(&canvas));
+    int outside = 0;
+    for (int i = 0; i < 32 * 32; i++)
+    {
+        outside |= pixels[i] && (i % 32 < 4 || i % 32 >= 11);
+    }
+    CHECK(!outside);
+    gui_draw_codepoint(&canvas, mono, 4, 20, 7, UINT32_MAX, GUI_TEXT);
+    const char* mixed = "aאבג12ב";
+    size_t n = strlen(mixed);
+    for (size_t at = 0;; at = gui_cluster_next(mixed, n, at))
+    {
+        int x = gui_text_caret_x(ui, mixed, n, at);
+        CHECK(gui_text_offset_at(ui, mixed, n, x) == at);
+        if (at == n)
+        {
+            break;
+        }
+    }
+}
+
 static void test_edit_helpers(void)
 {
     const char* text = "e" ACUTE ZHONG FAMILY THUMB FLAG_CN FLAG_JP "\n" ACUTE "x";
@@ -579,6 +736,19 @@ static void test_entry_selection(gui_fontset* fonts)
     CHECK(!gui_ui_paste(&ui, "\xf0\x9f\x98\x80", 4));
     gui_entry_selection(entry, &from, &to);
     CHECK(from == GUI_ENTRY_LIMIT - 3 && to == GUI_ENTRY_LIMIT - 2 && entry->length == to);
+
+    gui_set_text(entry, "אבג");
+    press(&ui, 107, 0);
+    press(&ui, 106, GUI_MOD_SHIFT);
+    CHECK(entry->marked && entry->mark == 6 && entry->caret == 4);
+    press(&ui, 14, 0);
+    CHECK(!strcmp(entry->text, "אב"));
+    gui_set_text(entry, "👩💻");
+    entry->caret = 4;
+    CHECK(gui_ui_text_edit(&ui, &(gui_text_edit){.commit = "‍", .commit_length = 3}));
+    CHECK(entry->caret == entry->length);
+    press(&ui, 14, 0);
+    CHECK(!entry->length);
 
     /* The mouse: a drag selects, a double click takes a word, a triple all. */
     gui_set_text(entry, "one " ZHONG WEN " two");
@@ -718,8 +888,14 @@ static void test_lazy_faces(gui_fontset* ui)
 
 static void test_text(gui_fontset* ui, gui_fontset* mono)
 {
+    char changing[] = "iii";
+    int narrow = gui_text_width(ui, changing, 3);
+    memcpy(changing, "WWW", 3);
+    CHECK(gui_text_width(ui, changing, 3) > narrow);
+    CHECK(gui_text_width(ui, "iii", 3) == narrow);
     CHECK(gui_fontset_cover(ui, 'A') == 0 && gui_fontset_cover(ui, 0x4e2d) == 1);
     CHECK(gui_fontset_cover(mono, 0x4e2d) == 0 && gui_fontset_cover(mono, 0x3042) == 0);
+    CHECK(gui_fontset_cover(mono, U'έ') == 1);
     CHECK(gui_fontset_cover(mono, 0x0e01) == -1); /* Thai is outside the subset */
     int cell = gui_fontset_advance(mono, 'M');
     CHECK(cell == 7);
@@ -1089,9 +1265,13 @@ static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* direc
         {
             CHECK(!damage.count);
         }
-        if (i == 3 || i == 4)
+        if (i == 3)
         {
             CHECK(damage.count == 1 && damage.rects[0].height == ed.text->height - 4);
+        }
+        if (i == 4)
+        {
+            CHECK(damage.count == 1 && damage.rects[0].height == gui_fontset_line_height(fonts) + 4);
         }
         check_picture(&pair, &damage, paint_editor, &ed);
     }
@@ -1107,6 +1287,26 @@ static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* direc
     editor_key_damage(&ed, &erase, &damage);
     CHECK(!ed.length);
     check_picture(&pair, &damage, paint_overhang, &ed);
+
+    gui_key bracket;
+    gui_key_translate(26, 0, 1, &bracket);
+    editor_key(&ed, &bracket);
+    type(&ed, "\nb\nc");
+    gui_key_translate(27, 0, 1, &bracket);
+    editor_key(&ed, &bracket);
+    CHECK(!strcmp(ed.data, "[\n    b\n    c]"));
+    damage.count = 0;
+    gui_damage_add(&damage, pair.w, pair.h, (gui_rect){0, 0, pair.w, pair.h});
+    check_picture(&pair, &damage, paint_editor, &ed);
+    gui_key left;
+    gui_key_translate(105, 0, 1, &left);
+    for (int i = 0; i < 2; i++)
+    {
+        damage.count = 0;
+        editor_key_damage(&ed, &left, &damage);
+        CHECK(damage.count && damage.rects[0].height >= ed.text->height - 4);
+        check_picture(&pair, &damage, paint_editor, &ed);
+    }
     editor_free(&ed);
     free(pair.pixels);
 
@@ -1288,7 +1488,7 @@ static void test_editor(gui_fontset* fonts)
     editor_key(&ed, &key); /* A repeat cannot confirm the close. */
     CHECK(!ed.quit && ed.quit_armed);
     ctrl(&ed, 31); /* Ctrl+S */
-    CHECK(fs.saves == 1 && fs.length == 10 && !ed.dirty && !strcmp(ed.message, "Saved (probably). 10 bytes"));
+    CHECK(fs.saves == 1 && fs.length == 10 && !ed.dirty && !strcmp(ed.message, "Saved. 10 bytes"));
     editor_request_quit(&ed);
     CHECK(ed.quit);
     ed.quit = 0;
@@ -1489,6 +1689,30 @@ static void test_editor_selection(gui_fontset* fonts)
     ctrl(&ed, 30);
     editor_press(&ed, 111, 0);
     CHECK(document_is(&ed, ""));
+
+    const char* joined = "a👩🏽‍💻🇫🇷";
+    editor_press(&ed, 47, GUI_MOD_CTRL);
+    editor_paste(&ed, joined, strlen(joined));
+    editor_press(&ed, 105, GUI_MOD_SHIFT);
+    CHECK(ed.marked && ed.caret == strlen(joined) - 8);
+    editor_press(&ed, 111, 0);
+    editor_press(&ed, 14, 0);
+    CHECK(document_is(&ed, "a"));
+    editor_press(&ed, 14, 0);
+
+    char rtl[1200];
+    for (size_t j = 0; j < sizeof(rtl); j += 2)
+    {
+        memcpy(rtl + j, "א", 2);
+    }
+    editor_press(&ed, 47, GUI_MOD_CTRL);
+    editor_paste(&ed, rtl, sizeof(rtl));
+    editor_press(&ed, 106, GUI_MOD_SHIFT);
+    CHECK(ed.marked && ed.mark == sizeof(rtl) && ed.caret == sizeof(rtl) - 2);
+    editor_press(&ed, 105, 0);
+    CHECK(!ed.marked && ed.caret == sizeof(rtl));
+    ctrl(&ed, 30);
+    editor_press(&ed, 111, 0);
 
     /* The mouse. */
     type(&ed, "one two\nthree four\nlast");
@@ -1707,6 +1931,14 @@ static void test_files(gui_fontset* fonts)
     CHECK(files_init(&app, fonts, NULL, &io, 560, 420 + GUI_CONTENT_Y) == 0);
     files_reveal(&app, "/root", "notes.txt");
     CHECK(app.list->selected == 2 && !strcmp(app.name_entry->text, "notes.txt"));
+    gui_focus(&app.ui, app.name_entry);
+    gui_set_text(app.name_entry, "a👨‍👩‍👧‍👦");
+    press_mod(&app, 107, 0);
+    press_mod(&app, 105, GUI_MOD_SHIFT);
+    CHECK(app.name_entry->caret == 1 && app.name_entry->marked);
+    press_mod(&app, 111, 0);
+    CHECK(!strcmp(app.name_entry->text, "a"));
+    gui_focus(&app.ui, app.list);
     files_chdir(&app, "/root");
     /* Folders first, then names in byte order; the name field follows the selection. */
     CHECK(
@@ -1714,6 +1946,9 @@ static void test_files(gui_fontset* fonts)
         && !strcmp(app.entries[2].name, "notes.txt")
     );
     CHECK(!strcmp(app.name_entry->text, "docs") && !strcmp(app.message, "3 entries"));
+    app.ui.dirty = 0;
+    files_wheel(&app, app.list->x + 2, app.list->y + 2, -1);
+    CHECK(!app.ui.dirty && !app.list->top);
     /* Size changes reorder the list, but the same file should stay marked. */
     press_mod(&app, 31, GUI_MOD_CTRL);
     CHECK(!strcmp(app.entries[1].name, "notes.txt"));
@@ -1722,8 +1957,13 @@ static void test_files(gui_fontset* fonts)
     press_mod(&app, 103, GUI_MOD_CTRL);
     tree.size[0] = 1;
     files_refresh(&app);
-    CHECK(app.entries[2].selected && !strcmp(app.entries[2].name, "notes.txt"));
+    CHECK(app.marked == 1 && app.entries[2].selected && !strcmp(app.entries[2].name, "notes.txt"));
+    press_mod(&app, 30, GUI_MOD_CTRL);
+    CHECK(app.marked == app.count);
+    press_mod(&app, 108, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    CHECK(app.marked == app.count);
     press_mod(&app, 102, 0);
+    CHECK(!app.marked);
     press_mod(&app, 31, GUI_MOD_CTRL);
     press_mod(&app, 31, GUI_MOD_CTRL);
     gui_focus(&app.ui, app.name_entry);
@@ -2680,6 +2920,7 @@ static void test_missing_log(gui_fontset* fonts)
     logs_select(&app, 1);
     CHECK(fake.sizes == 1 && fake.failures == 1 && fake.error == ENOENT && !strcmp(fake.step, "size"));
     CHECK(strstr(app.status->text, "not present"));
+    CHECK(app.text->empty_text && strstr(app.text->empty_text, "unavailable"));
     app.ui.dirty = 0;
     for (int tick = 0; tick < 1 + 2 + 4 + 8 + 3 * LOGS_RETRY_TICKS; ++tick)
     {
@@ -2853,9 +3094,11 @@ static void test_names(const char* registry_path)
         gui_names_configure((gui_name_style)style, GUI_LOCALE_ZH);
         CHECK(!strcmp(gui_display_name("desktop", "x"), "桌面"));
         CHECK(!strcmp(gui_display_name("disks", "x"), "磁盘"));
+        CHECK(!strcmp(gui_display_name("clock", "x"), "时钟"));
         gui_names_configure((gui_name_style)style, GUI_LOCALE_EN);
         CHECK(!strcmp(gui_display_name("desktop", "x"), "Desktop"));
         CHECK(!strcmp(gui_display_name("disks", "x"), "Disks"));
+        CHECK(!strcmp(gui_display_name("clock", "x"), "Clock"));
     }
     /* Every user-visible id the rounds name exists; every entry resolves in
      * zh and en, in both styles; apps differ between the styles. */
@@ -2894,7 +3137,8 @@ static void test_names(const char* registry_path)
         }
     }
     CHECK(gui_name_kind_of("calc") == GUI_NAME_APP);
-    CHECK(entries >= 23 && apps >= 17 && plain_only == 2);
+    CHECK(gui_name_kind_of("clock") == GUI_NAME_APP);
+    CHECK(entries >= 29 && apps >= 23 && plain_only == 4);
     CHECK(gui_names_parse("bad\tline\n") != 0);
     CHECK(gui_names_parse("id\tapp\ta\tb\tc\t\n") != 0);
     CHECK(gui_names_parse("id\tjoke\ta\tb\tc\td\n") != 0);                     /* unknown kind */
@@ -2977,7 +3221,7 @@ static void test_theme(gui_fontset* ui, const char* font_dir)
     gui_canvas_init(&canvas, pixels, W, H, W);
     gui_fill(&canvas, 0, 0, W, H, OK_THEME_PAPER);
     chrome.focused = 1;
-    gui_chrome_status(&chrome, &canvas, W, H, "Saved (probably).");
+    gui_chrome_status(&chrome, &canvas, W, H, "Saved.");
     gui_chrome_draw(&chrome, &canvas, W, H, "notes.txt");
 #ifdef OK_GUI_SERVER_FRAME
     CHECK(pixels[0] == OK_THEME_PAPER && gui_chrome_hit(W, 40, 10) == GUI_CHROME_NONE);
@@ -3767,7 +4011,7 @@ static void test_languages(gui_fontset* fonts, const char* font_dir)
         CHECK(editor_init(&ed, fonts, NULL, &document, 560, 400 + GUI_CONTENT_Y) == 0);
         labels_fit(&ed.ui, fonts, "wledit");
         editor_paste_failed(&ed, ENOENT);
-        CHECK(!strcmp(ed.status->text, chinese ? "没有可粘贴的内容  LF" : "Nothing to paste  LF"));
+        CHECK(!strcmp(ed.status->text, chinese ? "没有可粘贴的内容  LF  UTF-8" : "Nothing to paste  LF  UTF-8"));
         editor_free(&ed);
         files_io files = {
             .list = fake_list,
@@ -3831,6 +4075,184 @@ static void editor_button(editor* ed, gui_widget* button)
 {
     editor_pointer_button(ed, button->x + 5, button->y + 6, 0x110, 1);
     editor_pointer_button(ed, button->x + 5, button->y + 6, 0x110, 0);
+}
+
+static void test_editor_encodings(gui_fontset* fonts)
+{
+    static const struct
+    {
+        const char *name, *bytes, *suffix;
+        size_t length, added;
+    } cases[] = {
+        {"UTF-16LE", "\xff\xfe-N=\xd8\0\xde\xac \r\0\n\0", "a\0", 14, 2},
+        {"UTF-16BE", "\xfe\xffN-\xd8=\xde\0 \xac\0\r\0\n", "\0a", 14, 2},
+        {"GB18030", "\xd6\xd0\x94\x39\xfc\x36\xa2\xe3\r\n", "a", 10, 1},
+        {"UTF-8 BOM", "\xef\xbb\xbf中😀€\r\n", "a", 15, 1}
+    };
+
+    static editor ed;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i)
+    {
+        struct fake_fs fs = {.path = "code.py", .exists = 1, .length = cases[i].length};
+        memcpy(fs.data, cases[i].bytes, fs.length);
+        editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+        CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+        editor_open(&ed, fs.path);
+        CHECK(document_is(&ed, "中😀€\r\n") && ed.crlf && strstr(ed.status->text, cases[i].name));
+        ctrl(&ed, 20);
+        CHECK(!ed.length && ed.encoding == GUI_UTF8);
+        editor_press(&ed, 15, GUI_MOD_CTRL);
+        CHECK(strstr(ed.status->text, cases[i].name));
+        ctrl(&ed, 107);
+        type(&ed, "a");
+        editor_save(&ed);
+        CHECK(!ed.dirty && fs.length == cases[i].length + cases[i].added);
+        CHECK(
+            !memcmp(fs.data, cases[i].bytes, cases[i].length)
+            && !memcmp(fs.data + cases[i].length, cases[i].suffix, cases[i].added)
+        );
+        editor_press(&ed, 31, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+        gui_set_text(ed.path_entry, "copy.lua");
+        editor_press(&ed, 28, 0);
+        CHECK(!strcmp(fs.path, "copy.lua") && ed.code.language == LUA && strstr(ed.status->text, cases[i].name));
+        CHECK(fs.length == cases[i].length + cases[i].added && !memcmp(fs.data, cases[i].bytes, cases[i].length));
+        editor_open(&ed, fs.path);
+        CHECK(document_is(&ed, "中😀€\r\na"));
+        memcpy(fs.data, "\xff\xfe\x00\xd8", 4);
+        fs.length = 4;
+        editor_disk_changed(&ed);
+        CHECK(document_is(&ed, "中😀€\r\na") && strstr(ed.status->text, cases[i].name));
+        ctrl(&ed, 49);
+        CHECK(!ed.length && ed.encoding == GUI_UTF8);
+        editor_free(&ed);
+    }
+    char* bytes = NULL;
+    size_t length;
+    CHECK(gui_encode_document("abc", 3, 6, GUI_UTF16_BE, &bytes, &length) == EFBIG && !bytes);
+    const char* lowest = "\x81\x30\x81\x30";
+    char* raw = strdup(lowest);
+    enum gui_encoding kind = GUI_UTF8;
+    length = 4;
+    CHECK(
+        !gui_decode_document(&raw, &length, 4, &kind, 0) && kind == GUI_GB18030 && length == 2
+        && !memcmp(raw, "\xc2\x80", 2)
+    );
+    CHECK(!gui_encode_document(raw, length, 4, kind, &bytes, &length) && length == 4 && !memcmp(bytes, lowest, 4));
+    free(raw);
+    free(bytes);
+}
+
+static void test_editor_blocks(gui_fontset* fonts)
+{
+    static editor ed;
+    struct fake_fs fs = {.path = "code.py", .exists = 1, .data = "if x:\r\n\tpass\r\nnext"};
+    fs.length = strlen(fs.data);
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, fs.path);
+    ed.mark = 14;
+    ed.caret = 2;
+    ed.marked = 1;
+    editor_press(&ed, 15, 0);
+    CHECK(document_is(&ed, "    if x:\r\n\t\tpass\r\nnext") && ed.marked && !ed.caret && ed.change_at == 1);
+    editor_undo(&ed);
+    CHECK(document_is(&ed, fs.data) && ed.mark == 14 && ed.caret == 2 && !ed.dirty);
+    editor_redo(&ed);
+    editor_press(&ed, 15, GUI_MOD_SHIFT);
+    CHECK(document_is(&ed, fs.data) && ed.marked && !ed.caret && ed.change_at == 2);
+    ctrl(&ed, 107);
+    type(&ed, "abc");
+    editor_press(&ed, 14, 0);
+    editor_press(&ed, 14, 0);
+    editor_undo(&ed);
+    CHECK(document_is(&ed, "if x:\r\n\tpass\r\nnextabc"));
+    editor_undo(&ed);
+    CHECK(document_is(&ed, fs.data));
+    ctrl(&ed, 30);
+    type(&ed, "rename");
+    editor_undo(&ed);
+    CHECK(document_is(&ed, fs.data) && ed.marked);
+    editor_free(&ed);
+}
+
+static void test_editor_words(gui_fontset* fonts)
+{
+    static editor ed;
+    struct fake_fs fs = {.path = "note", .exists = 1, .data = "Cat cat cat_ cat9 bobcat (cat)\n"};
+    fs.length = strlen(fs.data);
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, fs.path);
+    ctrl(&ed, 35);
+    type(&ed, "cat");
+    CHECK(ed.find.count == 6 && ed.words->visible);
+    editor_press(&ed, 17, GUI_MOD_ALT);
+    CHECK(ed.find.count == 3 && !strcmp(ed.find.count_label->text, "1 / 3"));
+    editor_press(&ed, 46, GUI_MOD_ALT);
+    CHECK(ed.find.count == 2 && ed.mark == 4);
+    editor_press(&ed, 15, 0);
+    type(&ed, "dog");
+    editor_press(&ed, 28, GUI_MOD_CTRL);
+    CHECK(document_is(&ed, "Cat dog cat_ cat9 bobcat (dog)\n") && !ed.find.count && ed.change_count == 1);
+    editor_undo(&ed);
+    CHECK(document_is(&ed, fs.data) && ed.find.count == 2);
+    editor_button(&ed, ed.words);
+    CHECK(ed.find.count == 5);
+    ctrl(&ed, 34);
+    CHECK(!ed.words->visible);
+    editor_free(&ed);
+}
+
+static void test_editor_wrap(gui_fontset* fonts)
+{
+    static editor ed;
+    struct fake_fs fs = {.path = "note.cpp", .exists = 1};
+    for (int i = 0; i < 20; ++i)
+    {
+        strcat(fs.data, "int 中e\xcc\x81 ");
+    }
+    strcat(fs.data, "\r\nend");
+    fs.length = strlen(fs.data);
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 400, 432));
+    editor_open(&ed, fs.path);
+    int height = ed.text->content_height;
+    editor_press(&ed, 44, GUI_MOD_ALT);
+    CHECK(
+        ed.wrapped && ed.wrap.count > 1 && ed.text->content_height > height && !ed.dirty && document_is(&ed, fs.data)
+    );
+    if (ed.wrap.count)
+    {
+        size_t start = ed.wrap.breaks[0].at;
+        CHECK(ed.data[start - 1] == ' ');
+        editor_press(&ed, 108, 0);
+        CHECK(ed.caret == start && ed.view_start == start);
+        gui_text_state state;
+        CHECK(editor_text_state(&ed, &state) && ed.caret_line == 1);
+        int left = ed.text->x + ed.gutter + 8;
+        int top = ed.text->y + 10;
+        editor_pointer_button(&ed, left, top, 0x110, 1);
+        editor_pointer_button(&ed, left, top, 0x110, 0);
+        CHECK(!ed.caret);
+        editor_press(&ed, 108, 0);
+        editor_press(&ed, 103, 0);
+        CHECK(!ed.caret);
+        int x = ed.text->x + ed.gutter + 8, y = ed.text->y + 10 + gui_fontset_line_height(fonts) + 2;
+        editor_pointer_button(&ed, x, y, 0x110, 1);
+        editor_pointer_button(&ed, x, y, 0x110, 0);
+        CHECK(ed.caret == start);
+        size_t count = ed.wrap.count;
+        type(&ed, "\n");
+        CHECK(ed.data[start] == '\r' && ed.data[start + 1] == '\n');
+        editor_undo(&ed);
+        CHECK(document_is(&ed, fs.data) && ed.wrap.count == count && ed.wrap.breaks[0].at == start);
+    }
+    ctrl(&ed, 34);
+    type(&ed, "2\n");
+    CHECK(ed.caret == ed.length - 3);
+    editor_press(&ed, 44, GUI_MOD_ALT);
+    CHECK(!ed.wrapped && ed.text->content_height == height && ed.caret == ed.length - 3);
+    editor_free(&ed);
 }
 
 static void test_editor_find(gui_fontset* fonts)
@@ -4123,7 +4545,7 @@ int main(int argc, char** argv)
 {
     if (argc != 3)
     {
-        fprintf(stderr, "usage: unit_tests FONT_DIR NAMES_TSV\n");
+        fprintf(stderr, "usage: unit_tests FONT_DIR NAMES_TSV|--text\n");
         return 2;
     }
     gui_fontset *ui = gui_open_ui_fonts(argv[1], 15), *mono = gui_open_mono_fonts(argv[1], 14);
@@ -4137,6 +4559,26 @@ int main(int argc, char** argv)
     gui_report("unexpected report %d", ++evaluated);
     CHECK(!evaluated && !gui_reporting());
     CHECK(gui_frame_digest(NULL, 0) == 0);
+    if (!strcmp(argv[2], "--text"))
+    {
+        test_graphemes();
+        test_grapheme_grid();
+        test_grapheme_draw(ui, mono);
+        test_edit_helpers();
+        test_entry_selection(ui);
+        test_text(ui, mono);
+        test_vt_wide();
+        test_terminal_select();
+        test_editor_selection(ui);
+        test_text_input(ui);
+        test_find();
+        test_term_find(mono);
+        test_files(ui);
+        gui_fontset_close(ui);
+        gui_fontset_close(mono);
+        printf("%d checks, %d failures\n", checks, failures);
+        return failures != 0;
+    }
     test_lazy_faces(ui);
     test_utf8();
     test_vt_basic();
@@ -4145,7 +4587,14 @@ int main(int argc, char** argv)
     test_keys();
     test_widgets(ui);
     test_edit_helpers();
+    test_graphemes();
+    test_grapheme_grid();
+    test_grapheme_draw(ui, mono);
     test_find();
+    test_editor_encodings(ui);
+    test_editor_blocks(ui);
+    test_editor_words(ui);
+    test_editor_wrap(ui);
     test_editor_find(ui);
     test_full_find(ui);
     test_log_find(ui);

@@ -44,6 +44,8 @@ import traceback
 import desktop_session as ds
 import desktop_shell as shell
 import test_desktop_apps as apps
+from qemu_distro import qemu_exit
+from qemu_desktop import check_desktop_smp, check_poweroff
 
 ROOT = Path(__file__).resolve().parents[1]
 ADMINISTRATOR = "root"  # made with the first account
@@ -296,7 +298,7 @@ def log_out(g: Guest) -> None:
     g.quiet()
     if g.count(r"^OK_DESKTOP request=logout"):
         raise RuntimeError("Enter alone confirmed the log out")
-    login = r"mode=login message=none .*users=2 .* locale=0 style=0 wallpaper=0 "
+    login = r"mode=login message=none .*users=2 .* locale=1 style=0 wallpaper=0 "
     before = g.count(login)
     power(g, 1, "log out", True)
     g.expect(r"^OK_SESSIOND event=ended id=\d+ leader=\d+ runtime=", "the end of the session")
@@ -314,8 +316,11 @@ def shut_down(g: Guest) -> None:
 
 def power_off(g: Guest) -> None:
     """From the panel: QEMU exits by itself."""
+    start = len(g.serial)
     power(g, 3, "shut down", True)
-    g.expect(r"^OK_DESKTOP request=shutdown result=ok", "the shutdown")
+    g.expect(r"^(?:OK_SHUTDOWN clean=1 action=poweroff|OK_SESSIOND event=power operation=poweroff result=refused)$",
+             "the shutdown decision")
+    check_poweroff(apps.client_view(bytes(g.serial[start:])).decode(errors="replace").replace("\r", ""))
     try:
         while g.process.poll() is None:
             if time.monotonic() >= g.deadline:
@@ -327,13 +332,14 @@ def power_off(g: Guest) -> None:
         if "QEMU exited" not in str(error):
             raise
     if g.process.wait(20) != 0:
-        raise RuntimeError(f"QEMU ended with {g.process.returncode}")
+        raise RuntimeError(qemu_exit(g.process.returncode))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
                                                           "loongarch64", "mips", "mips64", "ppc"))
+    parser.add_argument("--smp", type=int, default=1)
     parser.add_argument("--qemu", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--rootfs", required=True, type=Path, help="rootfs.desktop.img (xmake -b rootfs-desktop)")
@@ -347,7 +353,7 @@ def main() -> int:
     # A request that never reached sessiond would leave the gate waiting for
     # an answer until its time limit.
     apps.FAILURES += (b"OK_WINDOW_COMPOSITOR fail=", b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"result=errno=")
-    result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
+    result: dict = {"architecture": args.arch, "cpus": args.smp, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "rootfs_sha256": ds.sha256_file(args.rootfs), "kernel_sha256": ds.sha256_file(args.kernel)}
     guest = None
     with tempfile.TemporaryDirectory(prefix="ok-shell-") as directory:
@@ -362,6 +368,8 @@ def main() -> int:
                 step(guest)
                 result.setdefault("seconds", []).append(round(time.monotonic() - started, 1))
             guest.stop()
+            if args.smp > 1:
+                result["smp"] = check_desktop_smp(guest.serial, args.arch, args.smp)
             text = guest.text()
             for secret in (PASSWORD, WRONG):
                 if secret in text or secret.encode().hex() in text:

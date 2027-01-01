@@ -78,11 +78,11 @@ static void draw_preedit(const term_view* view, const vt* term, gui_canvas* canv
 {
     const gui_preedit* preedit = view->preedit;
     int total = 0;
-    uint32_t codepoint;
     for (size_t at = 0; at < preedit->length;)
     {
-        at += gui_utf8_next(preedit->text + at, preedit->length - at, &codepoint);
-        int width = vt_width(codepoint);
+        size_t start = at;
+        at = gui_cluster_next(preedit->text, preedit->length, at);
+        int width = vt_cluster_width(preedit->text + start, at - start);
         total += width > 0 ? width : 0;
     }
     int col = term->x + total < view->cols ? term->x : view->cols - 1 - total;
@@ -97,8 +97,9 @@ static void draw_preedit(const term_view* view, const vt* term, gui_canvas* canv
         {
             break;
         }
-        at += gui_utf8_next(preedit->text + at, preedit->length - at, &codepoint);
-        int width = vt_width(codepoint);
+        size_t start = at;
+        at = gui_cluster_next(preedit->text, preedit->length, at);
+        int width = vt_cluster_width(preedit->text + start, at - start);
         if (width <= 0)
         {
             continue;
@@ -109,11 +110,34 @@ static void draw_preedit(const term_view* view, const vt* term, gui_canvas* canv
             /* The caret before it keeps its two pixels. */
             int caret = preedit->begin >= 0 && x > origin_x ? 2 : 0;
             gui_fill(canvas, x + caret, y, wide - caret, view->cell_height, DEFAULT_BG);
-            gui_draw_codepoint(canvas, view->mono, x, y + view->ascent, wide, codepoint, DEFAULT_FG);
+            gui_draw_text(canvas, view->mono, x, y + view->ascent, preedit->text + start, at - start, DEFAULT_FG);
             gui_fill(canvas, x, y + view->cell_height - 1, wide, 1, DEFAULT_FG);
         }
         col += width;
     }
+}
+
+static int same_row(const vt_cell* left, const vt_cell* right, size_t bytes)
+{
+    /* Constant lengths let the compiler inline equality. musl's memcmp
+     * reads one byte at a time and pays for every byte that is equal. */
+#if defined(__x86_64__) || defined(__aarch64__)
+    const size_t block = 32;
+#else
+    const size_t block = sizeof(uint32_t);
+#endif
+    const unsigned char *a = (const unsigned char*)left, *b = (const unsigned char*)right;
+    while (bytes >= block)
+    {
+        if (memcmp(a, b, block))
+        {
+            return 0;
+        }
+        a += block;
+        b += block;
+        bytes -= block;
+    }
+    return !bytes || !memcmp(a, b, bytes);
 }
 
 void term_view_damage(
@@ -126,7 +150,7 @@ void term_view_damage(
 )
 {
     const int w = view->width, h = view->height, height = view->cell_height;
-    const int cursor = !back && term->cursor_visible;
+    const int cursor = !back && term->cursor_visible && !view->blink_off;
     const long long first = (long long)term->history_total - back;
     const gui_preedit empty = {0};
     const gui_preedit* preedit = !back && view->preedit ? view->preedit : &empty;
@@ -155,12 +179,13 @@ void term_view_damage(
         int all = !before->valid || (composing && (row == before->y || row == term->y));
         int caret = cursor_changed && (row == before->y || row == term->y);
         if (!all && !caret && term_select_empty(select) && term_select_empty(&before->selection)
-            && !memcmp(old, cells, bytes))
+            && same_row(old, cells, bytes))
         {
             continue;
         }
         int unit = view->cell_width ? view->cell_width : 1;
         int y = TERM_HEADER + view->tab_height + TERM_PAD + row * height;
+        int left = term->cols, right = 0;
         for (int col = 0; col < term->cols; ++col)
         {
             if (!all && !memcmp(old + col, cells + col, sizeof(*old))
@@ -172,15 +197,34 @@ void term_view_damage(
             }
             int start = col - ((!cells[col].width || (before->valid && !old[col].width)) && col > 0);
             int end = col + 1 + (cells[col].width == 2 || (before->valid && old[col].width == 2));
+            if (start > right && right > left)
+            {
+                gui_damage_add(
+                    damage,
+                    w,
+                    h,
+                    (gui_rect){GUI_CONTENT_X + TERM_PAD + left * unit, y, (right - left) * unit, height}
+                );
+                left = term->cols;
+            }
+            if (start < left)
+            {
+                left = start;
+            }
+            right = end;
+        }
+        if (right > left)
+        {
             gui_damage_add(
                 damage,
                 w,
                 h,
-                (gui_rect){GUI_CONTENT_X + TERM_PAD + start * unit, y, (end - start) * unit, height}
+                (gui_rect){GUI_CONTENT_X + TERM_PAD + left * unit, y, (right - left) * unit, height}
             );
         }
         memcpy(old, cells, bytes);
     }
+    before->blink_off = view->blink_off;
     before->shape = term->cursor_shape;
     before->valid = 1;
     before->first = first;
@@ -354,7 +398,7 @@ void term_view_draw(
     }
     int back = scrollback > term->history_count ? term->history_count : scrollback > 0 ? scrollback : 0;
     long long first_line = (long long)term->history_total - back;
-    int show_cursor = term->cursor_visible && scrollback == 0;
+    int show_cursor = term->cursor_visible && scrollback == 0 && !view->blink_off;
     for (int row = 0; row < view->rows && row < term->rows; ++row)
     {
         int y = origin_y + row * view->cell_height;

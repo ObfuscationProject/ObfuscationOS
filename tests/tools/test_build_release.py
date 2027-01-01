@@ -669,6 +669,16 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(f"QEMU=${{QEMU:-qemu-system-{qemu}}}", script)
                 for network in (True, False):
                     self.assertIn(" ".join(release.machine(arch, network)[1:]), batch)
+                for launcher, flag in ((script, "$sound"), (batch, "%sound%")):
+                    bus = "device" if arch in ("arm32", "aarch64", "rv32", "rv64") else "pci"
+                    self.assertIn(f"virtio-sound-{bus},audiodev=a0", launcher)
+                    self.assertIn("out.frequency=48000,out.channels=2,out.format=s16", launcher)
+                    self.assertIn("driver=none", launcher)
+                    self.assertIn("-machine none -nodefaults", launcher)
+                    for online in (True, False):
+                        command = " ".join(release.machine(arch, online)[1:])
+                        line, = [line for line in launcher.splitlines() if command in line and ("-netdev user," in line) == online]
+                        self.assertEqual(flag in line, not online or arch not in ("rv32", "rv64"))
                 self.assertNotIn("/dev/", (script + batch).replace("/dev/null", ""))
                 self.assertNotIn("\r", script)
                 self.assertNotIn("\n", batch.replace("\r\n", ""))
@@ -705,11 +715,11 @@ class ReleaseTests(unittest.TestCase):
         for arch, minimum in (("ppc", (10, 2)), ("loongarch64", (9, 1)), ("i386", (8, 2))):
             lines = release.start_cmd(arch).splitlines()
             probes = [expand(line) for line in lines if line.startswith('"%QEMU%"')]
-            self.assertEqual(len(probes), 5)
+            self.assertEqual(len(probes), 7)
             self.assertTrue(all(line.startswith(f'"{qemu}" ') for line in probes))
             reads = [line for line in lines if line.startswith("for /f")]
             self.assertEqual(len(reads), 3)
-            for line, probe, option in zip(reads, probes, ("--version", "-display help", "-netdev help")):
+            for line, probe, option in zip(reads, [probes[0], probes[1], probes[4]], ("--version", "-display help", "-netdev help")):
                 self.assertIn("usebackq", line)
                 self.assertNotIn("%QEMU%", line)
                 path = re.search(r'in \("([^"]+)"\)', expand(line))[1]
@@ -733,9 +743,9 @@ class ReleaseTests(unittest.TestCase):
             for network, backend in (("user", "gtk"), ("socket", "sdl"), ("user", "cocoa")):
                 self.assertIn(backend, re.search(r"%%B in \(([^)]+)\)", reads[1])[1].split())
                 online = network == "user"
-                branch = lines.index(":online") + 1 if online else lines.index(reads[2]) + 2
+                branch = lines.index(":online") + 1 if online else lines.index(":offline") + 2
                 machine = " ".join(release.machine(arch, online)[1:])
-                self.assertEqual(expand(lines[branch]), f'"{qemu}" -display %display% {machine} %*')
+                self.assertEqual(expand(lines[branch]), f'"{qemu}" -display %display% {machine} %sound% %*')
                 self.assertEqual(lines[branch + 1:branch + 3], ['set "rc=%errorlevel%"', "goto done"])
             self.assertIn('mkdir "%probe%" || goto tempfailed', lines)
             self.assertIn("|| goto missing", probes[0])
@@ -755,6 +765,9 @@ class ReleaseTests(unittest.TestCase):
 case "$1" in
 --version) echo "QEMU emulator version $VERSION (build)"; exit ;;
 -display) if [ "$2" = help ]; then echo Available; echo "$BACKEND" >&2; exit; fi ;;
+-device) echo 'name "'$DEVICE'", bus PCI' ; exit ;;
+-audiodev) echo "$AUDIO"; exit ;;
+-machine) exit "$INIT" ;;
 -netdev) echo Available; echo "$NETWORK" >&2; exit ;;
 esac
 pwd
@@ -784,10 +797,69 @@ exit 37
                 self.assertEqual("user,id=net0" in done.stdout, network == "user")
                 self.assertEqual("offline" in done.stderr, network != "user")
                 self.assertTrue(done.stdout.endswith("<-extra>\n<a b>\n"))
+        sound = dict(DEVICE="virtio-sound-pci", AUDIO="sdl", INIT="0")
+        self.assertIn("<sdl,id=a0,", run(**sound).stdout)
+        for change in ({"INIT": "1"}, {"AUDIO": "wav"}):
+            self.assertIn("<none,id=a0,", run(**(sound | change)).stdout)
+        self.assertNotIn("virtio-sound", run().stdout)
+        script.write_text(release.start_sh("rv64"))
+        sound["DEVICE"] = "virtio-sound-device"
+        self.assertNotIn("virtio-sound", run(**sound).stdout)
+        offline = run(OK_OFFLINE="1", **sound)
+        self.assertIn("virtio-sound-device,audiodev=a0", offline.stdout)
+        self.assertNotIn("user,id=net0", offline.stdout)
         (work / "disk.img").chmod(0o444)
         if not os.access(work / "disk.img", os.W_OK):
             self.assertIn("writable", run().stderr)
         self.assertIn("<-snapshot>", run("-snapshot").stdout)
+
+    def test_processor_option_is_profile_specific(self):
+        work = self.base / "launch"
+        work.mkdir()
+        for file in ("kernel.bin", "disk.img"):
+            (work / file).touch()
+        script = work / "start.sh"
+        qemu = work / "qemu"
+        qemu.write_text("""#!/bin/sh
+case "$1:$2" in
+--version:) echo "QEMU emulator version 10.2.0" ;;
+-display:help) echo gtk ;;
+-netdev:help) echo "$NETWORK" ;;
+*) printf '%s\\n' "$@" ;;
+esac
+""")
+        qemu.chmod(0o755)
+
+        def run(*args, network="user"):
+            return subprocess.run(["sh", str(script), *args], capture_output=True, text=True,
+                                  env={"PATH": "/usr/bin:/bin", "QEMU": str(qemu), "NETWORK": network})
+
+        for arch in release.ARCHES:
+            script.write_text(release.start_sh(arch))
+            batch = release.start_cmd(arch)
+            multiple = arch in ("aarch64", "rv64", "x86_64")
+            with self.subTest(arch=arch):
+                default = run()
+                self.assertEqual(default.returncode, 0, default.stderr)
+                self.assertEqual(default.stdout.splitlines().count("-smp"), int(arch == "ppc"))
+                self.assertIn('if "%~1"=="-smp" goto processors', batch)
+                self.assertIn('if "%s"=="no" goto single' % ("yes" if multiple else "no"), batch)
+                self.assertIn('for %%N in (1 2 4) do if "%~1"=="%%N" goto counted', batch)
+                self.assertIn("start.cmd -smp 2" if multiple else "runs with one processor",
+                              release.readme(arch, {"kernel": KERNEL, "os": SYSTEM}, "10.2.0"))
+                for n in ("1", "2", "4"):
+                    for network in ("user", "socket"):
+                        extra = ["-snapshot", "-smp", n, "-name", "test machine"]
+                        result = run(*extra, network=network)
+                        if multiple:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            machine = release.machine(arch, network == "user")[1:]
+                            self.assertEqual(result.stdout.splitlines(), ["-display", "gtk", *machine, *extra])
+                        else:
+                            self.assertNotEqual(result.returncode, 0)
+                for args in (("-smp",), ("-smp", "0"), ("-smp", "3"), ("-smp", "2,cores=2"),
+                             ("--smp", "8"), ("-smp", "2", "-smp", "4")):
+                    self.assertNotEqual(run(*args).returncode, 0)
 
     def test_every_archive_is_checked_even_with_a_local_notice(self):
         for name in ("pixman", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba", release.SOFTFP):

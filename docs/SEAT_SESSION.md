@@ -286,13 +286,16 @@ and on change. `look` contains exactly three ASCII digits in order.
 | W (wallpaper) | mountains | paper | plain |
 
 The peer's uid and pid must match the leader of graphical session N.
-Sessiond keeps the last valid report in that session only. Once locking
+Sessiond keeps the full report in that session only. Once locking
 starts, the choices stay fixed through lock greeter restarts. Only the
 greeter gets the optional `look=LSW` on `EVENT locked id=N` or
 `OK_GREETER_LOOK=LSW` at lock startup. The greeter checks the values again
-and uses the system settings if the triple is absent or invalid. Login
-always starts with the system settings. Neither process needs to open the
-user's settings file on lock.
+and uses the system settings if the triple is absent or invalid.
+For login only, sessiond also publishes the language digit as `en` or
+`zh` in `/etc/okgui/login-UID` and `/etc/okgui/login-last`. These public
+files contain exactly two bytes each. The last language applies before
+selection, the selected user's language afterwards, with the system
+language as fallback. Neither process needs to open a user's home.
 
 The greeter uses one `USERS` request for both account state and names. The
 administrator is first, followed by published users under the same lock.
@@ -329,20 +332,15 @@ reap collects it. A check that ends without a result is
 unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same
 order, after its owner authenticated. `ENROLL` derives first and then, under
-the lock, requires that no administrator exists. It publishes two accounts in
-turn: the administrator, always `root`, and the ordinary user of the request
-(UID 1000), who cannot be called `root`. They share the salt and the verifier,
-hence the password, until one of them is changed: a second derivation would
-double the wait. If the user cannot be added, or the worker ends in between,
-the answer is `configured` or `failed`. Then `root` exists, and the user
-perhaps too: ask for `USERS` again. If only `root` appears, the greeter also
-offers to create the first ordinary user. In this case `ENROLL_LOGIN` verifies
-the current root password. Under the writer lock it rechecks the active root
-credentials and requires no published registry or staged change before
-requesting permission to add the user. It leaves root unchanged. A normal
-login of `root` completes a staged addition. If the disk is too full for
-that, `:canceladd` on the console
-([native-users](native-users.md)) takes it back. With `locale=` the worker writes
+the lock, requires that no administrator exists. It stages the ordinary user
+(UID 1000, reserved name `root` excluded), prepares and syncs that home,
+then publishes the administrator `root` and the user. They share the salt
+and verifier until one password changes. Before root selection a failed
+addition can be rolled back, including its empty home. A retry reclaims
+an interrupted first addition under the same lock. After selection a
+login as root can finish publication without allocating a new home.
+If only root exists, creating the first user requires the current root
+password. See [account recovery](native-users.md). With `locale=` the worker writes
 `/etc/okgui/settings.conf`, unless there is one; that failing changes no
 answer. `ENROLL_LOGIN` does the same work once and returns the user for this
 connection. Losing
@@ -692,7 +690,10 @@ The greeter uses combined enrollment and the desktop acknowledges startup.
 The native daemons identify the corresponding protocols in their ready
 records. Rebuild mismatched components together. There is no run-time
 negotiation with older peers.
-`--desktop_session=stand-ins` packs the image of the gate above.
+`--desktop_session=stand-ins` packs the image of the gate above. The
+stand-in compositor speaks OKCOMP1, so this fixture selects the matching
+sessiond even when the default desktop backend is native. The graphical
+workflow exercises the native window protocol with the real programs.
 
 ## Kernel interfaces still missing
 

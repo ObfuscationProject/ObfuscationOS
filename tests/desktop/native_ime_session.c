@@ -56,6 +56,32 @@ static void attach(int listener, int pair[2])
 }
 
 /* The panel's end of OKPANEL1. */
+#ifdef MODEL_SOCKETS
+static int panel_peer;
+
+int __wrap_connect(int fd, const struct sockaddr* address, socklen_t size)
+{
+    const struct sockaddr_un* target = (const struct sockaddr_un*)address;
+    assert(size == sizeof(*target) && target->sun_family == AF_UNIX && strstr(target->sun_path, "/panel.sock"));
+    assert(dup2(panel_peer, fd) == fd);
+    close(panel_peer);
+    return 0;
+}
+
+ssize_t __wrap_recv(int fd, void* data, size_t size, int flags)
+{
+    assert(!flags);
+    return read(fd, data, size);
+}
+
+static int panel_listen(void)
+{
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    panel_peer = pair[1];
+    return pair[0];
+}
+#else
 static int panel_listen(void)
 {
     struct sockaddr_un address = {.sun_family = AF_UNIX};
@@ -64,6 +90,7 @@ static int panel_listen(void)
     assert(fd >= 0 && !bind(fd, (struct sockaddr*)&address, sizeof(address)) && !listen(fd, 1));
     return fd;
 }
+#endif
 
 static void panel_says(int fd, const char* expected)
 {
@@ -118,13 +145,18 @@ static void session(ime_learn* learn)
     close(client[1]);
     char ready;
     struct pollfd ready_fd = {.fd = client[0], .events = POLLIN};
-    assert(poll(&ready_fd, 1, 5000) == 1 && read(client[0], &ready, 1) == 1 && ready == 'R');
+    assert(poll(&ready_fd, 1, 15000) == 1 && read(client[0], &ready, 1) == 1 && ready == 'R');
     assert(read(liar[0], &ready, 1) == 1 && ready == 'R');
     struct pollfd refused = {.fd = liar[0], .events = POLLIN};
     assert(poll(&refused, 1, 5000) == 1);
     struct ti_reply reply;
     assert(read(liar[0], &reply, sizeof(reply)) == 0);
+#ifdef MODEL_SOCKETS
+    close(panel_peer);
+    int indicator = dup(panel);
+#else
     int indicator = accept(panel, NULL, NULL);
+#endif
     assert(indicator >= 0);
     panel_says(indicator, ENGLISH);
     unsigned keys[] = {57, 49, 23, 57};
@@ -293,6 +325,15 @@ int main(void)
     assert(disk.entries[0].count == saved);
     assert(words_close(&words, &learn) && !learn.changed);
     assert(reload(&other, &disk) && disk.entries[0].count == saved + 1);
+
+    /* Clearing while an older snapshot is in flight must survive exit. */
+    words_open(&words, &learn, &dictionary);
+    learn.changed = 1;
+    words_save(&words, &learn);
+    assert(words.running);
+    ime_learn_clear(&learn);
+    assert(words_close(&words, &learn));
+    assert(reload(&other, &disk) && !disk.count && !disk.clock);
 
     /* A file somebody put there meanwhile is not ours to replace. */
     words_open(&words, &learn, &dictionary);

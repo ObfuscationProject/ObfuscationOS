@@ -10,14 +10,14 @@ static const char* explanation(const char* code)
 {
     if (!strcmp(code, "launcher"))
     {
-        return gui_text(
-            "Launcher ID already used by the system or another package.",
-            "启动器标识已被系统或其他软件包使用。"
-        );
+        return gui_text("Another program already uses this menu entry.", "已有其他程序使用这个菜单项。");
     }
     if (!strcmp(code, "signature"))
     {
-        return gui_text("The repository signature is missing, wrong or untrusted.", "软件源签名缺失、错误或不受信任。");
+        return gui_text(
+            "The repository signature is missing, wrong or untrusted.",
+            "软件仓库签名缺失、错误或不受信任。"
+        );
     }
     if (!strcmp(code, "network"))
     {
@@ -35,7 +35,7 @@ static const char* explanation(const char* code)
     {
         return gui_text(
             "No usable package list. Check the repository in Terminal.",
-            "软件包列表不可用。请在终端中检查软件源。"
+            "软件包列表不可用。请在终端中检查软件仓库。"
         );
     }
     if (!strcmp(code, "manifest"))
@@ -47,7 +47,7 @@ static const char* explanation(const char* code)
     }
     if (!strcmp(code, "archive"))
     {
-        return gui_text("A package is missing or damaged. Check the repository.", "软件包缺失或损坏。请检查软件源。");
+        return gui_text("A package is missing or damaged. Check the repository.", "软件包缺失或损坏。请检查软件仓库。");
     }
     if (!strcmp(code, "busy"))
     {
@@ -403,7 +403,7 @@ void packages_page(struct packages* p, enum pkg_page page)
     );
     gui_set_text(
         p->cancel,
-        page == CLOSING    ? gui_text("Stay", "留下")
+        page == CLOSING    ? gui_text("Stay", "暂不关闭")
         : page == CHANGING ? gui_text("Stop safely", "安全停止")
                            : gui_text("Cancel", "取消")
     );
@@ -783,10 +783,13 @@ static void details(gui_widget* widget, gui_canvas* canvas, int x, int y, void* 
             p->search->length  ? gui_text("No matches. Press Esc to clear search.", "没有匹配项。按 Esc 清空搜索。")
             : p->needs_repair  ? gui_text("Interrupted change. Choose Repair.", "更改已中断。请选择修复。")
             : p->catalog_error ? gui_text("List unavailable. Try Reload.", "列表不可用。请刷新。")
-            : p->tabs->selected == 2 ? gui_text("No updates. Reload to check again.", "没有更新。请刷新后再检查。")
+            : p->tabs->selected == 2 ? gui_text("No updates in the local list.", "本地列表中没有可用更新。")
             : p->tabs->selected == 1
-                ? gui_text("Nothing installed. Browse available packages.", "尚未安装软件包。请浏览可用软件包。")
-                : gui_text("No available packages. Try Reload.", "没有可用软件包。请刷新。"),
+                ? gui_text("Nothing installed. Choose Available.", "尚未安装软件包，请查看“可用”。")
+                : gui_text(
+                      "No packages in this list. See Help for setup.",
+                      "列表中没有软件包，请查看帮助了解如何设置软件仓库。"
+                  ),
             OK_THEME_MUTED
         );
     }
@@ -934,12 +937,14 @@ void packages_draw(void* user, gui_canvas* c)
             }
             else
             {
-                title = p->update_index ? gui_text("Check for updates online?", "在线检查更新？")
-                        : p->batch      ? gui_text("Update all listed packages?", "更新列出的所有软件包？")
-                        : p->items[p->selected].kind == INSTALLED
-                            ? gui_text("Remove this package and its commands?", "移除此软件包及其命令？")
-                        : p->items[p->selected].kind == UPDATE ? gui_text("Update this package?", "更新此软件包？")
-                                                               : gui_text("Install this package?", "安装此软件包？");
+                title =
+                    p->update_index ? gui_text("Check for updates online?", "在线检查更新？")
+                    : p->batch
+                        ? gui_text("Update all, including hidden results?", "更新所有软件包，包括搜索时隐藏的项目吗？")
+                    : p->items[p->selected].kind == INSTALLED
+                        ? gui_text("Remove this package and its commands?", "移除此软件包及其命令？")
+                    : p->items[p->selected].kind == UPDATE ? gui_text("Update this package?", "更新此软件包？")
+                                                           : gui_text("Install this package?", "安装此软件包？");
                 snprintf(
                     text,
                     sizeof(text),
@@ -953,10 +958,7 @@ void packages_draw(void* user, gui_canvas* c)
                 paragraph(&b, text, OK_THEME_TEXT);
                 paragraph(
                     &b,
-                    gui_text(
-                        "Space includes the download, before filesystem overhead.",
-                        "空间包含下载文件，不含文件系统开销。"
-                    ),
+                    gui_text("Allow extra space for saving files.", "保存文件还需额外空间，请留出余量。"),
                     OK_THEME_MUTED
                 );
             }
@@ -967,7 +969,7 @@ void packages_draw(void* user, gui_canvas* c)
         }
         else if (p->page == PASSWORD)
         {
-            title = gui_text("Administrator’s password", "管理员口令");
+            title = gui_text("Administrator password", "管理员口令");
             paragraph(&b, gui_text("Authorise this change only.", "仅授权此次更改。"), OK_THEME_TEXT);
         }
         else if (p->page == AUTHORIZING)
@@ -988,7 +990,7 @@ void packages_draw(void* user, gui_canvas* c)
         }
         else if (p->page == CHANGING)
         {
-            title = p->stop ? gui_text("Stopping at the next safe point…", "将在下一个安全点停止…") : p->phase;
+            title = p->stop ? gui_text("Finishing the current step…", "正在完成当前步骤…") : p->phase;
             snprintf(
                 text,
                 sizeof(text),

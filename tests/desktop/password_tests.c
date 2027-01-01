@@ -63,6 +63,12 @@ int gui_text_width(gui_fontset* fonts, const char* text, size_t length)
     return (int)length * 8;
 }
 
+size_t gui_text_step(gui_fontset* fonts, const char* text, size_t length, size_t caret, size_t anchor, int step)
+{
+    (void)fonts, (void)text, (void)length, (void)caret, (void)anchor, (void)step;
+    abort();
+}
+
 int gui_fontset_line_height(const gui_fontset* fonts)
 {
     return 16;

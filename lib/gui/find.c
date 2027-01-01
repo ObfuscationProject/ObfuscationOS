@@ -34,7 +34,8 @@ void gui_pattern_set(gui_pattern* p, const gui_widget* entry, int exact)
 /* Advance only as far as needed, even for a long run of combining marks. */
 static int boundary(const char* text, size_t length, size_t* cursor, size_t at)
 {
-    if (at == length || (unsigned char)text[at] < 0x80)
+    if (at == length
+        || (at && (unsigned char)text[at - 1] < 0x80 && (unsigned char)text[at] < 0x80 && text[at] != '\n'))
     {
         *cursor = at;
         return 1;
@@ -46,7 +47,28 @@ static int boundary(const char* text, size_t length, size_t* cursor, size_t at)
     return *cursor == at;
 }
 
-size_t gui_pattern_next(const gui_pattern* p, const char* text, size_t length, size_t start)
+static int word_edge(const char* text, size_t length, size_t at)
+{
+    if (!at || at == length)
+    {
+        return 1;
+    }
+    if ((unsigned char)text[at - 1] < 128 && (unsigned char)text[at] < 128)
+    {
+        return !gui_same_word(text[at - 1], text[at]);
+    }
+    size_t previous = at - 1;
+    while (previous && ((unsigned char)text[previous] & 0xc0) == 0x80)
+    {
+        --previous;
+    }
+    uint32_t left, right;
+    gui_utf8_next(text + previous, at - previous, &left);
+    gui_utf8_next(text + at, length - at, &right);
+    return !gui_same_word(left, right);
+}
+
+static size_t pattern_next(const gui_pattern* p, const char* text, size_t length, size_t start, int words)
 {
     if (!p->length)
     {
@@ -58,7 +80,8 @@ size_t gui_pattern_next(const gui_pattern* p, const char* text, size_t length, s
         n = advance(p, n, fold(text[i], p->exact));
         if (n == p->length)
         {
-            if (boundary(text, length, &left, i + 1 - n) && boundary(text, length, &right, i + 1))
+            if (boundary(text, length, &left, i + 1 - n) && boundary(text, length, &right, i + 1)
+                && (!words || (word_edge(text, length, i + 1 - n) && word_edge(text, length, i + 1))))
             {
                 return i + 1 - n;
             }
@@ -68,15 +91,20 @@ size_t gui_pattern_next(const gui_pattern* p, const char* text, size_t length, s
     return length;
 }
 
+size_t gui_pattern_next(const gui_pattern* p, const char* text, size_t length, size_t start)
+{
+    return pattern_next(p, text, length, start, 0);
+}
+
 void gui_find_clear(gui_find* bar)
 {
     bar->current = bar->count = 0;
     bar->failed = 0;
 }
 
-void gui_find_scan(gui_find* bar, const char* text, size_t length, uint32_t base)
+static void scan(gui_find* bar, const char* text, size_t length, uint32_t base, int words)
 {
-    for (size_t at = 0; !bar->failed && (at = gui_pattern_next(&bar->pattern, text, length, at)) < length;
+    for (size_t at = 0; !bar->failed && (at = pattern_next(&bar->pattern, text, length, at, words)) < length;
          at += bar->pattern.length)
     {
         if (bar->count == bar->capacity)
@@ -96,11 +124,24 @@ void gui_find_scan(gui_find* bar, const char* text, size_t length, uint32_t base
     }
 }
 
+void gui_find_scan(gui_find* bar, const char* text, size_t length, uint32_t base)
+{
+    scan(bar, text, length, base, 0);
+}
+
+void gui_find_scan_words(gui_find* bar, const char* text, size_t length)
+{
+    scan(bar, text, length, 0, 1);
+}
+
 void gui_find_count(gui_find* bar)
 {
     char count[48];
     snprintf(count, sizeof(count), "%lu / %lu", bar->count ? bar->current + 1UL : 0UL, (unsigned long)bar->count);
-    const char* text = bar->failed ? gui_text("Out of memory", "内存不足") : count;
+    const char* text = bar->failed            ? gui_text("Out of memory", "内存不足")
+                       : !bar->pattern.length ? gui_text("Type to find", "输入要查找的内容")
+                       : !bar->count          ? gui_text("No matches", "未找到匹配项")
+                                              : count;
     if (strcmp(bar->count_label->text, text))
     {
         gui_set_text(bar->count_label, text);

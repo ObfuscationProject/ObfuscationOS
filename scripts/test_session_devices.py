@@ -19,7 +19,7 @@ devd:
 2. The /dev/seat0 policy is applied: root:root 0600 before, 71:71 0600 after.
 3. Hot changes: a PTY pair allocated and released (`devctl hold-pty`) is
    reported added and then removed with increasing generations; with
-   --smp 2 on x86_64, aarch64 or rv64, CPU 1 taken offline and online with
+   --smp 2 or --smp 4 on x86_64, aarch64 or rv64, CPU 1 taken offline and online with
    chcpu is reported changed.
 sessiond with seatd:
 4. `sessionctl launch s1 seatclient alpha ff0000` and `... s2 ... beta
@@ -45,7 +45,9 @@ import tempfile
 from pathlib import Path
 
 from test_seat_broker import COLOURS, ENABLED, Guest, centre
-from test_display_input import Qmp
+from qemu_desktop import check_desktop_smp
+from qemu_distro import SMP_PROFILES
+from test_display_input import Qmp, console_prompt
 
 SERVICES = (b'OK_SERVICE_MANIFEST 2\n'
             b'service devd notify /bin/devd - 0 0\n'
@@ -56,7 +58,12 @@ DEVD_CONFIG = (b'OK_DEVD_CONFIG 1\n'
                b'# seat0 is created root:root 0600; hand it to the display user.\n'
                b'node /dev/seat0 71 71 0600\n'
                b'interval-ms 250\n')
-SMP = {'x86_64', 'aarch64', 'rv64'}
+
+
+def check_cpus(listing: str, cpus: int) -> None:
+    online = re.findall(r'^cpu id=(\d+) online=([01])\r?$', listing, re.M)
+    if sorted((int(cpu), state) for cpu, state in online) != [(cpu, '1') for cpu in range(cpus)]:
+        raise RuntimeError(f'expected {cpus} online CPUs in devd inventory, got {online}')
 
 
 def install(disk: Path, directory: Path, files: dict[str, bytes], mode: str = '0644') -> None:
@@ -88,7 +95,7 @@ def main() -> int:
     parser.add_argument('--smp', type=int, default=1)
     parser.add_argument('--timeout', type=float, default=420)
     args = parser.parse_args()
-    if args.smp > 1 and args.arch not in SMP:
+    if args.smp > 1 and args.arch not in SMP_PROFILES:
         raise SystemExit('--smp needs x86_64, aarch64 or rv64')
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -102,18 +109,18 @@ def main() -> int:
         guest = Guest(args, disk, qmp_path, cpus=args.smp)
         result['command'] = guest.command
         try:
-            qmp = Qmp(qmp_path, guest.deadline)
+            qmp = Qmp(qmp_path, guest.deadline, guest.process)
             ready = guest.wait(r'OK_DEVD ready pid=\d+ generation=(\d+) nodes=(\d+) cpus=(\d+) modules=(\d+)',
                                'devd readiness', timeout=args.timeout)
             guest.wait(r'OK_SEATD ready', 'seatd readiness', timeout=args.timeout)
             guest.wait(r'OK_SESSIOND ready', 'sessiond readiness', timeout=args.timeout)
-            guest.wait(r'oksh> ', 'the shell', timeout=args.timeout)
+            guest.wait(console_prompt('oksh>'), 'the shell', timeout=args.timeout)
             for service in ('devd', 'seatd', 'sessiond'):
                 if not re.search(rf'NATIVE_PID1 [^\r\n]*event=notify-ready service={service}\b', guest.view()):
                     raise RuntimeError(f'PID1 did not report {service} ready')
             result['devd_ready'] = {'nodes': int(ready[2]), 'cpus': int(ready[3]), 'modules': int(ready[4])}
-            if int(ready[2]) < 8 or int(ready[3]) < args.smp:
-                raise RuntimeError(f'devd inventory is short: {ready[0]}')
+            if int(ready[2]) < 8 or int(ready[3]) != args.smp:
+                raise RuntimeError(f'devd inventory mismatch: {ready[0]}')
             policy = guest.wait(r'OK_DEVD policy path=/dev/seat0 want=0600:71:71 have=(\d+):0:0 result=(\w+) errno=(\d+)',
                                 'the seat0 policy result')
             result['seat0_policy'] = {'have': policy[1], 'result': policy[2], 'errno': int(policy[3])}
@@ -125,7 +132,8 @@ def main() -> int:
             # The native stat record carries no device number (dev=unreported).
             expected = [r'node path=/dev/seat0 type=char inode=\d+ dev=unreported mode=0600 ',
                         r'node path=/dev/display0 type=char ', r'node path=/dev/input/event0 type=char ',
-                        r'node path=/dev/console type=char ', r'node path=/dev/pts type=dir ', r'cpu id=0 online=1']
+                        r'node path=/dev/console type=char ', r'node path=/dev/pts type=dir ']
+            check_cpus(listing, args.smp)
             for line in expected:
                 if not re.search(line, listing):
                     raise RuntimeError(f'inventory lacks {line!r}:\n{listing}')
@@ -146,6 +154,8 @@ def main() -> int:
                 start = guest.send('chcpu -e 1')
                 on = guest.wait(r'OK_DEVD event=changed kind=cpu name=1 generation=(\d+) online=1', 'CPU 1 online',
                                 start)
+                if int(on[1]) <= int(off[1]) or int(off[1]) <= int(removed[1]):
+                    raise RuntimeError('CPU inventory generations do not increase')
                 result['hot_cpu'] = {'offline': int(off[1]), 'online': int(on[1])}
 
             start = guest.send('sessionctl launch s1 seatclient alpha ff0000 &')
@@ -201,6 +211,8 @@ def main() -> int:
                 raise RuntimeError('the halt did not seal the root')
         finally:
             guest.stop(out / 'serial.log')
+        if args.smp > 1:
+            result['smp'] = check_desktop_smp(guest.serial, args.arch, args.smp)
         fsck = subprocess.run(['e2fsck', '-fn', str(disk)], capture_output=True, text=True)
         if fsck.returncode:
             raise RuntimeError(f'e2fsck -fn after the halt:\n{fsck.stdout}')

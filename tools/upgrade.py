@@ -140,7 +140,7 @@ class Tree:
 def release_tree(data, version):
     tree = Tree(data)
     allowed = {"/", *ROOTS, "/usr", "/usr/pkg", "/boot", "/etc", "/var", "/dev",
-               "/lost+found", "/root", "/home", "/run", "/tmp"}
+               "/lost+found", "/root", "/home", "/run", "/tmp", "/sys", "/proc"}
     for path in tree.nodes:
         if path.rpartition("/")[0] in ("", "/usr"):
             require(path in allowed, f"unclassified release path {path}")

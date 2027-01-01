@@ -175,7 +175,11 @@ static void system_page(prefs_app* app, enum prefs_page page)
         : menu               ? text(app, "Choose a page and press Enter.", "选择页面并按回车。")
         : report             ? text(app, "Use arrows to read. Esc goes back.", "使用方向键阅读，Esc 返回。")
         : page == PREFS_TIME ? text(app, "Time zone is saved for everyone.", "时区设置保存后对所有人有效。")
-        : privileged         ? text(app, "Applies to this machine until restart.", "适用于本机，重启前有效。")
+        : privileged         ? text(
+                                   app,
+                                   "Temporary. Use Network on the main page to save.",
+                                   "重启后失效。要长期使用，请在首页选“网络”。"
+                               )
                              : text(app, "Applies to your apps for this boot.", "本次开机期间对您的应用生效。")
     );
     gui_list_clear(app->pages);
@@ -338,10 +342,9 @@ void prefs_system_result(prefs_app* app, enum pw_result result)
         : result == PW_CHANGED ? text(app, "Accepted. Reopen to refresh status.", "已接受。重新打开可刷新状态。")
         : result == PW_UNCERTAIN
             ? text(app, "No confirmation. Check the current state.", "未收到确认，请检查当前状态。")
-        : result == PW_DENIED ? text(app, "Incorrect administrator password.", "管理员口令错误。")
-        : result == PW_POLICY
-            ? text(app, "Enter the administrator password.", "请输入管理员口令。")
-            : text(app, "Request failed. Check the values and service.", "请求失败，请检查数值及服务。")
+        : result == PW_DENIED ? text(app, "Incorrect administrator password.", "管理员口令不正确。")
+        : result == PW_POLICY ? text(app, "Enter the administrator password.", "请输入管理员口令。")
+                              : text(app, "Could not apply. Check your entries.", "设置未生效，请核对输入的内容。")
     );
 }
 

@@ -8,26 +8,41 @@ through `/dev/windows`. A command-line program needs no desktop.
 
 You can build on a Linux host without checking out ObfuscationOS or
 ObfuscationKernel. You need Python 3.10 or newer, a host C11 compiler
-called `cc` for the package parser, and the matching
-[SysToolchain](../README.md#toolchain) installation. Set `OK_APP_TOOLCHAIN`
+called `cc` for the package parser, GNU env with `-S` and the matching
+SysToolchain installation. Set `OK_APP_TOOLCHAIN`
 to the directory containing `bin/<triple>-gcc` and the matching Binutils.
 The manifest gives the target triple in `toolchain.triple`.
+For minimal C++ include the C++ frontend (cc1plus on GCC).
 For hosted C++ install the matching `bin/<triple>-g++` too.
 The SDK supplies libraries and build tools. It does not contain a compiler,
 an operating system image or any signing key.
+
+**Licences.** The GUI library (okgui including AppKit) is GPL-3.0
+(GPL-3.0-only). The kernel interface headers under `include/ok/uapi`
+are being moved to MPL-2.0. Check the notices on the specific version
+you receive. This change concerns the headers only. The SDK links the GUI
+library statically. Its licence and the notices for musl, fonts, compiler
+runtime and other components still matter when distributing an application.
+See `manifest.json` and `sysroot/usr/share/licenses`.
 
 ## Use oksdk
 
 Start with the [tested bilingual window tutorial](SDK_TUTORIAL.md) and
 [interface 1](SDK_INTERFACE.md). Both ship inside the SDK. Use only an
-authenticated export. Set the five OK_APP variables shown below and put
+authenticated export. Follow [setup](SDK_TUTORIAL.md#set-up-once) to set the five OK_APP variables and put
 `$OK_APP_SDK/bin` on PATH. The executable `oksdk` uses Python's standard
 library. It needs no checkout, kernel headers or Python packages. The
 host compiler builds the guest format and icon parsers in scratch space.
 xmake is optional for this workflow.
 
+- `oksdk reference` checks and prints the path to `docs/SDK_REFERENCE.md`.
+  This searchable manual is generated at export from the installed headers,
+  package format header and interface.json. It includes inline functions,
+  callbacks, constants, record layouts, ownership notes and working examples.
+  The SDK directory is read-only throughout.
 - `oksdk doctor` checks the pin, files, ABI, compiler and tools, including
   nm, host cc, debugfs, resize2fs and the profile's QEMU executable.
+  Add `--cxx` to check the minimal C++ frontend.
   Each pinned cross tool must be a regular file with execute permission.
   Use `--qemu PATH` or OK_APP_QEMU to override its name. Missing guest
   tools don't prevent building or publishing.
@@ -35,7 +50,11 @@ xmake is optional for this workflow.
   for C with AppKit or `window-cpp` for C++20. Use `--dir .` in an empty
   directory. The C++ example uses the compiler frontend without the
   standard library, exceptions or RTTI. Remove `minimal_cxx` for an SDK
-  with hosted libstdc++. Use C++ header wrappers with that export only.
+  with hosted libstdc++. Try `oksdk new demo --template controls` for a
+  C window with a Done button. The template names `drawing`, `files`,
+  `sound` and `worker` also make complete projects with launchers.
+  Use short lowercase names with digits and hyphens. Start with a letter
+  or digit. At version 1.0 the maximum is 23 characters.
 - Run the other project commands beside `app.json`. It names the version,
   summary, exported commands, licence identifier, sources, optional
   launcher ID and guest tests. Put additional files below `assets/share`.
@@ -64,6 +83,18 @@ xmake is optional for this workflow.
   `oksdk build --arch all --profiles profiles.json` requires all ten
   entries and builds serially into separate directories. The same works
   with doctor and package. Select one with `--arch rv64`.
+
+### If a step fails
+
+| Symptom | What to check |
+| --- | --- |
+| Shell cannot find oksdk | Prepend the absolute SDK bin directory to PATH. Unpack the tar with execute permissions preserved. |
+| SHA-256 mismatch | Use the trusted manifest pin for the unpacked profile. Use the archive pin only to check the tar. A compiler with the same version can have different bytes. |
+| cc or headers missing | Install the host C development tools for lint and packaging. For target headers use the SDK compiler flags. A base export supports minimal C++ only. |
+| Cannot find app.json | Change into the directory created by new. Keep the SDK and project separate. |
+| Launcher rejected | Match ID to the desktop filename, use an exported EXEC under /usr/pkg/bin and try ICON=app. Keep both UTF-8 names on single lines. |
+| Already indexed | Choose a fresh output, e.g. `oksdk package --out next`. Pass `--out next` on every repo, sign and signed guest command. |
+| No serial prompt or no window | Use the maintenance bundle for this profile. Check QEMU display support with `-display help`. For the greeting try `--display none --arg=--window-test`. |
 
 ### Existing projects
 
@@ -100,26 +131,36 @@ build directories, drivers and editor databases after moving the SDK.
 
 ### Run, test and debug
 
+Get the separate `sdk-image-ARCH-debug` artifact from the same native CI
+build as `app-sdk-ARCH-debug` (x86_64 or arm32), or the equivalent from
+your distributor. Check the tar against its trusted SHA-256. Set IMAGE to
+the absolute path of sdk-image.tar. Run beside app.json. The [tutorial](SDK_TUTORIAL.md#install-and-run-on-a-disk-in-qemu)
+shows how to install the exact snapshot you signed.
+
 Use a matching disposable **maintenance** image with a journalled ext4
 root, /bin/pkg, /srv and a root oksh prompt on serial. A product login
 image will not work. For windows include the native window compositor
 and fonts on the disk and supply the same build's window-probe with
 `--app` support. The probe is an image fixture. Its manager interface
 stays outside the SDK. Image publishers can bundle the disk as
-`disk.img`, the loader as `kernel.bin` on x86 or `kernel.elf` elsewhere,
-and the optional `window-probe` as regular files at the root of a tar.
+`disk.img`, the loader as `kernel.bin` and the optional `window-probe` as
+regular files at the root of a tar. The runner also accepts `kernel.elf`
+in older non-x86 archives.
 For a URL require an independent SHA-256 of the tar. Use only trusted
 images and projects.
 
 ```sh
 oksdk test --kernel "$KERNEL" --rootfs "$DISK"
 oksdk run --kernel "$KERNEL" --rootfs "$DISK" --probe "$PROBE"
-oksdk run --image "$IMAGE_HTTPS_URL" --image-sha256 "$IMAGE_PIN" --gdb 1234 --timeout 900
+oksdk run --image "$IMAGE" --image-sha256 "$IMAGE_PIN" --gdb 1234 --timeout 900
 ```
 
-Both commands rebuild and boot a fresh copy. They use resize2fs and
-debugfs on that copy, create a random signing key in memory and stage
-the signed repository and a guest public key file containing 64 lowercase
+By default both commands rebuild and sign with a random key in memory.
+With `--pub PATH/TO/signing.pub` they verify the existing signed output
+and its package record instead. Keep the corresponding records, symbols
+and app.json. Edits to the source need a new package. Both modes use
+resize2fs and debugfs to stage the signed repository on a fresh disk
+copy with a guest public key file containing 64 lowercase
 hex digits and a newline. The guest installs the exact
 version using pkg with a temporary key directory. The serial console
 streams to the terminal. A failed install, missing journalled root,
@@ -138,7 +179,11 @@ translation path without opening a window. Set `"window":true` on a
 test for a graphical session. This requires a launcher and the probe.
 Other entries still run on the maintenance console. The probe starts
 the compositor, creates a desktop and runs the application as uid 1000.
-The maintenance console itself runs programs as root.
+The maintenance console itself runs programs as root. The probe supplies
+a window session only. Use a normal signed-in desktop with audiod for
+sound and a writable user home for settings. The five interactive sample
+templates use `oksdk run`. Add tests to app.json before using `oksdk test`
+with those templates.
 
 With `--gdb 1234`, QEMU pauses before boot and listens on loopback.
 In a target-aware GDB use `file PATH/sdk-greeting.debug` from the printed symbol
@@ -149,7 +194,8 @@ Verify the instruction bytes and current process at a stop.
 
 ## From an empty directory to a launcher
 
-The xmake project below builds seven examples, including a window with
+This alternative needs xmake, tar, sha256sum, cut and install.
+The xmake project below builds eleven examples, including a window with
 a packaged launcher.
 
 Get the SDK archive for your system's **architecture and mode** and its
@@ -167,14 +213,16 @@ tar -xf app-sdk.tar
 export OK_APP_SDK="$PWD/app-sdk"
 export OK_APP_SHA256="$(sha256sum "$OK_APP_SDK/manifest.json" | cut -d' ' -f1)"
 export OK_APP_ARCH=x86_64 OK_APP_MODE=debug
-export OK_APP_TOOLCHAIN=/path/to/systoolchain
+export OK_APP_TOOLCHAIN=/path/to/x86_64-elf
+export PATH="$OK_APP_SDK/bin:$PATH"
 sdk() { python3 -IB "$OK_APP_SDK/tools/app_sdk.py" --interface 1 "$@"; }
 sdk verify
+oksdk reference
 mkdir project
 install -m 644 "$OK_APP_SDK"/examples/app-sdk/* project/
 cd project
 xmake build -P . -j2
-for name in hello button welcome notes pictures network gallery; do
+for name in hello button welcome notes pictures network gallery drawing files sound worker; do
     sdk check "build/bin/sdk-$name"
 done
 sdk pkg inspect "build/repo/sdk-welcome-1.0$(sdk pkg extension)"
@@ -193,6 +241,10 @@ package in `build/records`.
 | Target | What to try |
 | --- | --- |
 | `sdk-welcome` | Windowed hello and a packaged launcher. Start a project with `welcome.c`, `sdk-welcome.desktop` and its target in `xmake.lua`. |
+| `sdk-drawing` | Scroll a chart painted with clipped fills and discs. |
+| `sdk-files` | Read the first line of /etc/os-release or a small regular file supplied as an argument. |
+| `sdk-sound` | Play a short pulse on a worker. The label reports an unavailable mixer outside a signed-in audio session. |
+| `sdk-worker` | Press Wake worker within five seconds. The UI kicks a waiting event queue and AppKit delivers the result on the UI thread. |
 | `sdk-notes` | Type a single-line note. Enter saves it privately. Close and reopen to load it. |
 | `sdk-pictures` | Pass picture paths as arguments. Browse with Previous and Next and scroll tall images. Without arguments it opens the desktop's ridge sample. The example scales the first frame in file orientation to 400 pixels wide and at least one pixel high. Its painter samples only the intersection of the scaled image and the scroll clip. |
 | `sdk-network` | Send Hello to a UDP echo service on loopback port 7070. The UI stays responsive. A missing service produces a failure label. |
@@ -240,6 +292,10 @@ APP_ID=org.example.welcome
 ICON=app
 ```
 
+Set the optional `summary` rule field (CLI `--summary`) to a store description
+of up to 120 printable ASCII characters. The bilingual names stay in the
+launcher. Older rules ignore this field.
+
 Use a built-in icon in this rule. For an additional PNG or other assets
 follow the manual staging instructions below.
 The rule rechecks the SDK on every build. Omit `gui` for a console application.
@@ -280,13 +336,15 @@ including a change that forces existing applications to rebuild to keep
 running. Compatible additions and fixes get a new manifest hash. Require
 an exact interface number and pin a specific SDK even within one interface.
 A newer library fix reaches an installed static executable only after a
-rebuild. See [decision 0012](decisions/0012-application-sdk.md).
+rebuild. See [the interface policy](SDK_INTERFACE.md).
 
 | Surface | What an application can use |
 | --- | --- |
 | C | The static musl headers, startup objects and archives under `sysroot/usr`. The kernel implements a subset of Linux system calls. A declaration alone does not guarantee a feature works. |
 | AppKit | [AppKit 1 reference](APPKIT.md), `<gui/appkit.h>` and the optional `<gui/appkit.hpp>` owner. The stable C layer handles the event loop, widgets and services. |
 | Desktop | `<gui/gui.h>` for windows, drawing, text and widgets, `<gui/find.h>` for searching and `<gui/theme.h>` for colours and sizes. The rule enables `OK_GUI_NATIVE` and `OK_GUI_SERVER_FRAME`. |
+| Sound | `<audio/audio.h>` from libokgui.a. Use a launcher for automatic linking. See the [sound example](../examples/app-sdk/sound.c). |
+| Event queue | Header-only `<eq/eq.h>` over `<ok/uapi/event_queue.h>`. In strict C11 define _POSIX_C_SOURCE=200809L before including headers. See the [worker](../examples/app-sdk/worker.c). |
 | Images | `<image/image.h>` for the desktop decoder in `libokgui.a`. Keep input bytes until `image_free`. Use `<image/png_encode.h>` and `png_encode` in `libimage.a`. The caller frees the returned buffer. The stride counts pixels. |
 | Window protocol | `<ok/uapi/window.h>` for the program role and `<ok/uapi/input.h>` for key and button codes. Prefer the toolkit. Direct record access is provisional and bound to the recorded window version. |
 | Packages | OAP 1 store layout, the host `pkg` subcommands and private producer records. The guest accepts signed repository indexes using keys it already trusts. |
@@ -381,7 +439,7 @@ PIE and building shared objects are unsupported. Keep store packages,
   global and standard-library typedefs agree with the compiler. Rebuild
   all C++ objects with that SDK. Do not mix i686-linux-musl C++ objects
   with this ABI. The C headers remain unchanged.
-- The hosted C++ include path supplies `<eq/eq.h>` for the event queue
+- Both base and hosted SDKs supply `<eq/eq.h>` for the event queue
   and the kernel error numbers it translates. Ports can use it without
   a Kernel SDK.
   The public C interface stays at version 1. Pin the whole export for
@@ -420,17 +478,10 @@ version, architecture or layout at the same filename fails. Once `INDEX`
 or `INDEX.sig` exists, use a fresh output directory for `sdk build`.
 
 ```sh
-python3 - <<'PY'
-import json
-from pathlib import Path
-packages = {p.stem: json.loads(p.read_bytes())
-            for p in sorted(Path("build/records").glob("*.json"))}
-Path("build/catalogue.json").write_text(json.dumps({"packages": packages}))
-PY
-sdk pkg keygen --out build/test-keys
-sdk pkg index --repo build/repo --arch "$OK_APP_ARCH" --serial 1
-sdk pkg sign --repo build/repo --key build/test-keys/signing.key --catalogue build/catalogue.json
-sdk pkg verify --repo build/repo --pub build/test-keys/signing.pub
+oksdk keygen build/test-keys
+oksdk repo build --out build --serial 1
+oksdk sign --out build --key build/test-keys/signing.key
+oksdk repo check --out build --pub build/test-keys/signing.pub
 ```
 
 The private catalogue maps each complete package filename to its producer
@@ -440,6 +491,10 @@ real producer's record, even when signing on a different host. A new local
 key does not grant installation rights on a production image.
 
 ### Install Welcome
+
+For automatic installation on a QEMU disk, use the [signed project
+walkthrough](SDK_TUTORIAL.md#install-and-run-on-a-disk-in-qemu).
+The following manual steps are for the xmake output above.
 
 Use a disposable matching debug image with an empty package state.
 The guest reads a public key as hex and a newline. On the host, compare
@@ -529,8 +584,8 @@ No Kernel SDK files are needed on the application build machine.
 ## Export an SDK from the distribution
 
 Only the OS maintainer needs this step. Start from a validated
-[Kernel SDK](../README.md#independent-kernel-sdk), a matching static
-[musl build](../ports/README.md) and the output of
+Kernel SDK, a matching static
+musl build and the output of
 `xmake desktop-build --backend=native` for the same architecture, mode and
 compiler. Retain the desktop's `lib`, `stage` and `manifest.json`. Take
 `DESKTOP_SHA256` from that build. From the OS checkout run
@@ -579,7 +634,7 @@ four shared and libstdc++ options together. Omitting all four gives a
 C-only SDK. Reuse these builds for repeat exports. In an x86_64 debug
 comparison, hosted support added about 19.8 MiB of file contents, including
 6.5 MiB for both stripped C++ archives (about 47 MiB before stripping).
-The C archives, headers and seven example package payloads matched the
+The C archives, headers and original seven example package payloads matched the
 C-only build. Private producer records carry the new manifest hash.
 
 The hosted C++ build maps its own build, source, toolchain and shared musl

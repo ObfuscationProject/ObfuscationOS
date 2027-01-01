@@ -33,6 +33,7 @@ Do not change a receipt or relax SDK checks to reproduce it.
 | File | Subject |
 | --- | --- |
 | [APPKIT.md](APPKIT.md) | AppKit 1 hosted checks |
+| [APP_SDK.md](APP_SDK.md) | Application SDK walkthrough and obstacles |
 | [astra-net6os.md](astra-net6os.md) | Network services and Settings |
 | [AUDIO_PLAYBACK.md](AUDIO_PLAYBACK.md) | Virtio playback |
 | [CLOCK_DRIFT.md](CLOCK_DRIFT.md) | Guest clock drift against the host |

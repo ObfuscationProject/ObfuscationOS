@@ -22,6 +22,7 @@ import oap
 import sdk_contract
 import sdk_guest
 import sdk_project
+import sdk_reference
 
 
 def arguments():
@@ -31,8 +32,21 @@ def arguments():
     compare.add_argument("old", type=Path)
     compare.add_argument("new", type=Path)
     sub.add_parser("keygen", help="generate a new signing key pair").add_argument("directory", type=Path)
-    for command in ("new", "doctor", "lint", "build", "package", "check-package", "run", "test", "repo", "sign"):
-        p = sub.add_parser(command)
+    commands = {
+        "new": "create a project, e.g. oksdk new demo --template window",
+        "doctor": "check the export, build tools and optional guest tools",
+        "reference": "check the generated API manual and print its location",
+        "lint": "check app.json, sources, notices and launcher",
+        "build": "compile and inspect the application",
+        "package": "build and pack the application",
+        "check-package": "check package bytes and target against a producer record",
+        "run": "install and run on a disposable QEMU disk",
+        "test": "install and run the app.json tests in QEMU",
+        "repo": "build or verify a package index",
+        "sign": "sign an indexed repository",
+    }
+    for command, help_text in commands.items():
+        p = sub.add_parser(command, help=help_text, description=help_text)
         p.add_argument("--arch", default=os.getenv("OK_APP_ARCH"), choices=[*app_sdk.TRIPLES, "all"])
         p.add_argument("--mode", default=os.getenv("OK_APP_MODE"), choices=("debug", "release"))
         p.add_argument("--sdk", type=Path, default=os.getenv("OK_APP_SDK", ROOT))
@@ -42,6 +56,8 @@ def arguments():
         p.add_argument("--ppc-clang", type=Path, default=os.getenv("OK_APP_PPC_CLANG"))
         p.add_argument("--profiles", type=Path, default=os.getenv("OK_APP_PROFILES"))
         p.add_argument("--out", type=Path, help="profile output directory (parent for all)")
+        if command == "doctor":
+            p.add_argument("--cxx", action="store_true", help="also check the minimal C++ frontend")
         if command == "new":
             p.add_argument("name")
             p.add_argument("--template", choices=sdk_project.TEMPLATES, default="console")
@@ -116,12 +132,15 @@ def doctor(args):
         issues.append("set OK_APP_TOOLCHAIN to a SysToolchain installation")
     elif sdk:
         try:
-            app_build.profile(args.sdk.resolve(), sdk, args.toolchain.resolve(), args.ppc_clang, Path.cwd())
+            driver = app_build.profile(args.sdk.resolve(), sdk, args.toolchain.resolve(), args.ppc_clang, Path.cwd())
+            if args.cxx:
+                app_build.check_cxx_frontend(driver)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             issues.append(f"toolchain: {error}")
-    for tool in ("cc", "debugfs", "resize2fs", args.qemu or sdk_guest.qemu_name(args.arch)):
-        if not shutil.which(tool):
-            issues.append(f"missing executable: {tool}")
+    if not shutil.which("cc"):
+        issues.append("missing executable: cc. Install the host C11 development tools.")
+    if args.arch:
+        issues.extend(sdk_guest.missing_tools(args))
     print(f"{args.arch}/{args.mode}: " + ("\n  ".join(issues) if issues else "SDK, toolchain and guest tools ready"))
     return bool(issues)
 
@@ -129,9 +148,15 @@ def doctor(args):
 def repository(args, out, sdk):
     repo = args.repo or out / "repo"
     catalogue = args.catalogue or out / "catalogue.json"
+    if not repo.is_dir():
+        raise ValueError(f"missing {repo}. Run oksdk package first with the same --out.")
+    if (args.command == "sign" or args.operation == "check") and not (repo / "INDEX").is_file():
+        raise ValueError("missing INDEX. Run oksdk repo build --serial 1 for a new test repository.")
     if args.command == "repo" and args.operation == "check":
         if not args.pub:
             raise ValueError("repo check requires --pub")
+        if not (repo / "INDEX.sig").is_file():
+            raise ValueError("missing INDEX.sig. Run oksdk sign --key PATH/TO/signing.key.")
         rows = oap.verify_repo(repo, oap.read_public(args.pub))
         if (repo / "INDEX").read_text().splitlines()[1] != "arch " + args.arch:
             raise ValueError("repository architecture mismatch")
@@ -145,6 +170,8 @@ def repository(args, out, sdk):
         if not args.serial or catalogue.resolve().is_relative_to(repo.resolve()):
             raise ValueError("repo build requires --serial and a private catalogue outside the repository")
         with oap.repository_lock(repo):
+            if catalogue.exists() or (repo / "INDEX").exists() or (repo / "INDEX.sig").exists():
+                raise ValueError("already indexed. Package into a fresh --out and use a higher --serial.")
             producers = {p.stem: json.loads(p.read_bytes())
                          for p in (out / "records").glob("*" + oap.EXTENSION + ".json")}
             for filename, producer in producers.items():
@@ -162,6 +189,10 @@ def execute(args):
     sdk = admit(args)
     root = args.sdk.resolve()
     out = (args.out or Path("build") / args.arch / args.mode).resolve()
+    if args.command == "reference":
+        sdk_reference.check(root)
+        print(root / sdk_reference.PATH)
+        return
     if out.is_relative_to(root) or Path.cwd().is_relative_to(root):
         raise ValueError("work outside the SDK")
     if args.command == "new":
@@ -184,13 +215,25 @@ def execute(args):
             raise ValueError(f"{name} does not match its store identity or the target architecture.")
         print(f"Accepted {name} for ObfuscationOS {sdk['target_release']} on {args.arch}/{args.mode}.")
     else:
-        project = json.loads(Path("app.json").read_bytes())
+        project = sdk_project.read_project()
+        if not shutil.which("cc"):
+            raise ValueError("install a host C11 compiler named cc for the package and icon parsers")
         sdk_project.lint(root, project, args.arch)
         if args.command == "lint":
             print(f'{project["name"]}: lint passed')
             return
+        if args.command in ("run", "test"):
+            issues = sdk_guest.missing_tools(args)
+            if issues:
+                raise ValueError(" ".join(issues))
+            if args.pub:
+                with tempfile.TemporaryDirectory() as tmp:
+                    work = Path(tmp)
+                    public, serial = sdk_guest.signed_snapshot(out, work, project, sdk, args.pub)
+                    sdk_guest.boot(args, project, work, public=public, serial=serial, symbols=out / "symbols")
+                return
         if not args.toolchain:
-            raise ValueError("set OK_APP_TOOLCHAIN")
+            raise ValueError(f"set OK_APP_TOOLCHAIN to the directory containing bin/{sdk['toolchain']['triple']}-gcc")
         tools = args.toolchain.resolve()
         if args.command in ("run", "test"):
             with tempfile.TemporaryDirectory() as tmp:
@@ -212,6 +255,8 @@ def main():
         print(f"{len(changes)} incompatible changes")
         return bool(changes)
     if args.command == "keygen":
+        if args.directory.exists():
+            raise ValueError("keygen needs a new directory. Keep existing keys private.")
         print("Key ID", oap.key_id(oap.keygen(args.directory)))
         return 0
     results = [execute(row) for row in profiles(args)]
@@ -221,6 +266,8 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, TypeError, IndexError, KeyError, RuntimeError, subprocess.CalledProcessError,
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"oksdk: {error.cmd[0]} failed (exit {error.returncode}). See the diagnostic above.")
+    except (OSError, ValueError, TypeError, IndexError, KeyError, RuntimeError,
             tarfile.TarError) as error:
         sys.exit(f"oksdk: {error}")

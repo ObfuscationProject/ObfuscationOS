@@ -47,6 +47,18 @@ static void draw(struct ti_popup* popup, gui_canvas* canvas)
         const char* word = page->candidates[row];
         gui_draw_text(canvas, popup->fonts, 30, baseline, word, strlen(word), here ? OK_THEME_PAPER_HI : OK_THEME_TEXT);
     }
+    /* Give rows priority if the service shortened the window. */
+    int top = EDGE + popup->rows * popup->step;
+    if (top + popup->step <= canvas->height - EDGE)
+    {
+        int baseline = top + 3 + gui_fontset_ascent(popup->fonts);
+        gui_fill(canvas, EDGE, top, canvas->width - 2 * EDGE, popup->step, OK_THEME_AGED);
+        gui_draw_text(canvas, popup->fonts, 10, baseline, "-", 1, OK_THEME_MUTED_ON_AGED);
+        size_t length = strlen(popup->status);
+        int x = (canvas->width - gui_text_width(popup->fonts, popup->status, length)) / 2;
+        gui_draw_text(canvas, popup->fonts, x, baseline, popup->status, length, OK_THEME_MUTED_ON_AGED);
+        gui_draw_text(canvas, popup->fonts, canvas->width - 21, baseline, "=", 1, OK_THEME_MUTED_ON_AGED);
+    }
     gui_frame(canvas, 0, 0, canvas->width, canvas->height, EDGE, OK_THEME_INK);
 }
 
@@ -165,11 +177,16 @@ void ti_popup_draw(struct ti_popup* popup, int windows)
     ioctl(windows, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)b.buffer);
 }
 
-void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* reply)
+void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* reply, const char* status)
 {
+    if (strlen(status) >= sizeof(popup->status))
+    {
+        ti_popup_close(popup, windows);
+        return;
+    }
     const struct ti_reply* old = &popup->page;
-    if (popup->live.window && old->tag.field == reply->tag.field && old->rows == reply->rows
-        && old->selected == reply->selected && !strcmp(old->preedit, reply->preedit)
+    if (popup->live.window && !strcmp(popup->status, status) && old->tag.field == reply->tag.field
+        && old->rows == reply->rows && old->selected == reply->selected && !strcmp(old->preedit, reply->preedit)
         && !memcmp(old->candidates, reply->candidates, reply->rows * TI_CANDIDATE))
     {
         return;
@@ -188,7 +205,11 @@ void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* r
         }
         popup->step = gui_fontset_line_height(popup->fonts) + 6;
     }
-    int wide = 128;
+    int wide = gui_text_width(popup->fonts, status, strlen(status)) + 64;
+    if (wide < 128)
+    {
+        wide = 128;
+    }
     for (unsigned i = 0; i < reply->rows; ++i)
     {
         const char* word = reply->candidates[i];
@@ -198,7 +219,7 @@ void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* r
             wide = size > 560 ? 560 : size;
         }
     }
-    int high = reply->rows * popup->step + 2 * EDGE;
+    int high = (reply->rows + 1) * popup->step + 2 * EDGE;
     struct ok_window_budget space = gui_native_space(windows);
     gui_native_fit(&wide, &high, space.service_pixels > space.max_pixels ? space.service_pixels : space.max_pixels);
     if (wide <= 2 * EDGE || high < popup->step + 2 * EDGE)
@@ -217,6 +238,7 @@ void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* r
         ++popup->generation;
         popup->live.window = create.window;
         popup->page = *reply;
+        strcpy(popup->status, status);
     }
 }
 
@@ -289,6 +311,10 @@ int ti_popup_event(struct ti_popup* p, int windows, const ti_event* e)
         if (row < p->hit_rows)
         {
             return row + 1;
+        }
+        if (row == p->hit_rows && (row + 1) * p->step + 2 * EDGE <= p->hit_height)
+        {
+            return v[2] < 26 ? -1 : v[2] >= p->hit_width - 26 ? -2 : 0;
         }
     }
     else if (p->visible && e->type == OK_WINDOW_EVENT_WHEEL && v[0])

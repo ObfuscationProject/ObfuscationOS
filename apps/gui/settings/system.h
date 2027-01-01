@@ -205,6 +205,7 @@ static inline void inspect_system(enum prefs_page page, prefs_info* info)
         if (gui_local_time(&settings_clock, time(NULL), &local))
         {
             strftime(date, sizeof(date), "%Y-%m-%d %H:%M %z", &local);
+            gui_report("OK_PREFS local=%s\n", date);
         }
         struct ts_zone choice = settings_clock.choice;
         info->first = choice.city;
@@ -305,11 +306,8 @@ static inline void inspect_system(enum prefs_page page, prefs_info* info)
         strcpy(
             info->summary,
             page == PREFS_DEFAULTS
-                ? gui_text(
-                      "Files uses these programs. Pictures use Viewer.",
-                      "文件管理器使用这些程序，图片由看图程序打开。"
-                  )
-                : gui_text("Refocus a window to use the new settings.", "重新聚焦窗口即可使用新设置。")
+                ? gui_text("Pictures still open in Picture Viewer.", "图片仍由图片查看器打开。")
+                : gui_text("Switch back to an app to apply changes.", "切回原来的窗口后，新设置就会生效。")
         );
     }
 }

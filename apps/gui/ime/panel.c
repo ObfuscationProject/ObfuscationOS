@@ -1,7 +1,6 @@
 /* The candidate window's drawing (panel.h). */
 #include "panel.h"
 
-#include <stdio.h>
 #include <string.h>
 
 #define EDGE OK_THEME_BORDER_WINDOW
@@ -49,6 +48,13 @@ void ime_panel_size(const ime_panel* panel, const ime_engine* engine, int* width
         widest = wide > widest ? wide : widest;
     }
     *width = 2 * EDGE + 2 * PAD + NUMBER + widest;
+    char status[IME_STATUS];
+    ime_engine_status(engine, status);
+    int foot = gui_text_width(panel->small, status, strlen(status)) + 2 * (EDGE + PAD + ARROW);
+    if (*width < foot)
+    {
+        *width = foot;
+    }
     *width = *width < NARROW ? NARROW : *width > WIDE ? WIDE : (*width + STEP - 1) / STEP * STEP;
     *height = 2 * EDGE + rows * row_height(panel) + foot_height(panel);
 }
@@ -104,15 +110,16 @@ void ime_panel_draw(const ime_panel* panel, const ime_engine* engine, gui_canvas
     }
     const int top = height - EDGE - foot_height(panel), page = first / IME_PAGE, pages = pages_of(engine);
     gui_fill(canvas, EDGE, top, width - 2 * EDGE, height - EDGE - top, OK_THEME_AGED);
-    char counter[32];
-    int length = snprintf(counter, sizeof(counter), "%d/%d", page + 1, pages);
+    char counter[IME_STATUS];
+    ime_engine_status(engine, counter);
+    size_t length = strlen(counter);
     gui_draw_text(
         canvas,
         panel->small,
-        (width - gui_text_width(panel->small, counter, (size_t)length)) / 2,
+        (width - gui_text_width(panel->small, counter, length)) / 2,
         top + 2 + gui_fontset_ascent(panel->small),
         counter,
-        (size_t)length,
+        length,
         OK_THEME_MUTED_ON_AGED
     );
     const int middle = top + (height - EDGE - top - 8) / 2;

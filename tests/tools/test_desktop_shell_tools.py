@@ -34,8 +34,8 @@ class EntryTests(unittest.TestCase):
 
     def test_first_account_hints(self):
         greeter = (ROOT / "apps/gui/greeter/greeter.c").read_text()
-        for hint in ("US keyboard", "ASCII passwords, 1–128 bytes", "1–31 characters", "Start with a-z or _",
-                     "then a-z, 0-9, _ or -", "Over 128 bytes", "Ctrl+U"):
+        for hint in ("US keyboard", "Passwords use 1–128 ASCII characters", "1–31 characters", "Start with a-z or _",
+                     "then a-z, 0-9, _ or -", "Password too long", "Ctrl+U"):
             self.assertIn(hint, greeter)
 
     def test_format(self):
@@ -63,7 +63,7 @@ class EntryTests(unittest.TestCase):
         self.assertNotIn("/bin/wlinstall", launched)
         self.assertEqual(built, launched | {"/bin/wlinstall"})
         self.assertIn("/bin/wldisks", launched)
-        self.assertEqual(len(build_desktop.launcher_files()), 13)
+        self.assertEqual(len(build_desktop.launcher_files()), 15)
 
 
 class SourceTests(unittest.TestCase):

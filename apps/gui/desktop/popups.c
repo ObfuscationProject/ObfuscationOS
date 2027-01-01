@@ -490,11 +490,21 @@ void dk_confirm_draw(dk_confirm* confirm, const dk_fonts* fonts, gui_canvas* can
     }
     else if (confirm->windows < 0)
     {
-        snprintf(body, sizeof(body), "%s", gui_text("Windows unknown. Save your work.", "窗口数未知。请保存工作。"));
+        snprintf(
+            body,
+            sizeof(body),
+            "%s",
+            gui_text("Check for open windows. Save your work.", "请检查打开的窗口，保存好文件。")
+        );
     }
     else if (!confirm->windows)
     {
-        snprintf(body, sizeof(body), "%s", gui_text("Programs unknown. Save your work.", "程序数未知。请保存工作。"));
+        snprintf(
+            body,
+            sizeof(body),
+            "%s",
+            gui_text("Apps may still be running. Save your work.", "可能还有程序在运行，请先保存文件。")
+        );
     }
     else if (gui_names_locale() == GUI_LOCALE_ZH)
     {
@@ -538,7 +548,8 @@ static size_t fit(gui_fontset* fonts, const char* text)
     for (size_t at = 0; at < length;)
     {
         uint32_t codepoint;
-        size_t next = at + gui_utf8_next(text + at, length - at, &codepoint);
+        gui_utf8_next(text + at, length - at, &codepoint);
+        size_t next = gui_cluster_next(text, length, at);
         if (gui_text_width(fonts, text, next) > NOTICE_TEXT)
         {
             return best ? best : at ? at : next;
@@ -688,6 +699,10 @@ int dk_sheet_hit(const dk_sheet* sheet, int x, int y)
     }
     if (sheet->kind == DK_DATE)
     {
+        if (y >= 268 && y < 302 && x >= 14 && x < 282)
+        {
+            return 2;
+        }
         if (y < 8 || y >= 40)
         {
             return -1;
@@ -721,8 +736,19 @@ static void centred(gui_canvas* c, gui_fontset* font, int x, int y, const char* 
 
 static void calendar(const dk_sheet* sheet, const dk_fonts* fonts, gui_canvas* c)
 {
-    static const char* days[] = {"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"};
-    static const char* week[] = {"日", "一", "二", "三", "四", "五", "六"};
+    int zh = gui_names_locale() == GUI_LOCALE_ZH;
+    gui_box(
+        c,
+        14,
+        268,
+        268,
+        34,
+        OK_THEME_RADIUS_CONTROL,
+        OK_THEME_PAPER_HI,
+        sheet->selected == 2 ? OK_THEME_CINNABAR : OK_THEME_AGED_LINE,
+        2
+    );
+    centred(c, fonts->bold, 148, 270, gui_text("Open Clock", "打开时钟"), OK_THEME_INK);
     const struct tm* date = &sheet->date;
     char text[48];
     int year = date->tm_year + 1900;
@@ -746,9 +772,9 @@ static void calendar(const dk_sheet* sheet, const dk_fonts* fonts, gui_canvas* c
     }
     for (int i = 0; i < 7; ++i)
     {
-        centred(c, fonts->small, 34 + 38 * i, 44, gui_text(days[i], week[i]), OK_THEME_MUTED);
+        centred(c, fonts->small, 34 + 38 * i, 44, calendar_heading(i, zh), OK_THEME_MUTED);
     }
-    int start = (date->tm_wday + 36 - date->tm_mday) % 7;
+    int start = calendar_start(date, zh);
     for (int day = 1; day <= dk_calendar_days(year, date->tm_mon); ++day)
     {
         int cell = start + day - 1;
@@ -805,7 +831,7 @@ void dk_sheet_draw(const dk_sheet* sheet, const dk_fonts* fonts, gui_canvas* c)
             sheet->kind == DK_SWITCH ? OK_THEME_CINNABAR : OK_THEME_INK,
             2
         );
-        centred(c, fonts->ui, 148, 105, gui_text("No picture", "暂无画面"), OK_THEME_PAPER);
+        centred(c, fonts->ui, 148, 105, gui_text("No preview", "暂无预览"), OK_THEME_PAPER);
         return;
     }
     for (int row = 0; row < DK_ROWS && row + first_row(sheet) < sheet->count; ++row)

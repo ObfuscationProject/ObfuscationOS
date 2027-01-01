@@ -380,6 +380,23 @@ static void editing(gui_fontset* fonts)
     editor_draw(&ed, &frame);
     assert(ed.gutter && ed.text->content_height > 2 * gui_fontset_line_height(fonts));
     printf("10 MiB line, insertion scanned %zu bytes\n", ed.code.scanned);
+    press(&ed, 44, GUI_MOD_ALT);
+    assert(ed.wrapped && ed.wrap.count > 100000);
+    size_t tail = ed.wrap.breaks[ed.wrap.count - 1].at;
+    press(&ed, 111, 0);
+    assert(ed.wrap.breaks[ed.wrap.count - 1].at == tail - 1 && ed.code.scanned <= 2048);
+    editor_undo(&ed);
+    press(&ed, 107, GUI_MOD_CTRL);
+    assert(ed.caret == ed.length && ed.view_start == tail && ed.text->offset > 0);
+    editor_draw(&ed, &frame);
+    press(&ed, 103, 0);
+    assert(ed.caret < tail && ed.caret >= ed.wrap.breaks[ed.wrap.count - 2].at);
+    press(&ed, 20, GUI_MOD_CTRL);
+    assert(ed.wrapped && !ed.wrap.count);
+    press(&ed, 15, GUI_MOD_CTRL);
+    assert(ed.wrap.count > 100000 && ed.wrap.breaks[ed.wrap.count - 1].at == tail);
+    press(&ed, 44, GUI_MOD_ALT);
+    assert(!ed.wrapped && !ed.wrap.count);
     free(pixels);
     editor_free(&ed);
 }
@@ -430,6 +447,21 @@ static void drawing_and_quit(gui_fontset* fonts)
         }
     }
     assert(differences);
+    press(&ed, 32, GUI_MOD_ALT);
+    editor_draw(&ed, &frame);
+    assert(ed.dark && pixels[y * 560 + x + 320] == OK_THEME_DAI);
+    int keyword = 0;
+    for (int row = y; row < y + gui_fontset_line_height(fonts); ++row)
+    {
+        for (int i = x + ed.gutter; i < x + ed.gutter + 36; ++i)
+        {
+            keyword += pixels[row * 560 + i] == OK_THEME_CODE_KEYWORD_DARK;
+        }
+    }
+    assert(keyword);
+    press(&ed, 32, GUI_MOD_ALT);
+    editor_draw(&ed, &frame);
+    assert(!ed.dark && !memcmp(pixels, colored, 560 * 432 * 4));
     free(colored);
     free(pixels);
     press(&ed, 30, 0);
@@ -462,6 +494,15 @@ static void tokens(void)
     {
         syntax_reset(&s, paths[i], lines[i], strlen(lines[i]));
         assert(s.language == (enum language)(i + 1) && syntax_at(&s, 0) == (i < 6 ? KEYWORD : HEADING));
+    }
+    const char* multiline[] =
+        {"/*\n(\n*/", "/*\n(\n*/", "'''\n(\n'''", "'open\n(\n'", "[[\n(\n]]", "\"(\"", "```\n(\n```", "; ("};
+    for (int i = 0; i < 8; ++i)
+    {
+        const char* line = multiline[i];
+        syntax_reset(&s, paths[i], line, strlen(line));
+        size_t pos = strchr(line, '(') - line;
+        assert(syntax_at(&s, pos) == (i < 2 || i == 7 ? COMMENT : STRING_LITERAL));
     }
     const char* before = "ab\nint a;\n*/\nint b;\n";
     const char* after = "/*\nint a;\n*/\nint b;\n";
@@ -900,10 +941,35 @@ static void callbacks(const char* fonts)
     output(&t.term, "\033[?2026l");
     tab_timer(&t);
     assert(!t.pending_frame && frames == 2);
+    output(&t.term, "\033[?2026hX");
+    t.pending_frame = 1;
+    for (int i = 0; i < 62; ++i)
+    {
+        tab_timer(&t);
+        assert(t.pending_frame && t.term.synchronized);
+    }
+    tab_timer(&t);
+    assert(!t.pending_frame && !t.term.synchronized);
+    output(&t.term, "\033[20h");
+    terminal_press(&t, 28, 0);
+    receive(slave, "\r\n");
+    output(&t.term, "\033[20l");
     output(&t.term, "\033[?1004h\033[?1006;1000h");
     t.chrome.focused = 0;
     focus(&t, 1);
     receive(slave, "\033[I");
+    output(&t.term, "\033[5 q");
+    t.pending_frame = 1;
+    tab_timer(&t);
+    assert(interval == 500 && !t.view.blink_off);
+    tab_timer(&t);
+    assert(t.picture.blink_off && !t.picture.cursor);
+    output(&t.term, "\033[6 q");
+    t.pending_frame = 1;
+    schedule(&t, 16);
+    assert(interval == 16);
+    tab_timer(&t);
+    assert(!interval && !t.view.blink_off && t.picture.cursor);
     pointer_button(&t, GUI_CONTENT_X + TERM_PAD, TERM_HEADER + TERM_PAD, 0x110, 1);
     receive(slave, "\033[<0;1;1M");
     pointer_button(&t, GUI_CONTENT_X + TERM_PAD, TERM_HEADER + TERM_PAD, 0x110, 0);

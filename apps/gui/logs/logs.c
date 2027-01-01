@@ -132,6 +132,15 @@ static void show_match(logs_app* app)
     }
 }
 
+static void empty_message(logs_app* app)
+{
+    app->text->empty_text =
+        app->shown        ? NULL
+        : app->line_count ? gui_text("No matching lines. Esc clears the filter.", "没有匹配行。按 Esc 清除筛选。")
+        : app->error      ? gui_text("Log unavailable. Try another source.", "无法读取日志，请选择其他来源。")
+                          : gui_text("Log is empty. Ctrl+R to reload.", "日志为空。按 Ctrl+R 刷新。");
+}
+
 static void rebuild(logs_app* app, int follow)
 {
     gui_find* bar = &app->find;
@@ -152,10 +161,7 @@ static void rebuild(logs_app* app, int follow)
         app->visible[app->shown++] = i;
     }
     gui_widget* text = app->text;
-    text->empty_text = app->shown ? NULL
-                       : app->line_count
-                           ? gui_text("No matching lines. Esc clears the filter.", "没有匹配行。按 Esc 清除筛选。")
-                           : gui_text("Log is empty. Ctrl+R to reload.", "日志为空。按 Ctrl+R 刷新。");
+    empty_message(app);
     text->content_height = app->shown * line_height(app) + 2 * PAD;
     gui_scroll_to(text, follow || !bar->count ? text->content_height : 0);
     if (bar->mode)
@@ -185,7 +191,7 @@ static void find_action(void* user, enum gui_find_action action)
         gui_focus(&app->ui, app->sources);
         app->text->height += app->text->y - TOP;
         app->text->y = app->sources->y = TOP;
-        app->sources->height = app->text->height;
+        app->sources->height = app->text->height - 34;
         rebuild(app, 1);
     }
     else if (action == GUI_FIND_UPDATE)
@@ -218,7 +224,7 @@ static void open_find(gui_widget* widget, int index, void* user)
         int height = app->find.height + 34;
         app->text->y = app->sources->y = TOP + height;
         app->text->height -= height;
-        app->sources->height = app->text->height;
+        app->sources->height = app->text->height - 34;
     }
     gui_find_show(&app->find, GUI_FILTER);
 }
@@ -291,6 +297,7 @@ static void unavailable(logs_app* app, const char* step, int error)
     }
     app->pause = !app->error ? 1 : app->pause < LOGS_RETRY_TICKS ? 2 * app->pause : LOGS_RETRY_TICKS;
     app->error = error;
+    empty_message(app);
     app->waited = 0;
 }
 
@@ -448,8 +455,8 @@ static void refreshed(void* context, int start_error)
         snprintf(
             status,
             sizeof(status),
-            r->errors[0] == EACCES
-                ? gui_text("Only the administrator may read %s", "只有管理员能读取 %s")
+            r->errors[0] == EACCES && app->unlock->visible
+                ? gui_text("%s needs an administrator password (Ctrl+U).", "%s 需要管理员口令（Ctrl+U）。")
                 : gui_text("%s: not present. Choose another source.", "%s：不存在。请选择其他来源。"),
             source->label
         );
@@ -461,6 +468,10 @@ static void refreshed(void* context, int start_error)
 
 static void refresh(logs_app* app, int force)
 {
+    if (app->checking || app->password->visible)
+    {
+        return;
+    }
     if (app->pending)
     {
         app->refresh_again |= force;
@@ -480,10 +491,12 @@ static void refresh(logs_app* app, int force)
 
 void logs_select(logs_app* app, int source)
 {
-    if (source < 0 || source >= app->source_count)
+    if (app->checking || source < 0 || source >= app->source_count)
     {
         return;
     }
+    logs_cancel(app);
+    app->unlock->visible = source == 1 || source == 2;
     if (app->current != source || !app->known_size)
     {
         clear_lines(app);
@@ -577,6 +590,67 @@ static void source_action(gui_widget* widget, int index, void* user)
     logs_select(user, index);
 }
 
+void logs_cancel(logs_app* app)
+{
+    gui_secret_clear(&app->secret);
+    if (app->password && app->password->visible)
+    {
+        app->password->visible = 0;
+        app->title->visible = 1;
+        gui_focus(&app->ui, app->sources);
+        set_label(app->status, gui_text("Cancelled", "已取消"));
+    }
+}
+
+void logs_snapshot(logs_app* app, const char* data, size_t length, int denied)
+{
+    app->checking = 0;
+    if (!data || length > LOGS_TAIL_BYTES)
+    {
+        set_label(
+            app->status,
+            denied ? gui_text("Wrong administrator password.", "管理员口令不对。")
+                   : gui_text("Cannot read this log.", "无法读取该日志。")
+        );
+        return;
+    }
+    load(app, data, length, 1);
+    rebuild(app, 1);
+    app->known_size = app->error = 0;
+    set_label(app->status, gui_text("Snapshot. Use Ctrl+U to read again.", "日志快照。按 Ctrl+U 重新读取。"));
+}
+
+static void unlock(gui_widget* widget, int index, void* user)
+{
+    (void)index;
+    logs_app* app = user;
+    if (!app->unlock->visible || app->pending || app->checking || app->find.mode)
+    {
+        return;
+    }
+    if (widget == app->password || app->password->visible)
+    {
+        app->checking = app->authenticate && !app->authenticate(app->io.context, app->current == 2, &app->secret);
+        logs_cancel(app);
+        set_label(
+            app->status,
+            app->checking ? gui_text("Checking…", "正在验证…")
+                          : gui_text("Cannot request this log.", "无法请求该日志。")
+        );
+        return;
+    }
+    app->private = 1;
+    app->follow = 0;
+    gui_set_text(app->follow_button, gui_text("Follow: off", "跟随：关"));
+    app->title->visible = 0;
+    app->password->visible = 1;
+    gui_focus(&app->ui, app->password);
+    set_label(
+        app->status,
+        gui_text("Administrator password · Enter to read · Esc to cancel", "管理员口令 · 回车读取 · Esc 取消")
+    );
+}
+
 static void add_source(logs_app* app, const char* label, const char* const* paths, int count, int decode)
 {
     if (app->source_count == LOGS_MAX_SOURCES)
@@ -627,7 +701,14 @@ int logs_init(logs_app* app, gui_fontset* fonts, gui_chrome* chrome, const logs_
     {
         return -1;
     }
-    app->sources = gui_list(ui, left, TOP, 160, bottom - TOP, source_action, app);
+    app->sources = gui_list(ui, left, TOP, 160, bottom - TOP - 34, source_action, app);
+    app->unlock = gui_button(ui, left, bottom - 28, 160, 28, gui_text("Read as admin", "管理员读取"), unlock, app);
+    app->password = gui_secret_field(ui, left + 204, top, right - left - 276, 26, &app->secret, unlock, app);
+    if (!app->password || !app->unlock)
+    {
+        return -1;
+    }
+    app->password->visible = app->unlock->visible = 0;
     app->text = gui_scroll(ui, left + 168, TOP, right - left - 168, bottom - TOP, draw_text, app);
     app->status =
         gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left, OK_THEME_STATUS_HEIGHT, "");
@@ -649,6 +730,7 @@ int logs_init(logs_app* app, gui_fontset* fonts, gui_chrome* chrome, const logs_
 
 void logs_free(logs_app* app)
 {
+    gui_secret_clear(&app->secret);
     clear_lines(app);
     gui_find_free(&app->find);
     gui_ui_free(&app->ui);
@@ -665,6 +747,26 @@ static void follow_selection(logs_app* app)
 
 void logs_key(logs_app* app, const gui_key* key)
 {
+    if (app->checking)
+    {
+        return;
+    }
+    if (app->password->visible)
+    {
+        if (key->pressed && key->sym == GUI_KEY_ESCAPE)
+        {
+            logs_cancel(app);
+        }
+        else
+        {
+            gui_ui_key(&app->ui, key);
+            if (gui_focused(&app->ui) != app->password)
+            {
+                logs_cancel(app);
+            }
+        }
+        return;
+    }
     if (!key->pressed || app->ui.reserved || gui_find_key(&app->find, key))
     {
         return;
@@ -673,6 +775,10 @@ void logs_key(logs_app* app, const gui_key* key)
     {
         switch (key->utf8[0])
         {
+            case 'u':
+            case 'U':
+                unlock(NULL, 0, app);
+                return;
             case 'q':
             case 'Q':
                 app->quit = 1;
@@ -725,7 +831,15 @@ void logs_pointer_button(logs_app* app, int x, int y, unsigned button, int press
         app->quit = 1;
         return;
     }
+    if (app->checking)
+    {
+        return;
+    }
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);
+    if (app->password->visible && gui_focused(&app->ui) != app->password && gui_focused(&app->ui) != app->unlock)
+    {
+        logs_cancel(app);
+    }
     follow_selection(app);
 }
 

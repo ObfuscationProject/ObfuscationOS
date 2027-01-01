@@ -77,7 +77,7 @@ class SmpStressRunnerTests(unittest.TestCase):
             return runner.kernel_free(line.encode())
 
         def checks(debug, **counters):
-            values = dict.fromkeys(runner.CHECK_NAMES, 0)
+            values = dict.fromkeys(runner.CHECK_NAMES if debug else runner.RELEASE_CHECK_NAMES, 0)
             values.update(max_lock_depth=5)
             values.update(counters)
             fields = ' '.join('%s=%d' % item for item in values.items())
@@ -91,10 +91,11 @@ class SmpStressRunnerTests(unittest.TestCase):
         runner.check_free({}, kernel(1), named, free, held, bail, checks(1), 2, 10, 'debug')
         runner.check_free({}, kernel(0), named, free, held, bail, checks(0), 2, 10, 'release')
         # Every check counter must be 0 in both modes, the release ones named.
-        for name in runner.CHECK_NAMES[:-1]:
-            with self.subTest(name=name):
-                with self.assertRaisesRegex(RuntimeError, name):
-                    runner.check_free({}, kernel(0), named, free, held, bail, checks(0, **{name: 1}), 2, 10, 'release')
+        for debug, mode, names in ((0, 'release', runner.RELEASE_CHECK_NAMES), (1, 'debug', runner.CHECK_NAMES)):
+            for name in names[:-1]:
+                with self.subTest(mode=mode, name=name), self.assertRaisesRegex(RuntimeError, name):
+                    runner.check_free({}, kernel(debug), named, free, held, bail,
+                                      checks(debug, **{name: 1}), 2, 10, mode)
         with self.assertRaisesRegex(RuntimeError, 'max_lock_depth=13'):
             runner.check_free({}, kernel(1, max_lock_depth=13), named, free, held, bail, checks(1), 2, 10, 'debug')
         # The floors carry over from the section families.

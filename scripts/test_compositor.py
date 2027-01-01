@@ -72,8 +72,9 @@ def check_screendump(path: Path, pattern: str, window: dict, mode: tuple[int, in
     return record
 
 
-def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, native_profile: bool) -> list[str]:
-    command = command_for(qemu, arch, kernel, disk, "none", native_profile=native_profile)
+def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, native_profile: bool,
+                  cpus: int = 1) -> list[str]:
+    command = command_for(qemu, arch, kernel, disk, "none", native_profile=native_profile, cpus=cpus)
     command = ["ramfb,id=ramfb0" if item == "ramfb" else item for item in command]
     bus = "device" if arch in MMIO else "pci"
     # The seat mouse is bound to the GPU console like the seat keyboard, so

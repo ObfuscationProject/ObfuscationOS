@@ -254,10 +254,10 @@ int pkg_poll(struct pkg_job* job, struct packages* p, void (*record)(void*, cons
         if (reply && m.kind == AD_ERROR)
         {
             p->error = job->master < 0 && !strcmp(m.code, "denied")
-                           ? gui_text("Wrong administrator password.", "管理员口令不正确。")
+                           ? gui_text("Incorrect administrator password.", "管理员口令不正确。")
                        : !strcmp(m.code, "busy")
-                           ? gui_text("Administrator service is busy.", "管理员服务正忙。")
-                           : gui_text("Administrator service refused the request.", "管理员服务拒绝了请求。");
+                           ? gui_text("System busy. Try again in a moment.", "系统正忙，请稍后重试。")
+                           : gui_text("Change refused. Reload the list.", "更改未获准，请刷新列表。");
             return -1;
         }
         if (job->master < 0)

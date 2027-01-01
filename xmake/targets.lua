@@ -23,7 +23,8 @@ if desktop_session == nil then
     desktop_session = get_config("compositor_build") and get_config("desktop_build") and
         (get_config("userland_build") or get_config("busybox_stage") or get_config("ports_set")) and true or false
 end
-local desktop_native = get_config("desktop_backend") == "native"
+-- The stand-in compositor speaks OKCOMP1 on /run/wayland/control.
+local desktop_native = desktop_session ~= "stand-ins" and get_config("desktop_backend") == "native"
 local login_product = login_everywhere or (get_config("native_console_login") == nil and not startup_acceptance and
     not get_config("managed_init_build") and not get_config("service_graph_build"))
 

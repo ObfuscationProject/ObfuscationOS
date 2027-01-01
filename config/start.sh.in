@@ -11,6 +11,21 @@ fail() {
     printf '%s\n' "$1" >&2
     exit 1
 }
+# Keep QEMU's argument list intact, including quoted paths.
+smp=
+for arg do
+    if [ "$smp" = pending ]; then
+        case "$arg" in
+            1|2|4) smp=set ;;
+            *) fail "Use -smp 1, -smp 2 or -smp 4." ;;
+        esac
+    elif [ "$arg" = -smp ] || [ "$arg" = --smp ]; then
+        [ "@SMP@" = yes ] || fail "@ARCH@ runs with one processor only."
+        [ -z "$smp" ] || fail "Specify -smp only once."
+        smp=pending
+    fi
+done
+[ "$smp" != pending ] || fail "Missing processor count after -smp."
 version=$("$QEMU" --version 2>/dev/null) || fail "Cannot run $QEMU. Install @QEMU@ or set QEMU (see README.txt)."
 version=${version#*version }
 major=${version%%.*}
@@ -42,8 +57,25 @@ for backend in gtk sdl cocoa; do
     fi
 done
 [ -n "$display" ] || fail "Install a graphical QEMU with GTK, SDL or Cocoa (see README.txt)."
-if "$QEMU" -netdev help 2>&1 | grep -Eq '^[[:space:]]*user[[:space:]]*$'; then
-    exec "$QEMU" -display "$display" @ONLINE@ "$@"
+# A compiled backend can still fail to initialize on this host. Probe
+# without opening either disk, so a guest failure never causes a retry.
+sound=
+if "$QEMU" -device help 2>&1 | grep -Fq '"@SOUND_DEVICE@"'; then
+    drivers=$("$QEMU" -audiodev help 2>&1)
+    driver=none
+    for candidate in coreaudio pa pipewire sdl alsa; do
+        if printf '%s\n' "$drivers" | grep -Eq "^[[:space:]]*$candidate[[:space:]]*$" &&
+           printf 'quit\n' | "$QEMU" -machine none -nodefaults -display none -S -monitor stdio \
+               -audiodev "$candidate,id=a0" >/dev/null 2>&1; then
+            driver=$candidate
+            break
+        fi
+    done
+    sound="@SOUND@"
 fi
-echo "This QEMU has no user networking. Starting offline." >&2
-exec "$QEMU" -display "$display" @OFFLINE@ "$@"
+# Only the fixed arguments above are split. Keep user arguments quoted.
+if [ "${OK_OFFLINE:-0}" != 1 ] && "$QEMU" -netdev help 2>&1 | grep -Eq '^[[:space:]]*user[[:space:]]*$'; then
+    exec "$QEMU" -display "$display" @ONLINE@ @ONLINE_SOUND@"$@"
+fi
+echo "Starting offline." >&2
+exec "$QEMU" -display "$display" @OFFLINE@ $sound "$@"

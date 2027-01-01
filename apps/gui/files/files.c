@@ -295,7 +295,7 @@ static void listed(void* context, int start_error)
             strcpy(top, row_key(app->entries + app->list->top));
         }
     }
-    if (r->automatic && !error && count)
+    if (r->automatic && !error && count && app->marked)
     {
         /* Search by name even when a file grew and moved in size order.
          * The outgoing rows are no longer needed, so reuse them for the marks. */
@@ -317,6 +317,7 @@ static void listed(void* context, int start_error)
         }
     }
     free(app->entries);
+    app->marked = 0;
     app->entries = NULL;
     app->count = 0;
     int previous = app->list->selected;
@@ -331,6 +332,7 @@ static void listed(void* context, int start_error)
         app->count = count;
         for (size_t index = 0; index < count; ++index)
         {
+            app->marked += entries[index].selected;
             char line[FILES_NAME_MAX + 48];
             if (entries[index].directory)
             {
@@ -346,6 +348,7 @@ static void listed(void* context, int start_error)
                 error = ENOMEM;
                 gui_list_clear(app->list);
                 app->entries = NULL;
+                app->marked = 0;
                 app->count = 0;
                 break;
             }
@@ -604,8 +607,9 @@ static const char* failure(int error)
             return gui_text("There is not enough free space.", "可用空间不足。");
         case EACCES:
         case EPERM:
+            return gui_text("Permission denied. Check the folder permissions.", "没有权限，请检查文件夹权限。");
         case EROFS:
-            return gui_text("Permission denied. Check the folder permissions.", "没有权限。请检查文件夹权限。");
+            return gui_text("Read-only drive. Choose another destination.", "磁盘只读，请换个位置保存。");
         case ENAMETOOLONG:
             return gui_text("Name too long. Try a shorter name.", "名称太长。请缩短名称。");
         case EFBIG:
@@ -730,8 +734,8 @@ static void changed(void* context, int start_error)
                 message,
                 sizeof(message),
                 gui_text(
-                    "Trash failed. Delete %lu items permanently? Press Delete: %s ...",
-                    "回收站无法接收。按删除键永久删除 %lu 项：%s 等"
+                    "Delete %lu items permanently? Esc cancels, Delete confirms: %s ...",
+                    "永久删除 %lu 项？Esc 取消，Delete 确认：%s 等"
                 ),
                 (unsigned long)purge.count,
                 name
@@ -742,7 +746,7 @@ static void changed(void* context, int start_error)
             snprintf(
                 message,
                 sizeof(message),
-                gui_text("Trash failed. Delete permanently? Press Delete: %s", "回收站无法接收。按删除键永久删除：%s"),
+                gui_text("Delete permanently? Esc cancels, Delete confirms: %s", "永久删除？Esc 取消，Delete 确认：%s"),
                 name
             );
         }
@@ -910,12 +914,7 @@ static void opened(void* context, int start_error)
         int result = app->io.open ? app->io.open(app->io.context, r->from) : r->error;
         if (result == ENOTSUP)
         {
-            snprintf(
-                message,
-                sizeof(message),
-                "%s",
-                gui_text("Neither text nor a supported picture", "不是文本或支持的图片")
-            );
+            snprintf(message, sizeof(message), "%s", gui_text("Unsupported file type", "不支持此文件类型"));
         }
         else if (result > 0)
         {
@@ -944,6 +943,7 @@ static void opened(void* context, int start_error)
                 message,
                 sizeof(message),
                 result == FILES_PICTURE ? gui_text("Opened picture %s", "已打开图片 %s")
+                : result == FILES_MUSIC ? gui_text("Opened %s in Music", "已在音乐中打开 %s")
                 : result == FILES_LOGS  ? gui_text("Opened %s in Logs", "已在日志中打开 %s")
                                         : gui_text("Opened %s in the editor", "已在编辑器中打开 %s"),
                 r->name
@@ -1086,20 +1086,10 @@ static int item_path(files_app* app, files_entry* entry, file_path* out)
     return files_join(out->path, sizeof(out->path), app->cwd, entry->name) ? ENAMETOOLONG : 0;
 }
 
-static size_t marked(files_app* app)
-{
-    size_t count = 0;
-    for (size_t i = 0; i < app->count; i++)
-    {
-        count += app->entries[i].selected;
-    }
-    return count;
-}
-
 /* What a command names: the only marked item, even with the cursor elsewhere. */
 static files_entry* subject(files_app* app)
 {
-    if (marked(app) == 1)
+    if (app->marked == 1)
     {
         for (size_t i = 0; i < app->count; i++)
         {
@@ -1114,7 +1104,7 @@ static files_entry* subject(files_app* app)
 
 static int collect(files_app* app, files_batch* batch, int single)
 {
-    size_t count = single ? 0 : marked(app);
+    size_t count = single ? 0 : app->marked;
     if (!selected(app))
     {
         return ENOENT;
@@ -1494,7 +1484,10 @@ void files_command(files_app* app, int command)
             gui_focus(&app->ui, app->list);
             app->empty_question = !files_message(
                 app,
-                gui_text("Permanently empty Trash? Press Delete again.", "永久清空回收站？请再按一次删除键。")
+                gui_text(
+                    "Permanently empty Trash? Press Delete again.",
+                    "确定要清空回收站吗？再按 Delete 将永久删除所有内容。"
+                )
             );
             return;
         }
@@ -1502,13 +1495,13 @@ void files_command(files_app* app, int command)
     else if (command == TRASH && selected(app) && app->confirm_delete != app->list->selected)
     {
         char message[512];
-        size_t count = marked(app);
+        size_t count = app->marked;
         if (count > 1)
         {
             snprintf(
                 message,
                 sizeof(message),
-                gui_text("Trash %lu items? Press Delete again", "将 %lu 项移入回收站？再按一次删除键"),
+                gui_text("Trash %lu items? Press Delete again", "将 %lu 项移入回收站？再按 Delete 确认"),
                 (unsigned long)count
             );
         }
@@ -1517,7 +1510,7 @@ void files_command(files_app* app, int command)
             snprintf(
                 message,
                 sizeof(message),
-                gui_text("Move to Trash? Press Delete again: %s", "移入回收站？再按一次删除键：%s"),
+                gui_text("Move to Trash? Press Delete again: %s", "移入回收站？再按 Delete 确认：%s"),
                 subject(app)->name
             );
         }
@@ -1557,6 +1550,7 @@ void files_free(files_app* app)
 {
     gui_ui_free(&app->ui);
     free(app->entries);
+    app->marked = 0;
     app->entries = NULL;
     if (!app->pending)
     {

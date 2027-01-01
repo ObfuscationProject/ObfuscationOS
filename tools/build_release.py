@@ -28,6 +28,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 from qemu_desktop import desktop_command  # noqa: E402
+from qemu_distro import SMP_PROFILES, sound_args  # noqa: E402
 from mips64_softfp import PIN as SOFTFP_PIN  # noqa: E402
 import wayland_stage  # noqa: E402
 import upgrade  # noqa: E402
@@ -190,8 +191,16 @@ def render(name: str, arch: str, **values: str) -> str:
     command = machine(arch, True)
     ram = command[command.index("-m") + 1]
     major, minor = QEMU_NEEDED.get(arch, ("8", "2"))
-    values.update(VERSION=VERSION, ARCH=arch, QEMU=command[0], RAM=ram[:-1] + " " + ram[-1] + "iB",
+    values.update(VERSION=VERSION, ARCH=arch, QEMU=command[0], SMP="yes" if arch in SMP_PROFILES else "no",
+                  RAM=ram[:-1] + " " + ram[-1] + "iB",
                   MIN=f"{major}.{minor}", MAJOR=major, MINOR=minor)
+    # The network card occupies the last virtio-mmio slot on RISC-V.
+    if name in ("start.sh.in", "start.cmd.in"):
+        _, backend, _, device = sound_args(arch, "none", None)
+        driver, sound = ("$driver", "$sound ") if name == "start.sh.in" else ("%driver%", "%sound% ")
+        audio = "-audiodev " + driver + backend.removeprefix("none") + " -device " + device
+        values.update(SOUND_DEVICE=device.split(",")[0], SOUND=audio,
+                      ONLINE_SOUND="" if arch in ("rv32", "rv64") else sound)
     text = (ROOT / "config" / name).read_text(encoding="utf-8")
     return re.sub(r"@([A-Z_]+)@", lambda match: values[match[1]], text)
 
@@ -209,7 +218,12 @@ def start_cmd(arch: str) -> str:
 
 
 def readme(arch: str, commits: dict[str, str], qemu_version: str) -> str:
-    return render("release-readme.txt", arch, QEMU_VERSION=qemu_version,
+    processors = "This profile runs with one processor."
+    if arch in SMP_PROFILES:
+        processors = ("The default is one processor. To try two or four, add -smp 2 or -smp 4,\n"
+                      "for example sh ./start.sh -smp 2 or start.cmd -smp 2. Put -snapshot\n"
+                      "first if you use it. Multiple processors are experimental.")
+    return render("release-readme.txt", arch, QEMU_VERSION=qemu_version, PROCESSORS=processors,
                   KERNEL=f"{REPOSITORIES['kernel']}/tree/{commits['kernel']}",
                   OS=f"{REPOSITORIES['os']}/tree/{commits['os']}")
 

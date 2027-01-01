@@ -3,6 +3,8 @@
 #define _GNU_SOURCE
 #include "operations.h"
 
+#include "gui.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -982,7 +984,7 @@ static int transfer(file_task* task, const file_path* from, const char* to, int 
         {
             ext = target + strlen(target);
         }
-        /* Shorten only the generated stem. Keep the parent, extension and whole UTF-8 characters. */
+        /* Shorten only the generated stem. Keep the parent, extension and whole graphemes. */
         char suffix[sizeof(" (9999)")];
         snprintf(suffix, sizeof(suffix), " (%d)", i);
         size_t limit = sizeof(alternative) - (name - target);
@@ -999,11 +1001,7 @@ static int transfer(file_task* task, const file_path* from, const char* to, int 
         size_t stem = ext - name;
         if (stem > limit - tail)
         {
-            stem = limit - tail;
-            while (stem && ((unsigned char)name[stem] & 0xc0) == 0x80)
-            {
-                --stem;
-            }
+            stem = gui_cluster_floor(name, stem, limit - tail);
         }
         size_t prefix = name - target + stem;
         memcpy(alternative, target, prefix);

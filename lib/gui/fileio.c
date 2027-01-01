@@ -465,6 +465,109 @@ enum write_policy
     PRIVATE_REPLACE
 };
 
+/* A rename would disconnect the other names. Keep a private, durable undo
+ * copy until the shared inode has reached disk. Only the owner's directory
+ * can protect the recovery name while the write is in progress. */
+static int copy_document(int from, int to, off_t size)
+{
+    char buffer[4096];
+    off_t at = 0;
+    while (at < size)
+    {
+        size_t n = size - at < (off_t)sizeof(buffer) ? (size_t)(size - at) : sizeof(buffer);
+        ssize_t got = pread(from, buffer, n, at);
+        if (got < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (got <= 0)
+        {
+            return got ? errno : EIO;
+        }
+        int error = write_all(to, buffer, (size_t)got);
+        if (error)
+        {
+            return error;
+        }
+        at += got;
+    }
+    return 0;
+}
+
+static int save_links(gui_document* doc, const char* path, int parent, int pin, const void* data, size_t length)
+{
+    struct stat directory, backup, current;
+    int error = lock_directory(parent);
+    if (!error)
+    {
+        error = check_path(doc, path);
+    }
+    if (error)
+    {
+        return error;
+    }
+    if (fstat(parent, &directory) || directory.st_uid != geteuid() || (directory.st_mode & 0022)
+        || doc->identity.st_uid != geteuid() || (doc->identity.st_mode & 0022) || doc->identity.st_size < 0
+        || doc->identity.st_size > (10 << 20) || flock(pin, LOCK_EX | LOCK_NB))
+    {
+        return EMLINK;
+    }
+    char name[48];
+    snprintf(name, sizeof(name), ".okedit-backup-%llu", (unsigned long long)doc->identity.st_ino);
+    int fd = openat(parent, name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+    {
+        return EMLINK;
+    }
+    if (fstat(fd, &backup))
+    {
+        close(fd);
+        return EMLINK;
+    }
+    int keep = 0;
+    if (copy_document(doc->pin, fd, doc->identity.st_size) || fsync(fd) || fsync(parent)
+        || still(parent, name, &backup))
+    {
+        error = EMLINK;
+    }
+    else if (check_path(doc, path) || fstat(pin, &current) || !same_file(&current, &doc->identity))
+    {
+        error = ESTALE;
+    }
+    else
+    {
+        error = write_all(pin, data, length);
+        if (!error && ((current.st_size > (off_t)length && ftruncate(pin, (off_t)length)) || fsync(pin)))
+        {
+            error = errno;
+        }
+        if (error
+            && (lseek(pin, 0, SEEK_SET) || copy_document(fd, pin, current.st_size) || ftruncate(pin, current.st_size)
+                || fsync(pin)))
+        {
+            keep = 1;
+        }
+        if (!keep && (fstat(pin, &current) || still(parent, doc->leaf, &current)))
+        {
+            keep = 1;
+        }
+        if (!keep)
+        {
+            doc->identity = current;
+        }
+    }
+    close(fd);
+    if (keep)
+    {
+        return ENOTRECOVERABLE;
+    }
+    if (drop(parent, name, &backup) || fsync(parent))
+    {
+        return EMLINK;
+    }
+    return error;
+}
+
 static int write_at(
     int parent,
     const char* leaf,
@@ -560,7 +663,15 @@ static int write_at(
     }
     if (!error)
     {
-        error = publish(parent, leaf, temporary, &made, original);
+        struct stat latest;
+        if (doc && !doc->private && original && (fstat(doc->pin, &latest) || latest.st_nlink > 1))
+        {
+            error = EMLINK;
+        }
+        else
+        {
+            error = publish(parent, leaf, temporary, &made, original);
+        }
     }
     if (error)
     {
@@ -624,7 +735,11 @@ static int write_file(
     {
         error = writable(parent, leaf, &original, &pin);
     }
-    if (!error)
+    if (!error && exists && doc && !doc->private && original.st_nlink > 1)
+    {
+        error = save_links(doc, path, parent, pin, data, length);
+    }
+    else if (!error)
     {
         error = write_at(parent, leaf, exists ? &original : NULL, data, length, replaced, doc, path, policy);
     }

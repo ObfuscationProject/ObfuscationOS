@@ -27,6 +27,13 @@ int gui_fontset_ascent(const gui_fontset* fonts)
     return 12;
 }
 
+size_t gui_text_step(gui_fontset* fonts, const char* text, size_t length, size_t caret, size_t anchor, int step)
+{
+    (void)fonts;
+    (void)anchor;
+    return step < 0 ? gui_cluster_previous(text, length, caret) : gui_cluster_next(text, length, caret);
+}
+
 int gui_text_caret_x(gui_fontset* fonts, const char* text, size_t length, size_t offset)
 {
     return (int)offset * 8;

@@ -17,6 +17,13 @@ import time
 from pathlib import Path
 
 
+def qemu_exit(status: int) -> str:
+    """Classify the emulator's wait status independently of guest diagnostics."""
+    if status in (-7, -11):
+        return f"QEMU host process died from signal {-status}"
+    return f"QEMU exited with {status}"
+
+
 def normalize_arch(arch: str) -> str:
     aliases = {
         "x64": "x86_64",

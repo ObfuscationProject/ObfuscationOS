@@ -14,6 +14,7 @@ enum
     OPEN_TASK,
     OPEN_PROGRAM,
     LAUNCH,
+    OPEN_HELP,
     PIN,
     PIN_LEFT,
     PIN_RIGHT,
@@ -32,18 +33,6 @@ enum
 
 static void net_notice(struct desktop* d);
 static void im_send_toggle(struct desktop* d);
-
-static int entry_named(const struct desktop* d, const char* id)
-{
-    for (int i = 0; i < d->entry_count; ++i)
-    {
-        if (!strcmp(d->entries[i].id, id))
-        {
-            return i;
-        }
-    }
-    return -1;
-}
 
 static int task_entry(const struct desktop* d, int task)
 {
@@ -302,7 +291,7 @@ static void show_sheet(struct desktop* d, int x)
     dk_sheet* sheet = &d->sheet;
     int preview = sheet->kind == DK_PREVIEW || sheet->kind == DK_SWITCH;
     int rows = sheet->count < DK_ROWS ? sheet->count : DK_ROWS;
-    int height = preview ? 210 : sheet->kind == DK_DATE ? 276 : 54 + 32 * rows;
+    int height = preview ? 210 : 54 + 32 * rows;
     int width, screen;
     gui_shell_output(d->shell, &width, &screen);
     gui_layer_options options = {
@@ -331,16 +320,6 @@ static void show_sheet(struct desktop* d, int x)
     }
     options.left = x < 8 ? 8 : x;
     open_surface(d, SURFACE_SHEET, &options);
-}
-
-static void show_calendar(struct desktop* d)
-{
-    sheet_begin(d, DK_DATE, "");
-    d->sheet.date = d->panel.now;
-    d->sheet.today = d->panel.now.tm_mday;
-    d->sheet.selected = 1;
-    set_open(d, DK_HIT_CLOCK);
-    show_sheet(d, d->panel.width);
 }
 
 static void show_spaces(struct desktop* d)
@@ -415,6 +394,11 @@ static void program_menu(struct desktop* d, int entry, int index, int x)
         {
             row(s, PIN_RIGHT, 0, gui_text("Move pin right", "向右移动"));
         }
+        int help = entry_named(d, "help");
+        if (!e->owner[0] && help >= 0 && help != entry && !d->entries[help].owner[0])
+        {
+            row(s, OPEN_HELP, 0, gui_text("Help", "帮助"));
+        }
         int n = e->owner[0] ? 0 : gui_recent_list(e->id, &d->recent, NULL);
         for (int i = 0; i < n; ++i)
         {
@@ -478,7 +462,7 @@ static void request_shot(struct desktop* d, int mode)
         if (!strcmp(d->entries[i].exec, SHOT_PROGRAM))
         {
             close_popups(d);
-            int error = submit(d, NATIVE_RUN, i, mode);
+            int error = submit(d, NATIVE_RUN, i, mode, NULL);
             if (error)
             {
                 program_failed(d, i, error);
@@ -536,15 +520,6 @@ static void number_program(struct desktop* d, int number, int menu)
 static void sheet_action(struct desktop* d, int index)
 {
     dk_sheet* s = &d->sheet;
-    if (s->kind == DK_DATE)
-    {
-        dk_month(&s->date, index ? 1 : -1);
-        s->today =
-            s->date.tm_year == d->panel.now.tm_year && s->date.tm_mon == d->panel.now.tm_mon ? d->panel.now.tm_mday : 0;
-        s->selected = index;
-        gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
-        return;
-    }
     uint32_t target = s->target;
     int task = local_task(d, target);
     if (s->kind == DK_PREVIEW || s->kind == DK_SWITCH)
@@ -656,6 +631,19 @@ static void sheet_action(struct desktop* d, int index)
                 menu_open_entry(d, entry);
             }
             break;
+        case OPEN_HELP:
+        {
+            int help = entry_named(d, "help");
+            if (entry >= 0 && !d->entries[entry].owner[0] && help >= 0 && !d->entries[help].owner[0] && !ending(d))
+            {
+                int error = submit(d, NATIVE_RUN, help, 0, d->entries[entry].id);
+                if (error)
+                {
+                    program_failed(d, help, error);
+                }
+            }
+            break;
+        }
         case PIN:
         case PIN_LEFT:
         case PIN_RIGHT:
@@ -668,7 +656,7 @@ static void sheet_action(struct desktop* d, int index)
             if (entry >= 0 && !ending(d) && choice.value < GUI_RECENT_COUNT)
             {
                 strcpy(d->document, d->recent.path[choice.value]);
-                int error = submit(d, NATIVE_DOCUMENT, entry, 0);
+                int error = submit(d, NATIVE_DOCUMENT, entry, 0, NULL);
                 if (error)
                 {
                     program_failed(d, entry, error);
@@ -711,7 +699,7 @@ static void sheet_key(struct desktop* d, const gui_key* key)
         return;
     }
     dk_sheet* s = &d->sheet;
-    int count = s->kind == DK_DATE ? 2 : s->count;
+    int count = s->count;
     if (s->kind == DK_SWITCH
         && (key->sym == GUI_KEY_LEFT || key->sym == GUI_KEY_RIGHT || key->sym == GUI_KEY_UP || key->sym == GUI_KEY_DOWN
             || key->sym == GUI_KEY_TAB))
@@ -769,11 +757,6 @@ static void sheet_key(struct desktop* d, const gui_key* key)
             break;
         default:
             return;
-    }
-    if (s->kind == DK_DATE && step && key->sym != GUI_KEY_TAB)
-    {
-        sheet_action(d, step > 0);
-        return;
     }
     if (count)
     {

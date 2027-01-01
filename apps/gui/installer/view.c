@@ -32,7 +32,7 @@ const char* setup_event_text(const struct setup* a, int event)
         case WRITING:
             return T("Writing the system", "正在写入系统");
         case VERIFYING:
-            return T("Reading back and checking every block", "正在读回并检查每个数据块");
+            return T("Checking the installed system", "正在检查安装的系统");
         case COMPLETE:
             return T("System verified and saved", "系统已验证并保存");
         case CHANGED:
@@ -52,7 +52,7 @@ const char* setup_event_text(const struct setup* a, int event)
         case RESTARTING:
             return T("Restarting…", "正在重新启动…");
         case REBOOT_FAILED:
-            return T("Use Restart in the desktop power menu.", "请在桌面电源菜单中选择重新启动。");
+            return T("Choose Restart in the power menu.", "请在电源菜单中选择“重启”。");
         default:
             return T(
                 "Waiting for the installer. Reopen it if this persists.",
@@ -65,7 +65,7 @@ static const char* contents(struct setup* a, unsigned type)
 {
     static const char* const labels[][2] = {
         {"Unrecognized", "未知格式"},
-        {"Live system", "安装系统"},
+        {"Live system", "安装盘"},
         {"Partitions", "分区表"},
         {"Invalid table", "分区表异常"},
         {"Linux / ext4", "Linux / ext4"},
@@ -367,7 +367,7 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
             174,
             760,
             a->network ? T("Use automatic wired networking (DHCP)?", "是否使用自动有线网络（DHCP）？")
-                       : T("This image has no network service.", "此映像没有网络服务。"),
+                       : T("Networking is unavailable on this image.", "这个版本无法联网。"),
             GUI_TEXT,
             0
         );
@@ -407,8 +407,8 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
             32,
             144,
             760,
-            T("Choose a disk, empty partition or free space. Allow 128 MiB for ext4.",
-              "选择整块磁盘、空白分区或未分配空间。ext4 至少需要 128 MiB。"),
+            T("Allow 130 MiB for a disk or 128 MiB for a partition or free space.",
+              "整盘安装至少需要 130 MiB。空白分区或未分配空间至少需要 128 MiB。"),
             GUI_TEXT,
             0
         );

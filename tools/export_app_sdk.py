@@ -19,6 +19,7 @@ import oap
 import ports
 import sdk_contract
 import sdk_cross
+import sdk_reference
 from build_musl_probe import admit_musl_build
 from release_paths import check_paths
 from stage_rootfs import VERSION
@@ -297,6 +298,7 @@ def produce(args, root: Path) -> dict:
         if not name.startswith("ok/"):
             install(ROOT / "lib" / name, usr / "include" / name, apps["sources"]["lib/" + name])
     program_headers(sdk, kernel, usr / "include")
+    queue_headers(sdk, kernel, usr / "include")
     install(ports.LINKER_SCRIPT, root / "static-exec.ld", apps["linker_script_sha256"])
     install(ROOT / "LICENSE", usr / "share/licenses/ObfuscationOS/LICENSE")
     install(ROOT / "LICENSE", usr / "share/licenses/gcc/COPYING3")
@@ -349,6 +351,7 @@ def produce(args, root: Path) -> dict:
         record["cxx_unavailable"] = app_sdk.NO_CXX
     sdk_cross.generate(root, record)
     sdk_contract.generate(root, record, str(compiler).removesuffix("gcc") + "nm")
+    (root / sdk_reference.PATH).write_text(sdk_reference.render(root))
     record["files"] = app_sdk.inventory(root)
     return record
 

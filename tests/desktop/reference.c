@@ -10,7 +10,7 @@
  *   pty HEX                               every chunk the guest read, in order
  *   find LOCALE FOCUS PRESSED EXACT CARET MARK MARKED SCROLL HIT BEGIN END PREEDIT QUERY
  *   preedit HEX|- BEGIN END                what the following frames show at the cursor
- *   frame N CONSUMED VIEW DIGEST FOCUS SELECT   every presented frame (SELECT: L,C-L,C or -)
+ *   frame N CONSUMED VIEW DIGEST FOCUS [blink=off] SELECT   every presented frame (SELECT: L,C-L,C or -)
  * or
  *   editor WIDTH HEIGHT FONT_SIZE         then
  *   open PATH_HEX, language N (1: Chinese), recent OFFSET PATH_HEX for each saved position
@@ -404,7 +404,8 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
         }
         vt_write(&term, stream + fed, (size_t)(consumed - fed));
         fed = consumed;
-        char reply[128];
+        view.blink_off = strstr(script->lines[index], " blink=off ") != NULL;
+        char reply[VT_REPLIES];
         vt_take_response(&term, reply, sizeof(reply));
         term_view_draw(&view, &term, scroll, &select, &canvas, term.title[0] ? term.title : NULL);
         if (find)

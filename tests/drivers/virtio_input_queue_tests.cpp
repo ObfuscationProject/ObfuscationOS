@@ -255,6 +255,22 @@ int main()
         CHECK(device.dropped == 0 && staging.dropped() == 0 && staging.size() == 200 && staging.peak() == 200);
         CHECK(in_order(drain(staging), 100));
     }
+    // The busy reader can leave an entire 180-key burst staged. Keep
+    // harvesting in small batches so the device itself never runs dry.
+    {
+        Device device;
+        DeviceStaging staging;
+        for (u32 n = 0; n < 180; ++n)
+        {
+            send_key(device, n);
+            if (n % 20 == 19)
+            {
+                device.harvest(staging);
+            }
+        }
+        CHECK(device.dropped == 0 && staging.dropped() == 0);
+        CHECK(staging.size() == 360 && in_order(drain(staging), 180));
+    }
     // The old behaviour, harvested only when seat0 is serviced: a burst of
     // more records than the device has buffers loses events at the device.
     {

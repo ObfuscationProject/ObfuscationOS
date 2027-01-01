@@ -22,6 +22,7 @@ import sys
 
 from qemu_distro import SMP_PROFILES, smp_fields, smp_problem, command_for, normalize_arch, require_sound_version, sound_options, storage_options
 from test_display_input import MMIO, seat_devices
+from test_smp_stress import CPUS, MAX_LOCK_DEPTH, kernel_checks, probe_entries
 
 # The sizes the virtio-gpu driver starts in (drivers/display/virtio_gpu.cpp).
 SIZES = ("800x600", "1024x768", "1280x720", "1280x800", "1366x768", "1600x900", "1920x1080")
@@ -130,14 +131,65 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
 
 def check_smp(serial: bytes, arch: str, cpus: int) -> dict[str, str]:
     """Require an SMP boot for each multi-CPU test run."""
-    for line in serial.decode(errors="replace").splitlines():
-        fields = smp_fields(line)
-        if fields is not None:
-            problem = smp_problem(fields, arch, cpus)
-            if problem or arch not in SMP_PROFILES:
-                raise RuntimeError(problem or f"{arch} only supports one online CPU")
-            return fields
-    raise RuntimeError("missing OK_SMP hardware report")
+    reports = [fields for line in serial.decode(errors="replace").splitlines()
+               if (fields := smp_fields(line)) is not None]
+    if len(reports) != 1:
+        raise RuntimeError(f"expected one OK_SMP hardware report, saw {len(reports)}")
+    problem = smp_problem(reports[0], arch, cpus)
+    if problem or arch not in SMP_PROFILES:
+        raise RuntimeError(problem or f"{arch} only supports one online CPU")
+    return reports[0]
+
+
+def check_desktop_smp(serial: bytes, arch: str, cpus: int) -> dict:
+    """Check a complete boot, including the reports emitted at clean shutdown."""
+    boot = check_smp(serial, arch, cpus)
+    sites = re.findall(rb"OK_SMP_(?:KERNEL_ASSERT|KERNEL_VIOLATION|CHECK_SITE|RCU_SITE) [^\r\n]*", serial)
+    if sites:
+        raise RuntimeError(sites[0].decode(errors="replace"))
+    reports = re.findall(rb"OK_SMP_KERNEL_CHECKS [^\r\n]*", serial)
+    if not reports:
+        raise RuntimeError("missing OK_SMP_KERNEL_CHECKS")
+    debug = int(b"OK_MODE debug" in serial)
+    for line in reports:
+        checks = kernel_checks(line + b"\n")
+        if checks["debug"] != debug:
+            raise RuntimeError(f"wrong lock debug mode in {line!r}")
+        for name, value in checks.items():
+            if name != "debug" and value > (MAX_LOCK_DEPTH if name == "max_lock_depth" else 0):
+                raise RuntimeError(f"OK_SMP_KERNEL_CHECKS {name}={value}")
+    # Process exits also report these counters. Require the final sample,
+    # taken after the root has been sealed and before the shutdown verdict.
+    _, sealed, tail = serial.rpartition(b"OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed")
+    final, clean, _ = tail.partition(b"OK_SHUTDOWN clean=1 ")
+    if not sealed or not clean or reports[-1] not in final:
+        raise RuntimeError("missing shutdown OK_SMP_KERNEL_CHECKS")
+    locks = re.findall(rb"OK_SMP_LOCKS scope=hardware debug=([01])((?: [a-z_]+=\d+:\d+)+)\r?\n", final)
+    if not locks or int(locks[-1][0]) != debug:
+        raise RuntimeError("missing or mismatched OK_SMP_LOCKS")
+    counters = list(CPUS.finditer(final))
+    if not counters:
+        raise RuntimeError("missing OK_SMP_CPUS")
+    _, entries = probe_entries(counters[-1].group(), None, cpus)
+    return {**boot, "user_entries": entries, "checks": checks, "locks": locks[-1][1].decode().strip()}
+
+
+def check_poweroff(text: str) -> None:
+    # sessiond replies and immediately ends the graphical session. Its leader
+    # can be gone before it gets CPU time to log the reply.
+    for result in re.findall(r"^OK_DESKTOP request=shutdown result=(\S+)", text, re.M):
+        if result != "ok":
+            raise RuntimeError(f"desktop shutdown refused: {result}")
+    for result in re.findall(r"^OK_SESSIOND event=power operation=poweroff result=(\S+)", text, re.M):
+        if result != "accepted":
+            raise RuntimeError(f"sessiond poweroff refused: {result}")
+    for pattern in (r"^OK_SESSIOND event=ending id=\d+ reason=shutdown$",
+                    r"^NATIVE_PID1 scope=hardware profile=dependency-graph-v1 event=quiesced service=none pid=1 ",
+                    r"^OK_SHUTDOWN clean=1 action=poweroff$"):
+        match = re.search(pattern, text, re.M)
+        if not match:
+            raise RuntimeError(f"missing shutdown evidence: {pattern}")
+        text = text[match.end():]
 
 
 def has_user_network(qemu: Path) -> bool:

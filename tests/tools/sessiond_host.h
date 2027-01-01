@@ -32,6 +32,7 @@ int host_renameat(int from, const char* path, int to, const char* name);
 int host_chdir(const char* path);
 int host_chmod(const char* path, mode_t mode);
 int host_chown(const char* path, uid_t uid, gid_t gid);
+int host_fstat(int fd, struct stat* st);
 int host_stat(const char* path, struct stat* st);
 int host_lstat(const char* path, struct stat* st);
 int host_execve(const char* path, char* const arguments[], char* const environment[]);
@@ -54,6 +55,7 @@ int host_poll(struct pollfd* fds, nfds_t count, int timeout);
 #define chmod host_chmod
 #define chown host_chown
 #define stat(path, st) host_stat(path, st)
+#define fstat host_fstat
 #define lstat host_lstat
 #define execve host_execve
 #define setresuid host_setresuid

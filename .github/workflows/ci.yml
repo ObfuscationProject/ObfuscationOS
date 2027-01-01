@@ -945,6 +945,8 @@ jobs:
           unset PYTHONPATH CPATH LIBRARY_PATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
           sdk() { python3 -IB "$OK_APP_SDK/tools/app_sdk.py" --interface 1 "$@"; }
           sdk verify
+          "$OK_APP_SDK/bin/oksdk" reference
+          echo "consumer=$work" >> "$GITHUB_OUTPUT"
           mkdir tutorial
           (cd tutorial && sed -n '/^```sh$/,/^```$/{/^```/!p;}' "$OK_APP_SDK/docs/SDK_TUTORIAL.md" | sh -e)
           mkdir project
@@ -952,10 +954,16 @@ jobs:
           cd project
           xmake build -P . -j2
           suffix=$(sdk pkg extension)
-          for name in sdk-button sdk-hello sdk-welcome sdk-notes sdk-pictures sdk-network sdk-gallery; do
+          for source in *.c; do
+            name=sdk-${source%.c}
             sdk check "build/bin/$name"
             sdk pkg inspect "build/repo/$name-1.0$suffix"
             test -s "build/records/$name-1.0$suffix.json"
+          done
+          cd "$work"
+          for template in controls drawing files sound worker; do
+            "$OK_APP_SDK/bin/oksdk" new "try-$template" --template "$template"
+            (cd "try-$template" && "$OK_APP_SDK/bin/oksdk" package)
           done
           cp -R "$OK_APP_SDK/examples/sdk-cxx" "$work/cxx"
           cd "$work/cxx"
@@ -982,6 +990,43 @@ jobs:
             --net_services_build=build/desktop/net --net_services_manifest_sha256=$(pin net)
           xmake -y -b distro_image
           xmake -y -b rootfs-desktop
+      - name: Install the signed tutorial and present a window on a disposable disk
+        env:
+          CONSUMER: ${{ steps.examples.outputs.consumer }}
+        run: |
+          set -eo pipefail
+          base=build/$ARCH/debug
+          image="$RUNNER_TEMP/sdk-image"
+          mkdir "$image"
+          pin() { sha256sum "$1/manifest.json" | cut -d' ' -f1; }
+          nice -n 10 python3 -B tools/build_packages.py --arch "$ARCH" --mode debug \
+            --musl-build "build/ports/musl-$ARCH-debug" --toolchain "$TOOLCHAIN" --out build/sdk-pkg
+          triple=$(python3 -c 'import json; print(json.load(open("build/app-sdk/manifest.json"))["toolchain"]["triple"])')
+          nice -n 10 python3 -B tools/stage_rootfs.py --apps-dir "$base/apps" --mode debug --arch "$ARCH" \
+            --out build/sdk-root --profile full --desktop-backend native \
+            --compositor-build build/desktop/compositor --compositor-manifest-sha256 "$(pin build/desktop/compositor)" \
+            --desktop-build build/desktop/desktop --desktop-manifest-sha256 "$(pin build/desktop/desktop)" \
+            --packages-build build/sdk-pkg --packages-manifest-sha256 "$(pin build/sdk-pkg)" \
+            --objcopy "$TOOLCHAIN/bin/$triple-objcopy"
+          nice -n 10 python3 -B tools/mkext4.py --root build/sdk-root --out "$image/disk.img" --format journalled --size 64M
+          case "$ARCH" in arm32) qemu=qemu-system-arm;; *) qemu=qemu-system-$ARCH;; esac
+          cp "$base/distro/kernel.bin" "$image/"
+          cp build/desktop/compositor/stage/bin/window-probe "$image/"
+          cd "$RUNNER_TEMP"
+          tar -cf sdk-image.tar -C "$image" kernel.bin disk.img window-probe
+          sha256sum sdk-image.tar > sdk-image.tar.sha256
+          export OK_APP_SDK="$CONSUMER/app-sdk" OK_APP_ARCH="$ARCH" OK_APP_MODE=debug OK_APP_TOOLCHAIN="$TOOLCHAIN"
+          cd "$CONSUMER/tutorial/sdk-greeting"
+          nice -n 10 "$OK_APP_SDK/bin/oksdk" run --image "$RUNNER_TEMP/sdk-image.tar" --pub ../keys/signing.pub \
+            --qemu "$TOOLCHAIN/bin/$qemu" --display none --arg=--window-test --timeout 900 | tee "$RUNNER_TEMP/window.log"
+          grep -F 'Greeting frame presented' "$RUNNER_TEMP/window.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-image-${{ matrix.arch }}-debug
+          path: |
+            ${{ runner.temp }}/sdk-image.tar
+            ${{ runner.temp }}/sdk-image.tar.sha256
+          if-no-files-found: error
       - name: Desktop workflow gate in QEMU
         run: |
           source .github/checks.sh

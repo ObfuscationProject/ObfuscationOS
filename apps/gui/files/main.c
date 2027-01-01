@@ -1,7 +1,7 @@
 /*
  * wlfiles: the desktop file manager (WT3.3), an okgui client.
  *
- *   wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH]
+ *   wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH] [--music PATH]
  *           [--select NAME] [DIRECTORY]
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
@@ -56,7 +56,7 @@ struct app
     gui_file_watch watch;
     int delay, rescan;
     gui_window* window;
-    const char *editor, *viewer, *font_dir;
+    const char *editor, *viewer, *music, *font_dir;
     unsigned events, drawn_events;
     size_t drawn_count;
     int drawn_selected;
@@ -112,19 +112,20 @@ static int real_open(void* context, const char* path)
         return result;
     }
     int picture = result == FILES_PICTURE;
-    if (!picture && strlen(path) >= EDITOR_PATH_MAX)
+    int music = result == FILES_MUSIC;
+    if (!picture && !music && strlen(path) >= EDITOR_PATH_MAX)
     {
         report_pair("open", path, NULL, ENAMETOOLONG);
         return ENAMETOOLONG;
     }
     int text = 0, logs = 0;
-    if (!picture && !strcmp(app->editor, "/bin/wledit"))
+    if (!picture && !music && !strcmp(app->editor, "/bin/wledit"))
     {
         gui_seat_options("defaults", &text, &logs);
     }
-    int log_reader = gui_use_logs(path, text, logs);
-    char* program = picture ? "wlviewer" : log_reader ? "wllogs" : "wledit";
-    const char* executable = picture ? app->viewer : log_reader ? "/bin/wllogs" : app->editor;
+    int log_reader = !picture && !music && gui_use_logs(path, text, logs);
+    char* program = music ? "wlmusic" : picture ? "wlviewer" : log_reader ? "wllogs" : "wledit";
+    const char* executable = music ? app->music : picture ? app->viewer : log_reader ? "/bin/wllogs" : app->editor;
     int error = 0;
     pid_t child = fork();
     if (child < 0)
@@ -151,7 +152,7 @@ static int real_open(void* context, const char* path)
         execv(executable, args);
         _exit(127);
     }
-    report_pair(picture ? "view" : log_reader ? "logs" : "open", path, NULL, error);
+    report_pair(music ? "play" : picture ? "view" : log_reader ? "logs" : "open", path, NULL, error);
     return error ? error : log_reader ? FILES_LOGS : result;
 }
 
@@ -595,6 +596,7 @@ int main(int argc, char** argv)
     int width = 560, height = 420 + GUI_CONTENT_Y, size = 15;
     const char *font_dir = NULL, *path = "/", *selection = NULL;
     app.editor = "/bin/wledit";
+    app.music = "/bin/wlmusic";
     app.viewer = "/bin/wlviewer";
     for (int index = 1; index < argc; ++index)
     {
@@ -621,6 +623,10 @@ int main(int argc, char** argv)
         {
             app.editor = argv[++index];
         }
+        else if (!strcmp(argv[index], "--music") && index + 1 < argc)
+        {
+            app.music = argv[++index];
+        }
         else if (!strcmp(argv[index], "--viewer") && index + 1 < argc)
         {
             app.viewer = argv[++index];
@@ -634,6 +640,7 @@ int main(int argc, char** argv)
             fprintf(
                 stderr,
                 "usage: wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH] "
+                "[--music PATH] "
                 "[--select NAME] "
                 "[DIRECTORY]\n"
             );

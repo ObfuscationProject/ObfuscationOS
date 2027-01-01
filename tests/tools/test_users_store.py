@@ -172,6 +172,26 @@ class UsersStoreTests(unittest.TestCase):
                 self.assertIn('carol:x:1001:', (self.db.parent / name).read_text())
             self.close(store)
 
+    def test_full_disk_discards_only_the_unselected_draft(self):
+        self.reset(BASE)
+        store = self.open()
+        user = self.user(record(b'carol', 1001))
+        stage = self.lib.ok_users_store_stage_add
+        self.lib.account_test_fault(0, errno.EIO)
+        self.assertEqual(stage(ctypes.byref(store), ctypes.byref(user)), 0)
+        trace = self.lib.account_test_trace().splitlines()
+        self.close(store)
+        for step in (b'write:.users.tmp', b'sync:.users.tmp', b'rename:.users.next'):
+            with self.subTest(step=step):
+                self.reset(BASE)
+                store = self.open()
+                self.lib.account_test_fault(trace.index(step) + 1, errno.ENOSPC)
+                self.assertLess(stage(ctypes.byref(store), ctypes.byref(user)), 0)
+                self.close(store)
+                self.assertEqual(self.db.read_bytes(), BASE)
+                self.assertFalse(self.next.exists())
+                self.assertFalse((self.db.parent / '.users.tmp').exists())
+
     def test_short_draft_leaves_the_registry_readable(self):
         self.reset(BASE)
         store = self.open()

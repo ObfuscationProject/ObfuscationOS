@@ -30,8 +30,9 @@ static void scroll(files_app* app, int top)
     {
         top = max;
     }
-    app->list->top = top > 0 ? top / cols * cols : 0;
-    app->ui.dirty = 1;
+    top = top > 0 ? top / cols * cols : 0;
+    app->ui.dirty |= app->list->top != top;
+    app->list->top = top;
 }
 
 void files_show_cursor(files_app* app)
@@ -52,8 +53,9 @@ void files_show_cursor(files_app* app)
 
 void files_clear_marks(files_app* app)
 {
-    for (size_t i = 0; i < app->count; i++)
+    for (size_t i = 0; app->marked && i < app->count; i++)
     {
+        app->marked -= app->entries[i].selected;
         app->entries[i].selected = 0;
     }
     app->ui.dirty = 1;
@@ -84,21 +86,20 @@ static void choose_row(files_app* app, int at, unsigned mods)
         int last = app->anchor > at ? app->anchor : at;
         for (int i = first; i <= last; i++)
         {
+            app->marked += !app->entries[i].selected;
             app->entries[i].selected = 1;
         }
     }
     else if (mods & GUI_MOD_CTRL)
     {
-        int any = 0;
-        for (size_t i = 0; i < app->count; i++)
-        {
-            any |= app->entries[i].selected;
-        }
-        if (!any && at != old)
+        if (!app->marked && at != old)
         {
             app->entries[old].selected = 1;
+            app->marked++;
         }
+        app->marked -= app->entries[at].selected;
         app->entries[at].selected ^= 1;
+        app->marked += app->entries[at].selected;
         app->anchor = at;
     }
     else
@@ -107,6 +108,7 @@ static void choose_row(files_app* app, int at, unsigned mods)
         app->anchor = at;
     }
     app->list->selected = at;
+    app->ui.dirty = 1;
     files_forget_question(app);
     files_sync_name(app);
     files_show_cursor(app);
@@ -585,6 +587,7 @@ void files_key(files_app* app, const gui_key* key)
         {
             if (ch == 'a')
             {
+                app->marked = app->count;
                 for (size_t i = 0; i < app->count; i++)
                 {
                     app->entries[i].selected = 1;

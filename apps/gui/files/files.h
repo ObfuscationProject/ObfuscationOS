@@ -24,6 +24,7 @@ static inline int files_on_media(const char* path)
 #define FILES_PICTURE (-1)
 #define FILES_ARCHIVE (-2)
 #define FILES_LOGS (-5)
+#define FILES_MUSIC (-6)
 #define FILES_TRASH "trash:"
 #define FILES_PLACES 20
 #define FILES_HISTORY 16
@@ -148,6 +149,7 @@ typedef struct files_app
     unsigned mods, generation, progress;
     files_thumb* cache;
     unsigned slot;
+    size_t marked;
 } files_app;
 
 int files_probe(const char* path);

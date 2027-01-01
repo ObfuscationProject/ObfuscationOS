@@ -106,6 +106,18 @@ void disks_select(struct disks* d, int index)
         return;
     }
     struct disk_row* r = d->rows + d->selected;
+    if (!d->busy)
+    {
+        gui_report(
+            "OK_DISKS rows=%d selected=%d removable=%d part=%u fs=%u mounted=%d\n",
+            d->count,
+            d->selected,
+            !!(r->flags & DISK_REMOVABLE),
+            r->part,
+            r->fs,
+            !!*r->mount
+        );
+    }
     char text[192], size[32], free_space[32];
     disk_size(size, r->length);
     disk_size(free_space, r->free_bytes);
@@ -328,6 +340,7 @@ static void finish(struct disks* d, int code)
     d->busy = 0;
     if (action > 0)
     {
+        gui_report("OK_DISKS action=%d result=%d\n", action, code);
         d->result = code;
         start(d, DISK_LIST);
         return;

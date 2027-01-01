@@ -6,6 +6,9 @@ rule("ok.app")
         local args = {"-IB", path.join(sdk, "tools", "app_sdk.py"), "--interface", tostring(config.app_interface),
                       "build", "--name", target:name(), "--version", config.version,
                       "--out", path.absolute(target:targetdir())}
+        if config.summary then
+            table.insert(args, "--summary=" .. config.summary)
+        end
         if config.gui then
             table.insert(args, "--gui")
         end

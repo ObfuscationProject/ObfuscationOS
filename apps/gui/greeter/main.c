@@ -531,6 +531,30 @@ static void closed(void* user)
     gui_shell_quit(g->shell, 1);
 }
 
+static gui_locale login_language(unsigned uid, int last, gui_locale fallback)
+{
+    char path[64] = "/etc/okgui/login-last";
+    if (!last)
+    {
+        snprintf(path, sizeof(path), "/etc/okgui/login-%u", uid);
+    }
+    char* word = NULL;
+    size_t size;
+    if (!gui_read_regular(path, 2, &word, &size) && size == 2)
+    {
+        if (!memcmp(word, "zh", 2))
+        {
+            fallback = GUI_LOCALE_ZH;
+        }
+        else if (!memcmp(word, "en", 2))
+        {
+            fallback = GUI_LOCALE_EN;
+        }
+    }
+    free(word);
+    return fallback;
+}
+
 int main(int argc, char** argv)
 {
     STARTUP("greeter", "start");
@@ -606,6 +630,10 @@ int main(int argc, char** argv)
     if (width <= 0 || height <= 0 || gr_init(&g.app, fonts, width, height, wallpaper < 0 ? 0 : wallpaper))
     {
         return fail("init");
+    }
+    if (!g.live && !setup)
+    {
+        g.app.language = login_language;
     }
     const char* session = getenv("OK_SESSION_ID");
     gr_begin(

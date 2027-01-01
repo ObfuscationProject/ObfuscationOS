@@ -8,5 +8,13 @@ int main(int argc, char** argv)
     {
         return puts(greeting) < 0 || !*greeting;
     }
+    if (argc == 2 && !strcmp(argv[1], "--window-test"))
+    {
+        if (appkit_run_message("org.example.APP_NAME", gui_text("Greeting", "问候"), greeting, 1))
+        {
+            return 1;
+        }
+        return puts("Greeting frame presented") < 0;
+    }
     return appkit_show("org.example.APP_NAME", gui_text("Greeting", "问候"), greeting);
 }

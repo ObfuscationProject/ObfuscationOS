@@ -16,7 +16,8 @@
 #define VT_MAX_COLS 256
 #define VT_MAX_ROWS 128
 #define VT_SCROLLBACK 256
-#define VT_MARKS 4
+/* Bounded grid storage includes ten-scalar family and couple sequences. */
+#define VT_MARKS 9
 #define VT_CELL_BYTES (4 * (1 + VT_MARKS))
 #define VT_ROW_BYTES (VT_MAX_COLS * VT_CELL_BYTES + 1)
 #define VT_DEFAULT 256u
@@ -24,6 +25,8 @@
 #define VT_LINKS 32
 #define VT_CLIPBOARD 3072
 #define VT_PARAMS 32
+#define VT_REPEAT_LIMIT 1024
+#define VT_REPLIES 4096
 
 enum
 {
@@ -45,8 +48,16 @@ typedef struct vt_cell
 {
     uint32_t codepoint, marks[VT_MARKS];
     uint32_t fg, bg, link;
+    uint16_t grapheme;
     uint8_t width, attrs, underline, reserved;
 } vt_cell;
+
+typedef struct vt_cursor
+{
+    int x, y, pending, origin, autowrap, charset, graphics[4];
+    uint32_t fg, bg;
+    uint8_t attrs, underline;
+} vt_cursor;
 
 typedef struct vt
 {
@@ -54,15 +65,13 @@ typedef struct vt
     vt_cell *screen, *primary, *alternate, *storage;
     int alternate_active;
     int x, y, wrap_pending, carriage_return;
-    int saved_x, saved_y;
-    uint32_t saved_fg, saved_bg, fg, bg;
-    uint8_t saved_attrs, saved_underline, attrs, underline;
-    int primary_x, primary_y, primary_wrap;
-    uint32_t primary_fg, primary_bg;
-    uint8_t primary_attrs, primary_underline;
-    int cursor_shape, mouse, sgr_mouse, focus_events, synchronized;
+    int origin, newline, printed_edge;
+    vt_cursor saved[2], suspended;
+    uint32_t fg, bg;
+    uint8_t attrs, underline;
+    int cursor_shape, cursor_blink, mouse, sgr_mouse, focus_events, synchronized;
     unsigned mouse_epoch;
-    int charset, graphics[2], designate;
+    int charset, graphics[4], designate, single_shift;
     uint32_t link, last_link;
     char links[VT_LINKS][512];
     char clipboard[VT_CLIPBOARD + 1];
@@ -73,21 +82,23 @@ typedef struct vt
     uint8_t tabs[VT_MAX_COLS];
     /* parser */
     int state;
-    int params[VT_PARAMS], param_count, param_started;
+    int params[VT_PARAMS], param_count;
     uint8_t colon[VT_PARAMS];
     char private_marker, intermediate;
     char osc[4096 + 16];
-    int osc_overflow;
+    int osc_overflow, dcs;
     size_t osc_length;
     gui_utf8 utf8;
-    uint32_t last_printed;
+    uint32_t last_printed, last_marks[VT_MARKS];
     char title[128], directory[512];
+    char titles[8][128];
+    unsigned title_depth;
     /* replies for the PTY */
-    char response[128];
+    char response[VT_REPLIES];
     size_t response_length;
     /* scrollback: lines scrolled off the top of the primary screen */
     vt_cell* history;
-    int history_count, history_head;
+    int history_count, history_head, hidden_history;
     unsigned long long history_total; /* lines ever scrolled off: numbers lines (vt_line) */
     unsigned long long bytes;         /* bytes consumed */
 } vt;
@@ -95,6 +106,7 @@ typedef struct vt
 int vt_init(vt* term, int cols, int rows);
 void vt_free(vt* term);
 int vt_width(uint32_t codepoint);
+int vt_cluster_width(const char* text, size_t length);
 int vt_resize(vt* term, int cols, int rows);
 const char* vt_link(const vt* term, const vt_cell* cell);
 size_t vt_mouse(const vt* term, int col, int row, int button, int motion, int release, unsigned mods, char out[40]);
@@ -107,7 +119,7 @@ const vt_cell* vt_view_cell(const vt* term, int view, int row, int col);
  * first one that scrolled off the primary screen; row 0 of the screen is line
  * history_total, so a line keeps its number while it scrolls. */
 const vt_cell* vt_line(const vt* term, long long line);
-/* One leading cell with its zero-width suffix, without a terminator. */
+/* One leading cell with its grapheme suffix, without a terminator. */
 size_t vt_cell_text(const vt_cell* cell, char out[VT_CELL_BYTES]);
 /* One row as UTF-8 (continuation cells skipped, trailing blanks trimmed);
  * returns its length. `wide` receives the columns of double-width cells

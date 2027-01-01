@@ -151,6 +151,7 @@ int main(int argc, char** argv)
         assert(ioctl(0, TIOCGWINSZ, &size) == 0 && size.ws_col == 40 && size.ws_row == 12);
         assert(write(1, "!", 1) == 1 && getchar() == '\n');
         assert(ioctl(0, TIOCGWINSZ, &size) == 0 && size.ws_col == 20 && size.ws_row == 8);
+        assert(!strcmp(getenv("TERM"), "wlterm-256color") && !strcmp(getenv("COLORTERM"), "truecolor"));
         return getenv("COLUMNS") || getenv("LINES");
     }
     resize_child(argv[0]);

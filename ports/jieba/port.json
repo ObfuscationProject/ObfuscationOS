@@ -12,5 +12,5 @@
     "system": "sources",
     "builder": "tools/build_desktop.py"
   },
-  "notes": "Only jieba/dict.txt, a word list with frequencies, is read, by tools/desktop/pinyin_dict.py for the input method's dictionary; no code of it is run or shipped. The source distribution carries no licence file: LICENSE is the one of the tag v0.42.1 in github.com/fxsjy/jieba."
+  "notes": "The word list jieba/dict.txt and the numeric tables in jieba/posseg/prob_trans.py and prob_emit.py are read as data by tools/desktop/pinyin_dict.py for the input method's dictionary; no code of it is run or shipped. The source distribution carries no licence file: LICENSE is the one of the tag v0.42.1 in github.com/fxsjy/jieba."
 }

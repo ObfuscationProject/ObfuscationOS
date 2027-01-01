@@ -51,7 +51,7 @@ static void finish(struct app* app, int failed)
     {
         if (!p->error)
         {
-            p->error = gui_text("Cannot reach the administrator service.", "无法连接管理员服务。");
+            p->error = gui_text("Could not confirm access. Try again later.", "暂时无法验证管理员权限，请稍后重试。");
         }
         packages_page(p, BROWSE);
     }

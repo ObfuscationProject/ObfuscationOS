@@ -31,15 +31,24 @@ enum audio_action
     AUDIO_NOTICE
 };
 
-/* NULL program selects master. Mute and notices toggle with value -1. */
-int audio_control(enum audio_action action, const char* program, int value, struct audio_state* state);
-int audio_key(unsigned code, int pressed);
+#ifdef __cplusplus
+extern "C"
+{
+#endif
 
-struct audio_stream;
-/* Signed native int16 samples, one or two interleaved channels, 8 to 192 kHz. */
-struct audio_stream* audio_open(const char* program, unsigned rate, unsigned channels);
-int audio_write(struct audio_stream* stream, const int16_t* pcm, size_t frames);
-/* Both calls free the handle. Drain waits for device completions. */
-int audio_drain(struct audio_stream* stream);
-void audio_drop(struct audio_stream* stream);
+    /* NULL program selects master. Mute and notices toggle with value -1. */
+    int audio_control(enum audio_action action, const char* program, int value, struct audio_state* state);
+    int audio_key(unsigned code, int pressed);
+
+    struct audio_stream;
+    /* Signed native int16 samples, one or two interleaved channels, 8 to 192 kHz. */
+    struct audio_stream* audio_open(const char* program, unsigned rate, unsigned channels);
+    int audio_write(struct audio_stream* stream, const int16_t* pcm, size_t frames);
+    /* Both calls free the handle. Drain waits for device completions. */
+    int audio_drain(struct audio_stream* stream);
+    void audio_drop(struct audio_stream* stream);
+
+#ifdef __cplusplus
+}
+#endif
 #endif

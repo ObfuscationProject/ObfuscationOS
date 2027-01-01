@@ -1,30 +1,32 @@
 # Documentation
 
-Start with the user guide for everyday tasks. For a change to the OS,
-read the architecture tour and contributing guide first. Each entry below
-links to one document. Design decisions and dated test notes describe
-their own scope. Check the implementation before relying on an old limit.
-
 ## Users
 
-- [User guide for the test release](USER_GUIDE.md)
-- [Live installer, first start and boot images](INSTALLING.md)
-- [Desktop handbook, setup, controls and recovery](RUNNING_THE_DESKTOP.md#quick-guide)
+**New to alpha 3?** [Start the release ZIP in QEMU](USER_GUIDE.md#start-the-release).
+The same guide covers accounts, saving files, Chinese input, networking,
+shutdown and troubleshooting. You can run the ZIP without installing it.
+
+On the desktop, open **Desktop → Help** and press Ctrl+F to search.
+For help with a built-in program, right-click its panel button and
+choose **Help**. The handbook opens in your desktop language.
+
+- [Desktop handbook and keyboard shortcuts](RUNNING_THE_DESKTOP.md#quick-guide)
+- [Install on a separate virtual disk or resume setup](INSTALLING.md)
 - [Administrator commands and password changes](ADMIN.md)
 - [Optional programs and their installation checks](STORE.md)
-- [Programs built in ObfuscationPorts for an image](IMAGE_STAGES.md)
 - [Installing and using Python](PYTHON.md)
-- [PACE tools and offline build](PACE.md)
 - [Serial and rescue shell commands, pipelines and jobs](../apps/oksh/README.md)
 - [Instructions shipped with a release archive](../config/release-readme.txt)
 - [Sample text and picture files](../apps/gui/samples/README.txt)
 
 ## Application developers
 
-- [Write and sign a bilingual window](SDK_TUTORIAL.md)
+- [PACE tools and offline build](PACE.md)
+- [Build, sign and run a bilingual window in QEMU](SDK_TUTORIAL.md)
 - [Application interface and compatibility checks](SDK_INTERFACE.md)
 - [AppKit controls, drawing and events](APPKIT.md)
 - [Building a command or a window with the exported application SDK](APP_SDK.md)
+- [Three optional games built with the application SDK](../examples/games/README.md)
 - [Template for a package repository of its own](../sdk/templates/repository/README.md)
 - [GUI library, applications, text rendering and test tools](DESKTOP_APPS.md)
 - [English and Chinese names and the registry](NAMING.md)
@@ -41,7 +43,13 @@ their own scope. Check the implementation before relying on an old limit.
 
 ## System developers
 
+For a change to the OS, start with the architecture tour and contributing
+guide. Dated test notes describe the versions tested.
+
+- [Programs built in ObfuscationPorts for an image](IMAGE_STAGES.md)
 - [Startup sequence, measurement and memory](STARTUP.md)
+- [C library instruction counts and terminal row comparison](PERFORMANCE_LIBC.md)
+- [What the event queue would cost the desktop](qualification/EVENT_QUEUE.md)
 - [Boot, services, privileges and failure handling](ARCHITECTURE.md)
 - [Making and checking a change](../CONTRIBUTING.md)
 - [Repository overview and build options](../README.md)
@@ -141,6 +149,7 @@ their own scope. Check the implementation before relying on an old limit.
 ### Qualification notes by subject
 
 - [Reading per-slice qualification records](qualification/README.md)
+- [Application SDK walkthrough and obstacles](qualification/APP_SDK.md)
 - [AppKit frame comparison](qualification/APPKIT.md)
 - [Native window handling](qualification/NATIVE_DESKTOP.md)
 - [PC devices and USB checks](qualification/PC_DEVICES.md)
@@ -152,6 +161,8 @@ their own scope. Check the implementation before relying on an old limit.
 - [Desktop applications qualification](qualification/DESKTOP_APPS.md)
 - [Desktop file operations at integration](qualification/DESKTOP_APP_FAULTS.md)
 - [Desktop playback](qualification/DESKTOP_AUDIO.md)
+- [Desktop drawing and input costs](qualification/DESKTOP_COST.md)
+- [Pinyin accuracy and latency](qualification/PINYIN.md)
 - [Desktop idle work in the hosted models](qualification/DESKTOP_IDLE.md)
 - [The desktop session, from power on to shut down](qualification/DESKTOP_SESSION.md)
 - [getty and login on a PTY](qualification/GETTY_LOGIN.md)
@@ -160,6 +171,7 @@ their own scope. Check the implementation before relying on an old limit.
 - [Interactive shell and editor](qualification/INTERACTIVE_TOOLS.md)
 - [Journalled bootstrap metadata](qualification/JOURNALLED_BOOTSTRAP_METADATA.md)
 - [Keyboard use of every program](qualification/KEYBOARD_USE.md)
+- [Daily desktop checks](qualification/DAILY_LIMITS.md)
 - [Kernel SDK31 consumer boundary](qualification/KERNEL_SDK31.md)
 - [Kernel SDK32 designated init contract](qualification/KERNEL_SDK32_INIT.md)
 - [Kernel SDK33 designated init contract](qualification/KERNEL_SDK33_INIT.md)
@@ -213,6 +225,7 @@ their own scope. Check the implementation before relying on an old limit.
 - [Shared musl build artifacts](qualification/SHARED_MUSL_BUILD.md)
 - [Dynamic musl — ld.so, dlopen, TLS and pthread cancellation in the guest](qualification/SHARED_MUSL_LOADER.md)
 - [glibc 2.44 as an optional package on x86_64](qualification/GLIBC.md)
+- [Desktop on two and four vCPUs](qualification/DESKTOP_SMP.md)
 - [Concurrent stress on several vCPUs](qualification/SMP_STRESS.md)
 - [Static ARP/IPv4/UDP service](qualification/STATIC_IPV4_UDP.md)
 - [virtio-input event queue](qualification/VIRTIO_INPUT_QUEUE.md)

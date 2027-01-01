@@ -16,7 +16,10 @@ import oap
 import sdk_port
 
 SYSTEMS = ("autoconf", "cmake", "make")
-TEMPLATES = ("console", "window", "window-cpp", "port")
+SAMPLES = {"controls": ("welcome", "Welcome", "欢迎"), "drawing": ("drawing", "Chart", "图表"),
+           "files": ("files", "First line", "首行"), "sound": ("sound", "Sound", "声音"),
+           "worker": ("worker", "Event queue", "事件队列")}
+TEMPLATES = ("console", "window", "window-cpp", *SAMPLES, "port")
 BUILTINS = {"cd", "exit", "echo", "help", "jobs", "fg", "bg"}
 COMPILER_HEADERS = {"stddef.h", "stdarg.h", "stdbool.h", "stdalign.h", "stdatomic.h", "limits.h",
                     "float.h", "iso646.h", "stdnoreturn.h", "stdint.h", "varargs.h"}
@@ -26,14 +29,52 @@ LICENSE_ID = (r"(?:MIT|ISC|X11|Zlib|BSD-[23]-Clause|curl|Apache-2\.0|MPL-2\.0|Un
 LICENSE = re.compile(rf"{LICENSE_ID}(?: (?:AND|OR) {LICENSE_ID})*")
 
 
+def read_project():
+    path = Path("app.json")
+    if not path.is_file():
+        raise ValueError("missing app.json. Run beside app.json or start with oksdk new demo --template window.")
+    try:
+        data = json.loads(path.read_bytes())
+    except json.JSONDecodeError as error:
+        raise ValueError(f"app.json line {error.lineno}, column {error.colno}: {error.msg}") from None
+    if not isinstance(data, dict):
+        raise ValueError("app.json must contain a JSON object")
+    for field in ("system", "name", "version", "summary", "license"):
+        if not isinstance(data.get(field), str):
+            raise ValueError(f"app.json needs a string field named {field}")
+    if not isinstance(data.get("exports"), list) or not all(isinstance(x, str) for x in data["exports"]):
+        raise ValueError("app.json needs an exports array of command names")
+    if data["system"] == "sources":
+        sources = data.get("sources")
+        if not isinstance(sources, list) or not sources or not all(isinstance(x, str) and x for x in sources):
+            raise ValueError("app.json needs a nonempty sources array of filenames")
+        for name in sources:
+            if not Path(name).is_file():
+                raise ValueError(f"missing source {name}. Check sources in app.json.")
+        if not isinstance(data.get("minimal_cxx", False), bool):
+            raise ValueError("minimal_cxx in app.json must be true or false")
+    tests = data.get("tests", [])
+    if not isinstance(tests, list) or not all(isinstance(t, dict) and "args" in t for t in tests):
+        raise ValueError("app.json tests must be an array of objects with args")
+    if "launcher" in data and not isinstance(data["launcher"], str):
+        raise ValueError("app.json launcher must be the ID without .desktop")
+    return data
+
+
 def new(root: Path, arch: str, name: str, template: str, system: str, directory: Path) -> None:
+    if not oap.NAME.fullmatch(name):
+        raise ValueError("invalid package name. Start with a lowercase letter or digit and use only a-z, 0-9, +, - or _.")
     oap.check_identity(name, "1.0", arch, "store")
     oap.package_filename(name, "1.0")
-    window = template.startswith("window")
-    if name in BUILTINS or (window and not re.fullmatch("[a-z0-9-]+", name)):
-        raise ValueError("reserved command or invalid launcher name")
+    window = template.startswith("window") or template in SAMPLES
+    if name in BUILTINS:
+        raise ValueError(f"{name} is a shell builtin. Choose another command name.")
+    if window and not re.fullmatch("[a-z0-9-]+", name):
+        raise ValueError("window names use lowercase letters, digits and hyphens. Try my-app.")
+    if directory.exists() and not directory.is_dir():
+        raise ValueError(f"{directory} is a file. Choose a new directory with --dir.")
     if directory.exists() and any(directory.iterdir()):
-        raise ValueError("start in a new or empty project directory")
+        raise ValueError(f"{directory} is not empty. Choose a new directory with --dir.")
     directory.mkdir(parents=True, exist_ok=True)
     project = dict(name=name, version="1.0", summary=name, license="LicenseRef-Private",
                    exports=[name], tests=[{"args": []}], system="sources")
@@ -42,17 +83,27 @@ def new(root: Path, arch: str, name: str, template: str, system: str, directory:
         (directory / "upstream").mkdir()
         project.update(system=system, program=name, options=[])
     elif window:
-        source = "window.cpp" if template == "window-cpp" else "window.c"
-        text = (root / "tools/appkit" / source).read_text()
-        (directory / source).write_text(text.replace("APP_NAME", name))
-        project.update(sources=[source], launcher=name, tests=[{"args": ["--test"]}])
-        if template == "window-cpp":
-            project["minimal_cxx"] = True
+        app_id = ("org.example." if len(name) <= 19 else "example.") + name
+        if template in SAMPLES:
+            example, english, chinese = SAMPLES[template]
+            source = example + ".c"
+            text = (root / "examples/app-sdk" / source).read_text()
+            text = text.replace("org.example." + example, app_id)
+            project.pop("tests")
+        else:
+            english, chinese = "Greeting", "问候"
+            source = "window.cpp" if template == "window-cpp" else "window.c"
+            text = (root / "tools/appkit" / source).read_text().replace("org.example.APP_NAME", app_id)
+            project["tests"] = [{"args": ["--test"]}]
+            if template == "window-cpp":
+                project["minimal_cxx"] = True
+        (directory / source).write_text(text)
+        project.update(sources=[source], launcher=name)
         entries = directory / "assets/share/applications"
         entries.mkdir(parents=True)
         (entries / (name + ".desktop")).write_text(
-            f"ID={name}\nEXEC=/usr/pkg/bin/{name}\nNAME_EN=Greeting\nNAME_ZH=问候\n"
-            f"ORDER=95\nAPP_ID=org.example.{name}\nICON=app\n")
+            f"ID={name}\nEXEC=/usr/pkg/bin/{name}\nNAME_EN={english}\nNAME_ZH={chinese}\n"
+            f"ORDER=95\nAPP_ID={app_id}\nICON=app\n")
     else:
         shutil.copyfile(root / "examples/app-sdk/hello.c", directory / "hello.c")
         project.update(sources=["hello.c"], tests=[{"args": [], "expect": "Hello from ObfuscationOS!"}])
@@ -124,6 +175,8 @@ def validate(project, arch, surface):
                 or any(ports[0][key] != project[key] for key in ("name", "version", "license"))):
             raise ValueError("invalid recipe, source pins or licences")
     else:
+        if not Path("LICENSE").is_file():
+            raise ValueError("missing LICENSE. Add the project licence notice beside app.json.")
         if not Path("LICENSE").read_text().strip():
             raise ValueError("empty licence notice")
         if system == "sources":
@@ -149,9 +202,25 @@ def validate(project, arch, surface):
         if not re.fullmatch("[a-z0-9-]{1,23}", launcher):
             raise ValueError("invalid launcher ID")
         entry = Path("assets/share/applications") / (launcher + ".desktop")
-        for field in ("NAME_EN", "NAME_ZH", "ICON"):
-            if not re.search(r"^" + field + r"=.+$", entry.read_text(), re.M):
-                raise ValueError(f"launcher needs {field}")
+        if not entry.is_file():
+            raise ValueError(f"missing {entry}. Match the filename to launcher in app.json.")
+        fields = {}
+        for line in entry.read_text().splitlines():
+            if not line or line.startswith("#"):
+                continue
+            key, _, value = line.partition("=")
+            if key in fields:
+                raise ValueError(f"{entry}: duplicate {key}")
+            fields[key] = value
+        for field in (*surface["launcher"]["required"], "ICON"):
+            if not fields.get(field):
+                raise ValueError(f"{entry}: launcher needs {field}")
+        if fields["ID"] != launcher:
+            raise ValueError(f"{entry}: expected ID={launcher}")
+        if fields["EXEC"].split(" ")[0] not in {"/usr/pkg/bin/" + cmd for cmd in exports}:
+            raise ValueError(f"{entry}: EXEC must start with an exported command such as /usr/pkg/bin/{exports[0]}")
+        if not re.fullmatch("[0-9]{1,3}", fields["ORDER"]):
+            raise ValueError(f"{entry}: ORDER must be one to three digits")
 
 
 def add_assets(assets, files):
@@ -214,7 +283,13 @@ def lint(root, project, arch):
     # Use the guest's actual launcher and icon parser before needing a toolchain.
     with tempfile.TemporaryDirectory() as tmp:
         files = {"bin/" + cmd: Path("app.json") for cmd in project["exports"]}
-        pack(root, project, arch, files, Path(tmp))
+        try:
+            pack(root, project, arch, files, Path(tmp))
+        except ValueError as error:
+            if "guest rejected launcher" in str(error):
+                raise ValueError(f"{error}. Check UTF-8 labels and ICON. Try ICON=app or a PNG in share/icons "
+                                 "up to 64x64 pixels and 32 KiB.") from None
+            raise
 
 
 def build(root, sdk, tools, clang, project, out, archives, package):

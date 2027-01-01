@@ -207,3 +207,30 @@ Use a separate run for these checks.
 - Test storage stalls through and beyond the queue depth. Check missed
   refills, silence and recovery. Check clean shutdown, the ordinary
   networked desktop with no sound device and disabled controls.
+
+## Music from Files
+
+Use the x86_64 native debug desktop image and its matching hosted reference
+build. Choose a new output directory outside the source tree.
+
+```sh
+python3 -B scripts/test_music.py --qemu "$QEMU" --kernel "$B/distro/kernel.bin" \
+  --rootfs "$B/rootfs.desktop.img" --reference "$HOST" --out "$OUT" --timeout 420
+```
+
+The check installs a generated 48 kHz stereo WAV as `/check.data` on a
+copy of the disk, creates a graphical account and uses Terminal to start
+Files with that file selected. Enter must launch Music. The check waits
+for the queue to finish and closes Music and QEMU. It compares 19,200
+frames at Music's default 80% level with the independent device test
+signal. Only leading and trailing silence and one sample unit of rounding
+are allowed. This exercises the window, mixer and Virtio device together.
+The check uses QMP over two private pipes and TCG with
+`-icount shift=0,sleep=on`. This gives the guest a fixed instruction
+budget per audio period while it runs. It does not qualify physical
+speakers, compressed audio in the guest or real-time scheduling.
+
+With the default QEMU clock on a busy host, one capture contained all
+the expected samples in order with silent periods between them. That
+capture failed the comparison. To check real-time playback separately,
+omit the `-icount` option and its value and use the same comparator.

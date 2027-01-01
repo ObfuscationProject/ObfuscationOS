@@ -1,0 +1,7 @@
+ID=paper-pairs
+EXEC=/usr/pkg/bin/paper-pairs
+NAME_EN=Ink Pairs
+NAME_ZH=合并数字
+ORDER=111
+APP_ID=org.example.pairs
+ICON=app

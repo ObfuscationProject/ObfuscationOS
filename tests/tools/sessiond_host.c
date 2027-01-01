@@ -126,6 +126,11 @@ static int owned(int result, struct stat* st)
     return result;
 }
 
+int host_fstat(int fd, struct stat* st)
+{
+    return owned(fstat(fd, st), st);
+}
+
 int host_stat(const char* path, struct stat* st)
 {
     return owned(stat(in(path), st), st);
@@ -380,6 +385,12 @@ int ok_account_store_commit(struct ok_account_store* store, const struct ok_acco
     {
         return -1;
     }
+    snprintf(path, sizeof(path), "%s/full-root", base());
+    if (!access(path, F_OK))
+    {
+        errno = ENOSPC;
+        return -1;
+    }
     /* Cut between the staged record and its publication. */
     snprintf(path, sizeof(path), "%s/fail-active", base());
     const int cut = !access(path, F_OK);
@@ -499,6 +510,30 @@ int ok_login_user_next_uid(const struct ok_users* users, uint32_t* uid)
     return 0;
 }
 
+int ok_users_store_cancel_add(struct ok_users_store* store)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/staged-add", base());
+    if (!store->recovering || unlink(path))
+    {
+        return -1;
+    }
+    snprintf(path, sizeof(path), "%s/users", base());
+    return unlink(path);
+}
+
+int ok_login_home_discard(const struct ok_user* user)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/prepared-%s", base(), user->name);
+    return rmdir(path) && errno != ENOENT ? -1 : 0;
+}
+
+int ok_login_home_confirm_absent(const struct ok_user* user)
+{
+    return ok_login_home_available(user);
+}
+
 int ok_login_home_available(const struct ok_user* user)
 {
     char path[256];
@@ -553,7 +588,14 @@ int ok_login_home_prepare(const struct ok_user* user)
 {
     char path[256];
     snprintf(path, sizeof(path), "%s/prepared-%s", base(), user->name);
-    return mkdir(path, 0700) && errno != EEXIST ? -1 : 0; /* its own directory resumes, as the real one */
+    char full[256];
+    snprintf(full, sizeof(full), "%s/full-home", base());
+    if (!access(full, F_OK))
+    {
+        errno = ENOSPC;
+        return -1;
+    }
+    return mkdir(path, 0700) && errno != EEXIST ? -1 : 0;
 }
 
 int ok_login_home_enter(const char* name, uint32_t uid, uint32_t gid)

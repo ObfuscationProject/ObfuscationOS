@@ -8,11 +8,17 @@ additions change the manifest pin. The kernel module ABI is independent.
 
 Every export carries a hashed `interface.json`. Its lists are relative to
 the export. Public includes are relative to `sysroot/usr/include`.
+Run `oksdk reference` to check the generated reference against those headers
+and print its location. The GUI library is GPL-3.0 (GPL-3.0-only).
+The kernel interface headers in `include/ok/uapi` are being moved to MPL-2.0.
 
 * **Headers and symbols.** Use musl's public C declarations, the documented
   window client headers gui/gui.h, gui/theme.h, gui/find.h and
   gui/appkit.h, gui/appkit.hpp, appkit/appkit.h, image/image.h and
-  image/png_encode.h. The symbols map lists the
+  image/png_encode.h. Sound clients include audio/audio.h and link libokgui.
+  The header-only eq/eq.h supplies the event queue. Its fixed-width records
+  are in ok/uapi/event_queue.h. The exported ok/uapi/syscall.h contains
+  only error constants for eq_errno. The symbols map lists the
   corresponding definitions in libc, libokgui and libimage. The exporter
   intersects global archive definitions with identifiers in the headers.
   Inline functions and macros live in the headers. Do not import internal

@@ -2,9 +2,32 @@
  * record comes from the test, and the store uses account_store_host.c. */
 #include <stdlib.h>
 #define st_connect_to test_connect_to
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int log_open(int parent, const char* name, int flags)
+{
+    return openat(parent, name[0] == '/' ? name + 1 : name, flags);
+}
+
+static int log_stat(int fd, struct stat* st)
+{
+    int result = fstat(fd, st);
+    if (!result && st->st_uid == getuid() && st->st_gid == getgid())
+    {
+        st->st_uid = st->st_gid = 0;
+    }
+    return result;
+}
+
+#define openat log_open
+#define fstat log_stat
 #define main service_main
 #include "../../apps/admind/main.c"
 #undef main
+#undef openat
+#undef fstat
 
 #include <assert.h>
 

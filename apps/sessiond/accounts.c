@@ -136,7 +136,8 @@ static int select_account(const char* name, struct candidate* c)
         c->uid = user->uid;
         c->gid = user->gid;
         /* An interrupted administrator transaction is the administrator's to finish first. */
-        c->known = !adding && !store.recovering && store.account.state == OK_ACCOUNT_ACTIVE;
+        c->known = (!adding || users.change_index != (uint32_t)c->index) && !store.recovering
+                   && store.account.state == OK_ACCOUNT_ACTIVE;
         c->publish = c->known && users.recovering && users.change_index == (uint32_t)c->index;
     }
     else
@@ -192,10 +193,21 @@ static int finish_login(const char* name, const struct candidate* checked)
             }
             if (!result && users.recovering && users.recovery_kind == OK_USERS_ADD)
             {
-                result = users.change_index < users.users.count && !ok_users_store_sync_add(&users)
-                                 && !ok_login_home_prepare(&users.users.entries[users.change_index])
-                             ? ok_users_store_recover(&users)
-                             : -1;
+                result = ok_users_store_sync_add(&users);
+                if (!result && users.change_index < users.users.count)
+                {
+                    const struct ok_user* addition = &users.users.entries[users.change_index];
+                    if (!ok_login_home_prepare(addition))
+                    {
+                        result = ok_users_store_recover(&users);
+                    }
+                    else
+                    {
+                        result = errno == ENOSPC && !ok_login_home_confirm_absent(addition)
+                                     ? ok_users_store_cancel_add(&users)
+                                     : -1;
+                    }
+                }
             }
         }
     }
@@ -241,14 +253,14 @@ static int authenticate(const char* name, const unsigned char* secret, size_t si
  * and the one the user works with. */
 static const char administrator_name[] = "root";
 
-/* With the administrator published or confirmed under this lock. A failure before the
- * addition is staged leaves root alone. After it the next login of root completes
- * the addition; on a full disk that cannot be done either, until the console's
- * `:canceladd` takes the addition back (docs/native-users.md). */
+/* Select the administrator only after the user record and home are
+ * durable. Until then even a crash leaves an unconfigured system. Once
+ * selected, authenticated recovery only needs to publish existing files. */
 static int first_user(const char* name, const struct ok_account* administrator, struct ac_result* login)
 {
     struct ok_user user = {0};
-    int verdict = AC_CONFIGURED;
+    int fresh = store.account.state == OK_ACCOUNT_UNCONFIGURED;
+    int verdict = fresh ? AC_FAILED : AC_CONFIGURED;
     memcpy(user.name, name, strlen(name) + 1);
     /* Both begin with one password, and deriving it takes seconds: they share
      * its verifier until one of them is changed. */
@@ -261,14 +273,41 @@ static int first_user(const char* name, const struct ok_account* administrator, 
         if (ok_login_home_available(&user) == 0 && ok_users_store_stage_add(&users, &user) == 0
             && users.change_index < users.users.count
             && ok_login_home_prepare(&users.users.entries[users.change_index]) == 0
-            && ok_users_store_recover(&users) == 0)
+            && (!fresh || !ok_account_store_commit(&store, administrator)))
         {
+            if (ok_users_store_recover(&users))
+            {
+                ok_password_clear(&user, sizeof(user));
+                return AC_CONFIGURED;
+            }
             verdict = AC_GRANTED;
             if (login)
             {
                 login->uid = user.uid;
                 login->gid = user.gid;
                 memcpy(login->name, user.name, sizeof(login->name));
+            }
+        }
+    }
+    if (verdict != AC_GRANTED)
+    {
+        /* A failed barrier can follow a successful rename. Inspect both
+         * protected names before deciding whether rollback is still legal. */
+        close_stores();
+        if (!ok_account_store_open(&store))
+        {
+            if (fresh && store.account.state == OK_ACCOUNT_UNCONFIGURED)
+            {
+                (void)ok_login_discard_first(&users);
+            }
+            else if (
+                !fresh && !ok_users_store_open(&users, store.account.name) && users.recovering
+                && users.recovery_kind == OK_USERS_ADD && users.change_index < users.users.count
+                && !memcmp(&user, &users.users.entries[users.change_index], sizeof(user))
+                && !ok_users_store_sync_add(&users) && !ok_login_home_discard(&user)
+            )
+            {
+                (void)ok_users_store_cancel_add(&users);
             }
         }
     }
@@ -445,10 +484,10 @@ static int enroll(
         {
             verdict = AC_CONFIGURED;
         }
-        else if (may_commit() && ok_account_store_commit(&store, &next) == 0)
+        else if (may_commit() && !ok_login_discard_first(&users) && !ok_users_store_open(&users, next.name))
         {
-            verdict = ok_users_store_open(&users, next.name) == 0 ? first_user(name, &next, login) : AC_CONFIGURED;
-            if (*locale)
+            verdict = first_user(name, &next, login);
+            if (verdict == AC_GRANTED && *locale)
             {
                 first_language(locale); /* last: the accounts need the space more */
             }

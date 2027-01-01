@@ -37,6 +37,7 @@ import sdk_cxx
 import sdk_guest
 import sdk_port
 import sdk_project
+import sdk_reference
 import stage_rootfs
 from static_elf import ELF_PROFILES
 from test_managed_init_elf import static_elf
@@ -46,6 +47,16 @@ def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data.encode() if isinstance(data, str) else data)
     return app_sdk.digest(path)
+
+
+class GameTests(unittest.TestCase):
+    def test_hosted_rules(self):
+        games = ROOT / "examples/games"
+        with tempfile.TemporaryDirectory() as tmp:
+            test = Path(tmp) / "games"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "tests.c",
+                            "mines.c", "pairs.c", "klondike.c", "-o", test], cwd=games, check=True)
+            subprocess.run([test], check=True)
 
 
 class ProfileTests(unittest.TestCase):
@@ -65,6 +76,11 @@ class ProfileTests(unittest.TestCase):
             args.image_sha256 = app_sdk.digest(archive)
             kernel, disk = sdk_guest.image(args, root, False)
             self.assertEqual((kernel.read_text(), disk.read_text()), ("kernel.bin", "disk.img"))
+            arm = root / "arm"
+            arm.mkdir()
+            args.arch = "arm32"
+            self.assertEqual(sdk_guest.image(args, arm, False)[0].name, "kernel.bin")
+            args.arch = "x86_64"
             command = sdk_guest.machine(args, kernel, disk, False)
             self.assertEqual(command[0], str(Path.cwd() / "local-qemu"))
 
@@ -150,6 +166,23 @@ class ProfileTests(unittest.TestCase):
         console.read = Mock(return_value="hello && echo 'xyz' || echo 'xyz-failed'\noksh> ")
         with patch.object(sdk_guest.secrets, "token_hex", return_value="xyz"), self.assertRaises(RuntimeError):
             console.command(["hello"])
+
+    def test_guest_disk_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "repo").mkdir()
+            with patch.object(subprocess, "run") as run:
+                for config, message in (("service console simple /bin/getty - 0 0", "login image"),
+                                        ("service console simple /bin/oksh -", "missing /bin/pkg")):
+                    write(work / "services.conf", config)
+                    with self.assertRaisesRegex(ValueError, message):
+                        sdk_guest.stage(work, work / "disk.img", "x86_64", False, bytes(32))
+                self.assertEqual(run.call_count, 2)
+
+    def test_missing_cpp_frontend(self):
+        with patch.object(subprocess, "check_output", return_value="/missing/cc1plus"):
+            with self.assertRaisesRegex(ValueError, "cc1plus"):
+                app_build.check_cxx_frontend({"compiler": "gcc", "frontend": None})
 
     def test_guest_arguments(self):
         arguments = runpy.run_path(ROOT / "bin/oksdk")["arguments"]
@@ -248,6 +281,7 @@ class ProfileTests(unittest.TestCase):
             work = root / "work"
             (work / "repo").mkdir(parents=True)
             (root / "fs/srv").mkdir(parents=True)
+            write(root / "fs/bin/pkg", "package manager")
             disk = root / "rootfs.img"
             subprocess.run(["mke2fs", "-q", "-t", "ext4", "-d", root / "fs", disk, "8M"], check=True)
             digest = app_sdk.digest(disk)
@@ -621,16 +655,18 @@ class ProfileTests(unittest.TestCase):
     def test_c_headers_link_from_cxx(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            for source in ("gui/find.c", "gui/widget.c", "image/png_encode.c"):
+            for source in ("gui/find.c", "gui/widget.c", "image/png_encode.c", "audio/client.c"):
                 subprocess.run(["cc", "-std=c11", "-ffunction-sections", "-c", ROOT / "lib" / source], cwd=work,
                                check=True)
             write(work / "caller.cpp", """
+#include <audio/audio.h>
 #include <gui/find.h>
 #include <gui/appkit.hpp>
 #include <image/image.h>
 #include <image/png_encode.h>
 int main() {
     static_assert(AK_VERSION == 1);
+    audio_drop(nullptr);
     ak_rect cell{};
     if (ak_cell({0, 0, 50, 50}, 2, 1, 8, 0, 0, &cell)) return 1;
     gui_find bar{};
@@ -638,7 +674,7 @@ int main() {
     return png_encode(nullptr, 0, 0, 0, nullptr, nullptr);
 }
 """)
-            subprocess.run(["g++", "-std=c++20", "-I", ROOT / "lib", "caller.cpp", "find.o", "widget.o", "png_encode.o",
+            subprocess.run(["g++", "-std=c++20", "-I", ROOT / "lib", "caller.cpp", "find.o", "widget.o", "png_encode.o", "client.o",
                             "-Wl,--gc-sections", "-o", "caller"], cwd=work, check=True)
 
     def test_program_check(self):
@@ -923,10 +959,29 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(contract["package"]["index"], oap.INDEX_MAGIC)
         self.assertEqual(contract["package"]["extension"], oap.EXTENSION)
 
+    def test_export_reference(self):
+        self.assertIn("SDK_REFERENCE.md", self.cli(self.root, "reference"))
+        copy = self.root / "reference"
+        shutil.copytree(self.sdk, copy)
+        reference = (copy / sdk_reference.PATH).read_text()
+        for name in ("gui_fill", "ak_add", "audio_write", "eq_enter", "EQ_WATCH", "oap_parse_launcher"):
+            self.assertIn(name, reference)
+        for relative in [*(sdk_reference.INCLUDE + name for name in sdk_reference.GUIDES), sdk_reference.OAP]:
+            path = copy / relative
+            before = path.read_text()
+            path.write_text(before + "int new_declaration(void);\n")
+            with self.subTest(header=relative), self.assertRaisesRegex(ValueError, "stale"):
+                sdk_reference.check(copy)
+            path.write_text(before)
+        header = copy / sdk_reference.OAP
+        header.write_text(header.read_text().replace("OAP_ICON_SIDE 64u", "OAP_ICON_SIDE 32u"))
+        with self.assertRaisesRegex(ValueError, "OAP_ICON_SIDE"):
+            sdk_reference.render(copy)
+
     def test_export_boundary(self):
         files = self.manifest["files"]
         self.assertEqual({name for name in files if name.startswith(app_sdk.USR + "include/ok/")},
-                         {app_sdk.USR + "include/ok/uapi/" + name for name in ("window.h", "input.h")})
+                         {app_sdk.USR + "include/ok/uapi/" + name for name in ("window.h", "input.h", "event_queue.h", "syscall.h")})
         self.assertFalse(any("okcrt" in name or "wayland" in name or "signing.key" in name for name in files))
         self.assertIsNone(self.manifest["cxx"])
         with patch.dict(os.environ, OK_APP_SDK=str(self.sdk), OK_APP_ARCH="x86_64", OK_APP_MODE="debug",
@@ -935,7 +990,7 @@ class ExportTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stderr.strip(), self.manifest["cxx_unavailable"])
         self.assertIn("examples/app-sdk/button.c", files)
-        for name in ("welcome", "notes", "pictures", "network", "gallery"):
+        for name in ("welcome", "notes", "pictures", "network", "gallery", "drawing", "files", "sound", "worker"):
             self.assertIn(f"examples/app-sdk/{name}.c", files)
         for name in ("gui/appkit.h", "gui/appkit.hpp", "image/image.h"):
             self.assertIn(app_sdk.USR + "include/" + name, files)
@@ -1217,12 +1272,14 @@ int main(void) { return 0; }
         source = self.sdk / "examples/app-sdk/hello.c"
         launcher = self.sdk / "examples/app-sdk/sdk-welcome.desktop"
         args = argparse.Namespace(command="build", name="sdk-welcome", version="1", gui=True, sources=[source],
-                                  launcher=launcher, out=out, toolchain=self.args.toolchain, ppc_clang=None)
+                                  launcher=launcher, out=out, toolchain=self.args.toolchain, ppc_clang=None,
+                                  summary="A bilingual welcome window")
         with patch.dict(os.environ):
             app_build.run(self.sdk, self.manifest, args)
             blob = (out / "repo" / oap.package_filename("sdk-welcome", "1")).read_bytes()
             self.assertIn(b"share/applications/sdk-welcome.desktop 0644", blob)
             self.assertIn(launcher.read_bytes(), blob)
+            self.assertEqual(oap.parse(blob)["summary"], args.summary)
             args.name = "another"
             with self.assertRaises(ValueError):
                 app_build.run(self.sdk, self.manifest, args)
@@ -1260,6 +1317,13 @@ int main(void) { return 0; }
                 self.assertIn("-lokgui -lharfbuzz -lfreetype", flags)
                 self.assertIn("-limage", flags)
             public = oap.read_public(project / "keys/signing.pub")
+            snapshot = project / "snapshot"
+            snapshot.mkdir()
+            greeting = project / "sdk-greeting"
+            self.assertEqual(sdk_guest.signed_snapshot(greeting / "build/x86_64/debug", snapshot,
+                             json.loads((greeting / "app.json").read_bytes()), self.manifest,
+                             project / "keys/signing.pub"), (public, 1))
+            self.assertEqual(len(oap.verify_repo(snapshot / "repo", public)), 1)
             names = re.findall(r"^oksdk new (\S+) ", script, re.M)
             self.assertEqual(len(names), 2)
             for name in names:
@@ -1313,6 +1377,22 @@ int main(void) { return 0; }
             self.assertIn(term, errors)
         header.write_text("corrupt")
         self.assertIn("inventory", self.cli(self.root, "compare", self.sdk, candidate, success=False))
+
+    def test_project_errors(self):
+        self.assertIn("SDK, toolchain", self.cli(self.root, "doctor", "--cxx", "--qemu", "true"))
+        self.assertIn("beside app.json", self.cli(self.root, "build", success=False))
+        self.assertIn("lowercase", self.cli(self.root, "new", "MyWindow", success=False))
+        self.cli(self.root, "new", "mine", "--template", "window")
+        project = self.root / "mine"
+        self.assertIn("not empty", self.cli(self.root, "new", "mine", success=False))
+        self.assertIn("package first", self.cli(project, "repo", "build", "--serial", "1", success=False))
+        config = project / "app.json"
+        for before, after, message in (("window.c", "bad.c", "missing source"),
+                                       ('"sources":', '"files":', "sources array"), ("{", "{?", "line 1")):
+            original = config.read_text()
+            config.write_text(original.replace(before, after))
+            self.assertIn(message, self.cli(project, "lint", success=False))
+            config.write_text(original)
 
     def test_lint_and_doctor(self):
         out = self.cli(self.root, "doctor", "--qemu", "missing-emulator", "--toolchain", self.root, success=False)

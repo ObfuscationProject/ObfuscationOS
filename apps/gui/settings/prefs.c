@@ -40,11 +40,7 @@ static int save_status(prefs_app* app, int error)
             line,
             sizeof(line),
             "%s",
-            text(
-                app,
-                "Saved. The desktop follows now, apps when they restart.",
-                "已保存。桌面马上生效，应用重新打开后生效。"
-            )
+            text(app, "Saved. Reopen apps to see changes.", "已保存。重新打开程序后即可看到更改。")
         );
     }
     gui_set_text(app->status, line);
@@ -392,8 +388,8 @@ void prefs_network_result(prefs_app* app, int status)
         app->saving_network ? text(app, "Saving…", "正在保存…")
         : !status           ? text(app, "Saved. Check Status for changes.", "已保存。请查看状态。")
         : status == 2       ? text(app, "Check addresses, prefixes and routers.", "请检查地址、前缀和路由器。")
-        : status == 3       ? text(app, "Wrong administrator password.", "管理员口令不正确。")
-                            : text(app, "Save unconfirmed. Check network settings.", "保存未确认。请检查网络设置。")
+        : status == 3       ? text(app, "Incorrect administrator password.", "管理员口令不正确。")
+                            : text(app, "Save not confirmed. Check Status.", "未能确认是否保存，请查看“状态”。")
     );
 }
 
@@ -785,7 +781,8 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     app->status =
         gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left, OK_THEME_STATUS_HEIGHT, "");
     if (!app->names || !app->language || !app->wallpaper || !app->done || !app->status
-        || gui_list_add(app->names, "整活名") || gui_list_add(app->names, "正常名")
+        || gui_list_add(app->names, text(app, "Fun", "整活名"))
+        || gui_list_add(app->names, text(app, "Plain", "正常名"))
         || gui_list_add(app->language, text(app, "Auto", "自动")) || gui_list_add(app->language, "中文")
         || gui_list_add(app->language, "English") || gui_list_add(app->wallpaper, text(app, "Night hills", "夜山"))
         || gui_list_add(app->wallpaper, text(app, "Paper", "白日"))
@@ -926,8 +923,8 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     app->net_status->empty_text = gui_text("No network data. Reopen Status.", "暂无网络信息。请重新打开状态页。");
     app->pages->empty_text = gui_text("No information available. Go back and retry.", "暂无信息。请返回后重试。");
     app->outputs->row_name = output_name;
-    app->outputs->empty_text = gui_text("No outputs. Check the sound device.", "没有输出。请检查音频设备。");
-    app->sizes->empty_text = gui_text("No sizes available. Go back and retry.", "没有可用尺寸。请返回后重试。");
+    app->outputs->empty_text = gui_text("No audio output. Check the sound device.", "没有音频输出，请检查声音设备。");
+    app->sizes->empty_text = gui_text("No screen sizes found. Reopen Display.", "未找到可用尺寸，请重新打开“显示器”。");
     gui_focus(ui, app->names);
     return 0;
 }
@@ -1231,21 +1228,21 @@ void prefs_draw(prefs_app* app, gui_canvas* canvas)
             canvas,
             SECTION_NAMES,
             text(app, "Display names", "显示名称"),
-            text(app, "Plain by default. Commands keep their technical names.", "默认用正常名。命令始终用技术名称。")
+            text(app, "This changes program names only.", "这里只更改程序的显示名称。")
         );
         heading(
             app,
             canvas,
             SECTION_LANGUAGE,
             text(app, "Language", "语言"),
-            text(app, "Auto follows the system. Applies to every window.", "自动即跟随系统。对所有窗口生效。")
+            text(app, "Auto uses the system language. Reopen apps.", "自动跟随系统语言。更改后请重新打开程序。")
         );
         heading(
             app,
             canvas,
             SECTION_WALLPAPER,
             text(app, "Wallpaper", "壁纸"),
-            text(app, "Drawn on the spot; no photograph was harmed.", "当场画的，没有照片受到伤害。")
+            text(app, "Choose a background for your desktop.", "选择你喜欢的桌面背景。")
         );
         gui_fill(
             canvas,

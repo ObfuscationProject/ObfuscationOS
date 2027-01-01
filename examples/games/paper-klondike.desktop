@@ -1,0 +1,7 @@
+ID=paper-klondike
+EXEC=/usr/pkg/bin/paper-klondike
+NAME_EN=Klondike
+NAME_ZH=纸牌接龙
+ORDER=112
+APP_ID=org.example.klondike
+ICON=app

@@ -28,7 +28,7 @@ get no names at all. This project follows the same rule:
   fun name, a pun on the plain name in each language, shows only when the
   user chooses 整活名 in Settings. An app may be plain only: the desktop is
   桌面 / Desktop in both modes, because HarmonyOS's desktop has no name.
-  Disks also keeps its plain name in both modes.
+  Disks and Clock also keep their plain names in both modes.
 - **Promoted platform technology** (`platform`): a proper name, shown as-is
   whether fun names are on or not, in the way 方舟 is not called "the
   compiler". Where a reader needs to know what it is, show the plain
@@ -71,7 +71,7 @@ per component, six tab-separated fields: id, kind, name zh, name en, plain
 zh, plain en. For an `app` the name fields are its fun name and the plain
 fields its plain name; for a `platform` or `reserved` entry the name fields
 are the proper name and the plain fields its description. A plain-only
-`app` (the desktop or Disks) repeats its plain name in the name fields, so it reads
+`app` (the desktop, Disks, Clock or Music) repeats its plain name in the name fields, so it reads
 the same in both modes; the parser needs no special case. okgui reads it
 (`gui_display_name`, `gui_display_name_as`, `gui_display_description`,
 `gui_name_kind_of`; lib/gui/names.c). The panel and launcher
@@ -101,8 +101,8 @@ uses `key = value`.
 - `locale = zh | en`: absent, the system's file decides, then `$LANG` (`zh*` is
   zh, else en). Settings calls that "Auto".
 
-The Settings window (`wlsettings`) offers 整活名 / 正常名 with 正常名
-selected by default; its own title follows the choice at once ("Settings",
+The Settings window (`wlsettings`) offers Fun / Plain (整活名 / 正常名).
+Plain is selected by default. Its own title follows the choice at once ("Settings",
 or "Upsettings" with fun names). `desktop-settings names plain|fun` and
 `desktop-settings locale zh|en|auto` change one setting at a time.
 `desktop-settings show` prints the settings and `desktop-settings name ID`
@@ -138,6 +138,7 @@ language and names.
 
 | id | Kind | Plain, the default (zh / en) | Fun, opt-in (zh / en) | Origin of the fun name |
 | --- | --- | --- | --- | --- |
+| clock | app | 时钟 / Clock | none (plain only) | Use the same name in the panel calendar and launcher. |
 | disks | app | 磁盘 / Disks | none (plain only) | Use the same name in Help and in the launcher. |
 | desktop | app | 桌面 / Desktop | none (plain only) | No fun name and no proper name: HarmonyOS's desktop is just 桌面 (decision 0010). |
 | installer | app | 安装器 / Installer | 装机 / Setup | 装机 ("install a machine") also reads 装, "put on an act"; "Setup" is both the installer and a set-up (a frame job). |
@@ -156,6 +157,7 @@ language and names.
 | calc | app | 计算器 / Calculator | 鸡算器 / CalcYouLater | 鸡 (chicken) sounds like 计 in 计算器. “Calc you later” plays on “catch you later”. |
 | screenshot | app | 截图 / Screenshot | 截胡 / Screen Snatch | 截胡 means snatching a win in mahjong and shares 截 with 截图. Screen Snatch plays on grabbing a screen. |
 | viewer | app | 图片查看器 / Picture Viewer | 图谋不轨 / Picture Fewer | 图 (picture) starts 图谋不轨 (up to no good). “Fewer” rhymes with “Viewer” and promises fewer pictures. |
+| music | app | 音乐 / Music | none (plain only) | |
 | logs | app | 日志 / Logs | 小呓 / Sleeptalk | 呓, talking in one's sleep: what the system mutters while it runs; "Sleeptalk" likewise. |
 | statusbar | app | 状态栏 / Status Bar | 装态栏 / Status Bluff | 状态栏 with 装, "to pretend"; "Status Bluff" for Status Bar. |
 | greeter | app | 欢迎 / Welcome | 哄迎 / Welcon | 欢迎 (welcome) with 哄, the coaxing of 哄蒙; "Welcon" = welcome + con. |
@@ -166,15 +168,15 @@ through the joke.
 
 ## Window titles and checks
 
-wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlabout, wlviewer, wlpkg, wldisks, wltasks, wlinstall and wlsettings set their window titles from
+wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlclock, wlabout, wlviewer, wlmusic, wlpkg, wldisks, wltasks, wlinstall and wlsettings set their window titles from
 the registry (the terminal also draws it in its header). The fonts cover
 every registry character (tools/build_desktop.py adds them to the CJK
 subset; a name outside GB 2312 needs no other step). Tests:
 
 - `test_names` in tests/desktop/unit_tests.c: plain without a settings
-  file, platform names the same in both styles, the desktop and Disks plain only,
+  file, platform names the same in both styles, the desktop, Clock and Disks plain only,
   every entry in zh and en;
-- the registry's kinds and fields, the plain-only desktop and Disks, the 葫芦 / LArk
+- the registry's kinds and fields, the plain-only desktop, Clock and Disks, the 葫芦 / LArk
   entries and their capitalization, and the absence of the removed desktop
   name in tests/tools/test_desktop_tools.py;
 - `scenario_names` and `scenario_settings` in tests/desktop/run_host_tests.py;

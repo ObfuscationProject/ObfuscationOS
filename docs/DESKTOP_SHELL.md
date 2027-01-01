@@ -176,7 +176,12 @@ can restart it while the session remains locked.
 `OK_GREETER_MODE=lock`, `OK_SESSION_ID` and `OK_GREETER_USER` start it as the
 lock screen of a session. The optional `OK_GREETER_LOOK` supplies the session's
 appearance. A running greeter gets the same choices with the `locked` event
-on `WATCH` and restores its system settings when the session ends.
+on `WATCH`. Login starts in the last desktop's language. Selecting an
+account immediately applies its language. The session leader's validated
+appearance update lets sessiond publish only `en` or `zh` in two
+root-owned 0644 files under `/etc/okgui`, `login-UID` and `login-last`.
+The latter contains no user identifier. Missing or malformed hints fall
+back to the system language. The greeter never reads home directories.
 The core (`greeter.c`) is pure: calls go out through `gr_take`, replies
 come in through `gr_reply` and `gr_event`.
 
@@ -223,6 +228,7 @@ activate or start pins in order, then activate tasks on the current
 desktop. Narrow panels leave room for the task list. Super+P still lists
 all pins. Hover over a task for 350 ms to see its picture. The clock opens
 a calendar. The arrows browse months and the highlighted day is today.
+Tab to Open Clock and press Enter, or click it to run the Clock entry.
 
 Files, Text Editor and Picture Viewer each remember three recent paths in
 the user's runtime directory. The list drops duplicate paths and stays out
@@ -302,7 +308,7 @@ standalone Wayland backend keeps its own keyboard handling.
   program or press Enter to start it. Escape closes the launcher.
   **Help** opens the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
   in English or Chinese.
-  The normal image has 13 entries, including Help, About and Disks. The live
+  The normal image has 15 entries, including Clock, Music, Help, About and Disks. The live
   installer adds its own entry.
   The shell grows its image entry list as it reads the launchers at startup.
   The first menu, surviving task or program fault triggers a package scan.
@@ -364,12 +370,12 @@ The shell stops at a complete set of interface, method, address and
 gateway lines. A report without all four is read to the end within 4 KiB.
 The shell and greeter load language, name style and wallpaper from the
 same settings snapshot on each refresh.
-The next clock minute, notice expiry and close deadline can wake the
+The next clock minute, countdown deadline, notice expiry and close deadline can wake the
 shell sooner. See the [hosted idle measurements](qualification/IDLE_WAKEUPS.md).
 
 ### Notifications
 
-Right-click the panel clock on native or click it on Wayland.
+Right-click the panel clock for notifications on either backend.
 Ctrl+Alt+N opens notifications from an okgui window. F8 works
 from a shell menu. Up and Down browse the 16 most recent messages.
 Enter reopens the sender when offered, Delete dismisses one and Esc closes
@@ -387,6 +393,16 @@ on Wayland or the private sessiond channel on native windows. The client
 supplies neither a display name nor a command. Each launcher gets four
 messages per ten-second window and the desktop admits sixteen overall.
 Delivery is best effort. OKNOTE1 PANEL opens the history from the toolkit.
+
+[Clock](DESKTOP_APPS.md#wlclock-appsguiclock) uses the same endpoint and
+peer lookup. Only the built-in Clock launcher can read or change reminders.
+The request is `OKCLOCK1 OP VALUE` followed by LF. G 0 reads the list,
+A adds a local minute of day, T starts a duration in seconds and X removes
+an ID. The private reply is a fixed `clock_snapshot` of native unsigned
+64-bit fields. A lost reply leaves the outcome unknown. Read the list again
+before retrying. The shell creates each due notification with a Clock
+reopen action. Closing a window has no effect on this state. Ending the
+desktop discards it.
 
 Package changes and screenshot saves post results. Program faults use
 the same history. The shell checks free space on / once a minute. It warns
@@ -410,12 +426,12 @@ window title or account name is part of the report.
 written. A program that saves one key keeps the lines it does not know.
 `wlsettings` chooses names, language and wallpaper.
 
-Login uses the system settings. The lock screen uses the desktop's current
+Login keeps the system name style and wallpaper. The lock screen uses the desktop's current
 language, name style and wallpaper, including on an idle lock or a greeter
 restart. On both window backends the shell reports these choices at startup
 and when they change, over [OKSESS1](SEAT_SESSION.md). Only the session's
-leader can set them. The greeter reads only the system file and accepts
-only the three enumerated choices. Missing or invalid choices leave the
+leader can set them. The greeter reads the public language hints for
+login and accepts only the three enumerated choices for lock. Missing or invalid choices leave the
 system appearance in place. A lock never waits for a settings report.
 
 The Network page edits system-wide policy through admind. It reads live
@@ -500,10 +516,9 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
   show the time the kernel starts from, the root file system's last write,
   until the clock is set. With networking, `admin sntp SERVER` sets it from a
   reachable NTP host; `admin sntp` is enough if DHCP supplied one.
-- The greeter's language is saved once, as the system's, by the enrollment of
-  the first account. Later its button changes only the screen in front: a file
-  the greeter may write (uid 72) would have to outrank the administrator's.
-  `admin desktop-settings locale zh|en` changes the login language.
+- First enrollment sets the system language. The greeter's language
+  button is temporary. `admin desktop-settings locale zh|en` changes
+  the fallback for accounts without a published language.
 - A further account is made on the serial console (`:useradd`).
 - One logical output and one graphical session. Native secondary displays
   mirror the first. User switching and extended layouts are unavailable.

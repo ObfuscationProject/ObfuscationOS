@@ -70,6 +70,10 @@ typedef struct logs_app
     logs_io io;
     logs_request request;
     int pending, refresh_again;
+    gui_widget *unlock, *password;
+    gui_secret secret;
+    int private, checking;
+    int (*authenticate)(void* context, int previous, const gui_secret* secret);
     int width, height;
     gui_widget *follow_button, *reload_button, *title, *sources, *text, *status;
     logs_source source_list[LOGS_MAX_SOURCES];
@@ -86,6 +90,8 @@ typedef struct logs_app
 } logs_app;
 
 int logs_init(logs_app* app, gui_fontset* fonts, gui_chrome* chrome, const logs_io* io, int width, int height);
+void logs_cancel(logs_app* app);
+void logs_snapshot(logs_app* app, const char* data, size_t length, int denied);
 void logs_free(logs_app* app);
 int logs_add_file(logs_app* app, const char* path);
 void logs_select(logs_app* app, int source);

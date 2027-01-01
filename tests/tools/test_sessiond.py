@@ -338,9 +338,9 @@ class SessiondTests(unittest.TestCase):
         (self.base / "root/run/setup-live").unlink()
         fault = self.base / "fail-add"
         fault.touch()
-        self.worker("first", "bob", expected=2)
+        self.worker("first", "bob", expected=1)
         fault.unlink()
-        self.worker("first", "bob", "wrong", expected=2)
+        self.assertFalse((self.base / "account").exists())
         fault = self.base / "fail-stage-publish"
         fault.touch()
         self.worker("first", "bob", expected=2)
@@ -421,14 +421,32 @@ class SessiondTests(unittest.TestCase):
         self.assertEqual(self.ask('ENROLL user=bob secret=6869 locale=zh', 72), ['OKSESS1 OK'])
         self.assertEqual(settings.read_text(), 'names = fun\n')
 
+    def test_full_disk_leaves_setup_retryable(self):
+        for point in ('fail-add', 'full-home', 'full-root'):
+            fault = self.base / point
+            fault.touch()
+            self.worker('first', 'bob', expected=1)
+            fault.unlink()
+            for name in ('users', 'account', 'account-next', 'prepared-bob', 'staged-add'):
+                self.assertFalse((self.base / name).exists(), name)
+        self.worker('first', 'bob')
+        self.worker('login', 'bob')
+
+    def test_interrupted_before_administrator_selection(self):
+        self.worker('first', 'bob')
+        (self.base / 'account').unlink()
+        (self.base / 'staged-add').touch()
+        self.worker('first', 'eve')
+        self.assertFalse((self.base / 'prepared-bob').exists())
+        self.worker('login', 'eve')
+
     def test_resume_first_user_requires_current_root_password(self):
+        self.enrolled()
+        (self.base / 'users').unlink()
+        (self.base / 'prepared-bob').rmdir()
         self.start(administrator=False)
         self.greeter()
-        fault = self.base / 'fail-add'
-        fault.touch()
         request = 'ENROLL_LOGIN user=bob secret=6869'
-        self.assertEqual(self.ask(request, 72), ['OKSESS1 ERROR code=configured'])
-        fault.unlink()
         self.assertEqual(self.ask('USERS', 72), ['USER uid=0 name=root', 'END'])
         root = (self.base / 'account').read_bytes()
         self.assertEqual(self.ask('ENROLL_LOGIN user=eve secret=796f', 72), ['OKSESS1 ERROR code=denied'])
@@ -475,12 +493,19 @@ class SessiondTests(unittest.TestCase):
 
     def test_lock_appearance(self):
         (self.base / 'wlgreeter-exits').touch()
+        public = self.base / 'root/etc/okgui'
+        public.mkdir(mode=0o755)
         for count, (case, expected) in enumerate((('valid', '111'), ('missing', None), ('invalid', None), ('login', None)), 1):
             with self.subTest(case=case):
+                for path in public.iterdir():
+                    path.unlink()
                 subprocess.run([self.program, 'appearance', case], check=True, timeout=10,
                                env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
                 entry = self.greeter(count, 'login' if case == 'login' else 'lock')
                 self.assertEqual(entry['env'].get('OK_GREETER_LOOK'), expected)
+                words = {p.name: (p.read_bytes(), p.stat().st_mode & 0o777) for p in public.iterdir()}
+                self.assertEqual(words, {'login-1000': (b'zh', 0o644), 'login-last': (b'zh', 0o644)}
+                                 if case in ('valid', 'login') else {})
                 self.assertEqual((entry['uid'], entry['env']['HOME']), (72, '/'))
 
     def test_created_requires_desktop_exec(self):
@@ -517,6 +542,19 @@ class SessiondTests(unittest.TestCase):
             self.worker('login', name, password, expected=1)
             fault.unlink()
             self.worker('login', name, password)
+
+    def test_full_disk_at_legacy_add_recovery(self):
+        self.worker('enroll', 'bob')
+        (self.base / 'prepared-bob').rmdir()
+        (self.base / 'staged-add').touch()
+        (self.base / 'full-home').touch()
+        self.worker('login', 'bob', expected=2)
+        self.worker('login', 'root')
+        self.assertFalse((self.base / 'staged-add').exists())
+        self.assertFalse((self.base / 'users').exists())
+        (self.base / 'full-home').unlink()
+        self.worker('first', 'eve', 'wrong', expected=2)
+        self.worker('first', 'eve')
 
     def test_recovery_sync_precedes_home(self):
         self.worker('enroll', 'bob')

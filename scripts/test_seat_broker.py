@@ -43,7 +43,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from test_display_input import Qmp, client_view, guest_command, read_ppm
+from qemu_distro import qemu_exit
+from test_display_input import Qmp, console_prompt, client_view, guest_command, read_ppm
 
 SERVICES = (b'OK_SERVICE_MANIFEST 2\n'
             b'service seatd notify /bin/seatd - 0 0\n'
@@ -102,7 +103,7 @@ class Guest:
             if readable:
                 chunk = os.read(self.process.stdout.fileno(), 65536)
                 if not chunk:
-                    raise RuntimeError(f'QEMU exited while waiting for {what}')
+                    raise RuntimeError(f'{qemu_exit(self.process.wait(timeout=5))} while waiting for {what}')
                 self.serial.extend(chunk)
                 for bad in ('OK_TEST_FAIL ', 'OK_SEAT_SESSION name=', 'state=failed'):
                     for line in re.findall(rf'{bad}[^\r\n]*', self.view()):
@@ -166,7 +167,7 @@ def main() -> int:
                     raise RuntimeError(f'{label}: gpu0 shows {seen}, expected {expected}')
 
             guest.wait(r'OK_SEATD ready pid=(\d+)', 'seatd readiness', timeout=args.timeout)
-            guest.wait(r'oksh> ', 'the shell', timeout=args.timeout)
+            guest.wait(console_prompt('oksh>'), 'the shell', timeout=args.timeout)
             if not re.search(r'NATIVE_PID1 [^\r\n]*event=notify-ready service=seatd', guest.view()):
                 raise RuntimeError('PID1 did not report seatd ready')
             first_seatd = re.search(r'OK_SEATD ready pid=(\d+)', guest.view())[1]
@@ -229,7 +230,7 @@ def main() -> int:
             if restarted[1] == first_seatd:
                 raise RuntimeError('seatd was not restarted')
             result['seatd_pids'] = [int(first_seatd), int(restarted[1])]
-            guest.wait(r'oksh> ', 'the shell', len(guest.serial) - 200 if len(guest.serial) > 200 else 0)
+            guest.wait(console_prompt('oksh>'), 'the shell', len(guest.serial) - 200 if len(guest.serial) > 200 else 0)
 
             start = guest.send('service-ctl halt')
             guest.wait(r'OK_SHUTDOWN clean=1 action=halt', 'the clean halt', start, timeout=90)

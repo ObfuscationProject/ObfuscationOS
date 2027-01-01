@@ -4,9 +4,9 @@
  * A small C11 library for the desktop applications:
  *
  *   canvas.c   XRGB8888 canvases, fills, frames and the frame digest
- *   utf8.c     UTF-8 decoding/encoding and terminal cell widths
+ *   utf8.c     UTF-8, grapheme boundaries and terminal cell widths
  *   text.c     fonts (FreeType), shaping with fallback (HarfBuzz), glyph cache
- *   edit.c     cluster and word boundaries, editing shortcuts, pasted text
+ *   edit.c     word boundaries, editing shortcuts, pasted text
  *   keymap.c   evdev key codes to key symbols and UTF-8 (US and UK ASCII layouts)
  *   widget.c   label, button, text entry, list, scroll view, menu, segmented
  *              toggle; focus and pointer routing
@@ -203,8 +203,11 @@ extern "C"
 
     /* Clusters: what a user sees as one character (a letter with its marks, a
      * joined emoji, a flag). The caret, selections and deletion move by them.
-     * The next boundary after `offset`, the boundary at or before it, and the
-     * one before it. */
+     * floor and ceil include the offset itself when it is a boundary. */
+    /* Start at zero. Each scalar updates the state and returns 1 for a new cluster. */
+    int gui_grapheme_feed(uint16_t* state, uint32_t codepoint);
+    int gui_pictographic(uint32_t codepoint);
+    size_t gui_cluster_ceil(const char* text, size_t length, size_t offset);
     size_t gui_cluster_next(const char* text, size_t length, size_t offset);
     size_t gui_cluster_floor(const char* text, size_t length, size_t offset);
     size_t gui_cluster_previous(const char* text, size_t length, size_t offset);
@@ -246,7 +249,7 @@ extern "C"
 
 /* The distribution's font set (tools/build_desktop.py stages the subsets):
  * the UI face, then the monospaced CJK face as its fallback; the terminal
- * uses the monospaced CJK face alone. Names stay within the kernel's 31-byte
+ * uses the reverse order. Names stay within the kernel's 31-byte
  * path component limit. */
 #define GUI_FONT_DIR "/usr/share/fonts/okgui"
 #define GUI_FONT_UI "NotoSans-Regular-subset.ttf"
@@ -314,6 +317,9 @@ extern "C"
     int gui_text_caret_x(gui_fontset* fonts, const char* utf8, size_t length, size_t offset);
     /* Byte offset of the cluster boundary nearest to pixel x. */
     size_t gui_text_offset_at(gui_fontset* fonts, const char* utf8, size_t length, int x);
+    /* Nearest visual stop in direction -1 or +1. Pass a distinct anchor
+     * to collapse a selection to the edge on that side. */
+    size_t gui_text_step(gui_fontset* fonts, const char* text, size_t length, size_t caret, size_t anchor, int step);
     /* One ink per UTF-8 byte. Clusters take the ink of their first byte. */
     void gui_draw_colored_text(
         gui_canvas* canvas,

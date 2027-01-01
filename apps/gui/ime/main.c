@@ -78,6 +78,7 @@ struct ime
     /* zwp_input_method_v2: the state events announce, applied at done */
     int activated, next_active, active;
     uint32_t next_purpose, purpose, serial;
+    int next_private, private_field;
     int unavailable;
     uint8_t passed[96]; /* keys whose press the application got */
     uint32_t mods;
@@ -369,7 +370,7 @@ static void grab_key(
     const int pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
     gui_key key;
     gui_key_translate(code, ime->mods, pressed, &key);
-    const int taken = ime->active && !plain_field(ime->purpose) && engine_key(ime, &key);
+    const int taken = ime->active && !ime->private_field && !plain_field(ime->purpose) && engine_key(ime, &key);
     if (taken)
     {
         gui_repeat_key(&ime->repeat, &key, gui_now_ms());
@@ -422,6 +423,7 @@ static void method_activate(void* data, struct zwp_input_method_v2* method)
     struct ime* ime = data;
     ime->next_active = ime->activated = 1;
     ime->next_purpose = ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL;
+    ime->next_private = 0;
 }
 
 static void method_deactivate(void* data, struct zwp_input_method_v2* method)
@@ -448,8 +450,11 @@ static void method_text_change_cause(void* data, struct zwp_input_method_v2* met
 
 static void method_content_type(void* data, struct zwp_input_method_v2* method, uint32_t hint, uint32_t purpose)
 {
-    (void)method, (void)hint;
-    ((struct ime*)data)->next_purpose = purpose;
+    (void)method;
+    struct ime* ime = data;
+    ime->next_purpose = purpose;
+    ime->next_private =
+        !!(hint & (ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT | ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA));
 }
 
 static void method_done(void* data, struct zwp_input_method_v2* method)
@@ -457,7 +462,8 @@ static void method_done(void* data, struct zwp_input_method_v2* method)
     (void)method;
     struct ime* ime = data;
     ++ime->serial;
-    if (ime->activated || ime->active != ime->next_active)
+    if (ime->activated || ime->active != ime->next_active || ime->purpose != ime->next_purpose
+        || ime->private_field != ime->next_private)
     {
         /* Another field, or none: what was composed belongs to the last one. */
         if (ime->trace)
@@ -465,6 +471,7 @@ static void method_done(void* data, struct zwp_input_method_v2* method)
             gui_report("OK_IME ev=%u reset\n", ++ime->events);
         }
         ime_engine_reset(&ime->engine);
+        ime->engine.quote_open = ime->engine.double_quote_open = 0;
         gui_repeat_stop(&ime->repeat);
         ime->preedit_shown = 0;
         ime->redraw = 1;
@@ -477,6 +484,7 @@ static void method_done(void* data, struct zwp_input_method_v2* method)
     ime->activated = 0;
     ime->active = ime->next_active;
     ime->purpose = ime->next_purpose;
+    ime->private_field = ime->next_private;
 }
 
 static void method_unavailable(void* data, struct zwp_input_method_v2* method)

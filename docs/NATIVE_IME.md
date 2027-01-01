@@ -176,8 +176,17 @@ Ctrl+Space switches modes. An application command finishes outstanding
 letters before passing the shortcut. New fields keep the session mode
 and learned words. Spelling, selection and quote state belong to a field.
 A key proposal uses a private copy of mode, spelling, candidates and
-learning. The engine publishes its changes only on the matching context
+learning. The trial shares the live word list until the first mutation.
+The engine publishes its changes only on the matching context
 after dispatch. Rejection or retirement discards the pending effects.
+
+The [input shortcuts](USER_GUIDE.md#language-and-chinese-input) change
+session preferences across fields. Initials can abbreviate a syllable
+inside a spelling. The last incomplete syllable still offers completions
+when initials are disabled. Fuzzy matching allows one change per syllable
+between n/l, z/zh, c/ch, s/sh or final n/ng. Each change adds a cost.
+See [the ranking and data sources](DESKTOP_APPS.md#wlime-appsguiime)
+and [sentence measurements](qualification/PINYIN.md).
 
 Only the desktop engine opens candidate fonts. It creates KIND_CANDIDATE
 for the current field and waits for CONFIGURE. Use the resolved width
@@ -198,12 +207,12 @@ Only BUFFER_RELEASED frees a live buffer for reuse. Destroy a dismissed
 or replaced window immediately, even with a frame outstanding.
 
 The engine uses the same dictionary and learned word formats as
-[wlime](DESKTOP_APPS.md#wlime-appsguiime). A single child saves a snapshot
-to `$HOME/.config/okgui/pinyin-learned` while the parent continues to
-serve. The child closes service descriptors. A later edit stays dirty.
-The engine takes the exclusive `pinyin-learned.lock` before loading.
-A snapshot inherits that open, so a replacement encountering a surviving
-writer must retry startup. Each save owns a separate temporary file.
+[wlime](DESKTOP_APPS.md#wlime-appsguiime). The engine takes the exclusive
+`pinyin-learned.lock` before loading. One writer thread saves a snapshot
+to `$HOME/.config/okgui/pinyin-learned` while the engine continues to serve.
+Each save owns a separate temporary file. A later edit stays dirty.
+Clearing the words schedules an empty snapshot, even if the writer is
+still saving earlier choices. It leaves damaged files set aside intact.
 On exit wait for the writer and flush before releasing ownership and
 the window role. Damaged or oversized data moves to `pinyin-learned.bad`.
 Load failures disable persistence for that run. Failed snapshots mark

@@ -7,6 +7,7 @@ tests/desktop/run_host_tests.py and the guest gate scripts/test_desktop_apps.py.
 import hashlib
 import io
 import json
+import os
 import re
 import runpy
 from pathlib import Path
@@ -64,6 +65,8 @@ class FontSetTests(unittest.TestCase):
         self.assertEqual(pages["guide-en.txt"].splitlines()[0], "Desktop quick guide")
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
+        self.assertIn("Clock", pages["guide-en.txt"])
+        self.assertIn("时钟", pages["guide-zh.txt"])
         self.assertIn("Disks", pages["guide-en.txt"])
         self.assertIn("磁盘", pages["guide-zh.txt"])
         self.assertIn("Trash", pages["guide-en.txt"])
@@ -84,8 +87,10 @@ class FontSetTests(unittest.TestCase):
                              "Ctrl+Shift+T", "Ctrl+Shift+Y", "Super+P", "Super+L", "Super+D", "Shift+F10",
                              "Ctrl+Z", "Shift+F8", "F9", "Alt+Home", "Ctrl+1", "Ctrl+2", "ZIP"):
                 self.assertIn(shortcut, page.replace("\n", ""))
-            self.assertEqual(re.findall(r"^(\d+) / ", page, re.M), [str(n) for n in range(1, 15)])
+            self.assertEqual(re.findall(r"^(\d+) / ", page, re.M), [str(n) for n in range(1, 19)])
             self.assertIn("admin pkg -r http://HOST/PATH update", page)
+            for key in ("Ctrl+F", "F3", "Esc", "Ctrl+Q"):
+                self.assertIn(key, page.split("1 / ")[0])
         shortcuts = r"Ctrl\+(?:Shift\+)?[A-Za-z]+|Page (?:Up|Down)|Backspace|Space|\bF[257]\b"
         for row in build_desktop.GUIDE_ZH.read_text(encoding="utf-8").splitlines():
             english, chinese = row.split("\t")
@@ -121,6 +126,10 @@ class FontSetTests(unittest.TestCase):
     def test_code_point_sets(self):
         sets = build_desktop.codepoint_sets()
         latin, cjk = sets["noto-sans"], sets["noto-sans-mono-cjk"]
+        self.assertTrue(set(map(ord, "ΩЖёά\u0301")) <= set(latin))
+        self.assertTrue(set(map(ord, "한ㄱかなカナ╬✓↔")) <= set(cjk))
+        self.assertFalse(set(range(0xAC00, 0xD7A4)) & set(cjk))
+        self.assertTrue({"ljmo", "vjmo", "tjmo"} <= set(build_desktop.FONT_FEATURES["noto-sans-mono-cjk"].split(",")))
         self.assertEqual(len(build_desktop.gb2312_hanzi()), 6763)
         self.assertEqual(len(set(cjk)), len(cjk))
         self.assertTrue({ord("A"), 0xE9, 0x2014} <= set(latin))
@@ -235,7 +244,7 @@ class BackendTests(unittest.TestCase):
             links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
             for name in ("wlfiles", "reference", "files_client_tests"):
                 for path in ("apps/gui/files/operations.c", "apps/gui/files/view.c", "lib/archive/archive.c",
-                             "lib/image/inflate.c", "lib/image/image.c"):
+                             "lib/image/inflate.c", "lib/image/image.c", "lib/media/probe.c"):
                     self.assertEqual(links[name].count(ROOT / path), 1)
             self.assertIn(ROOT / "lib/archive/archive.c", links["archive_tests"])
             self.assertIn(ROOT / "apps/gui/files/operations.c", links["files_operations_tests"])
@@ -335,6 +344,15 @@ class BackendTests(unittest.TestCase):
                          "apps/gui/desktop/inbox.h", "apps/gui/desktop/notification_service.h",
                          "apps/gui/taskmgr/history.h", "apps/gui/taskmgr/services.h",
                          "apps/gui/installer/flow.c", "apps/gui/about/main.c", "lib/gui/appkit.c"):
+                self.assertEqual(sources[path], build_desktop.wl.digest(ROOT / path))
+
+    def test_clock_inputs(self):
+        for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
+            self.assertIn("wlclock", programs)
+            sources = build_desktop.source_hashes(native)
+            for name in ("clock/main.c", "clock/clock.c", "clock/clock.h", "clock/schedule.h",
+                         "calendar.h", "entries/clock.desktop"):
+                path = "apps/gui/" + name
                 self.assertEqual(sources[path], build_desktop.wl.digest(ROOT / path))
 
     def test_calculator_inputs(self):
@@ -479,15 +497,17 @@ class AdmissionTests(unittest.TestCase):
                 out = build / "out"
                 (out / "bin").mkdir(parents=True)
                 files = {}
-                names = ["wlshot", "wlpkg", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
+                names = ["wlshot", "wlpkg", "wlmusic", "wlclock", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
                 entry = build_desktop.ENTRIES / "screenshot.desktop"
                 sources = {f"apps/gui/entries/{name}.desktop": build_desktop.wl.digest(build_desktop.ENTRIES / f"{name}.desktop")
-                           for name in ("pkg", "screenshot")}
+                           for name in ("pkg", "screenshot", "music", "clock")}
                 builds = {"compositor": None, "desktop": {"programs": names, "files": files, "sources": sources}}
                 with self.assertRaisesRegex(SystemExit, "launcher: .*pkg.desktop"):
                     stage_rootfs.stage_desktop(out, args, builds)
                 for name, data in (("stage/bin/wlshot", b"\x7fELF\x01\x01\x01\x03\x00"),
                                    ("stage/bin/wlpkg", b"\x7fELF\x01\x01\x01\x03\x00"),
+                                   ("stage/share/applications/music.desktop", (build_desktop.ENTRIES / "music.desktop").read_bytes()),
+                                   ("stage/share/applications/clock.desktop", (build_desktop.ENTRIES / "clock.desktop").read_bytes()),
                                    ("stage/share/applications/pkg.desktop", (build_desktop.ENTRIES / "pkg.desktop").read_bytes()),
                                    ("stage/share/applications/screenshot.desktop",
                                     entry.read_bytes())):
@@ -507,6 +527,8 @@ class AdmissionTests(unittest.TestCase):
                     stage_rootfs.stage_desktop(out, args, builds)
                 self.assertIn("EXEC=/bin/wlpkg", (out / "usr/share/applications/pkg.desktop").read_text())
                 self.assertEqual((out / "bin/wlpkg").stat().st_mode & 0o777, 0o755)
+                self.assertIn("EXEC=/bin/wlmusic", (out / "usr/share/applications/music.desktop").read_text())
+                self.assertIn("EXEC=/bin/wlclock", (out / "usr/share/applications/clock.desktop").read_text())
                 self.assertIn("EXEC=/bin/wlshot", (out / "usr/share/applications/screenshot.desktop").read_text())
                 for name in names:
                     self.assertEqual((out / "bin" / name).stat().st_mode & 0o777, 0o755)
@@ -738,6 +760,31 @@ class ReadTests(unittest.TestCase):
                        "-Wl,--wrap=opendir,--wrap=readdir,--wrap=dirfd,--wrap=closedir,"
                        "--wrap=fstatat,--wrap=open,--wrap=read,--wrap=close")
 
+    @unittest.skipUnless(shutil.which("tic") and shutil.which("tput"), "needs ncurses tools")
+    def test_terminal_entry(self):
+        # Check the bytes programs obtain after tic expansion, including zero-based arguments.
+        capabilities = {
+            ("cup", 1, 2): b"\033[2;3H", ("csr", 1, 2): b"\033[2;3r", ("cbt",): b"\033[Z",
+            ("smacs",): b"\033(0", ("sgr0",): b"\033(B\033[m", ("setaf", 255): b"\033[38;5;255m",
+            ("setrgbb", 1, 2, 3): b"\033[48;2;1;2;3m", ("Smulx", 3): b"\033[4:3m",
+            ("smcup",): b"\033[?1049h", ("rmcup",): b"\033[?1049l", ("smkx",): b"\033[?1h",
+            ("kcuu1",): b"\033OA", ("u7",): b"\033[6n", ("Ss", 5): b"\033[5 q",
+            ("XM", 1): b"\033[?1006;1000h", ("XM", 0): b"\033[?1006;1000l",
+            ("focus", 1): b"\033[?1004h", ("Sync", 0): b"\033[?2026l", ("BE",): b"\033[?2004h",
+            ("PS",): b"\033[200~", ("PE",): b"\033[201~", ("tsl",): b"\033]2;", ("fsl",): b"\007",
+        }
+        with tempfile.TemporaryDirectory() as info:
+            subprocess.run(["tic", "-x", "-o", info, ROOT / "apps/gui/terminal/wlterm.terminfo"], check=True)
+            for args, expected in capabilities.items():
+                with self.subTest(args=args):
+                    result = subprocess.check_output(["tput", "-T", "wlterm-256color", *map(str, args)],
+                                                     env=dict(os.environ, TERMINFO=info))
+                    self.assertEqual(result, expected)
+
+    def test_terminal_spec(self):
+        self.run_model("tests/desktop/terminal_spec.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
+                       "lib/gui/utf8.c", "lib/gui/edit.c")
+
     def test_terminal_stream(self):
         self.run_model("tests/desktop/terminal_stream.c", "apps/gui/terminal/vt.c", "lib/gui/utf8.c")
 
@@ -771,6 +818,10 @@ class MarkerTests(unittest.TestCase):
         text = TERMINAL.replace("OK_TERM frame=1", f"OK_TERM find={bar}\nOK_TERM frame=1")
         script, _ = ds.terminal_script(text)
         self.assertEqual(script[2:4], [f"find {bar}", "frame 1 2 0 0000abcd 1 -"])
+
+    def test_terminal_blink(self):
+        script, _ = ds.terminal_script(TERMINAL.replace("0000abcd\n", "0000abcd warning=0 blink=off\n"))
+        self.assertIn("frame 1 2 0 0000abcd 1 blink=off -", script)
 
     def test_terminal_warning(self):
         script, _ = ds.terminal_script(TERMINAL.replace("0000abcd\n", "0000abcd warning=2\n"))
@@ -930,6 +981,7 @@ class RegistryTests(unittest.TestCase):
                          "viewer",
                          "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
         self.assertEqual(next(e for e in entries if e[0] == "pkg")[4:], ["软件包管理器", "Package Manager"])
+        self.assertEqual(next(e for e in entries if e[0] == "clock")[4:], ["时钟", "Clock"])
         self.assertEqual(next(e for e in entries if e[0] == "calc")[4:], ["计算器", "Calculator"])
         kinds = {entry[0]: entry[1] for entry in entries}
         self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})
@@ -939,11 +991,11 @@ class RegistryTests(unittest.TestCase):
                          {"kernel", "okgui", "toolchain", "native", "linux"})
         self.assertEqual({i for i, k in kinds.items() if k == "reserved"}, {"maliang"})
         # An app either has a fun name in both languages or is plain only (the name fields repeat the plain
-        # ones); the desktop and Disks are plain-only.
+        # ones); the desktop, Disks, Clock and Music are plain-only.
         apps = [entry for entry in entries if entry[1] == "app"]
         for entry in apps:
             self.assertEqual(entry[2] == entry[4], entry[3] == entry[5], entry[0])
-        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop", "disks"})
+        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop", "disks", "clock", "music"})
         self.assertEqual(kinds.get("desktop"), "app")
         self.assertEqual(next(e for e in entries if e[0] == "desktop")[2:], ["桌面", "Desktop", "桌面", "Desktop"])
         cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
@@ -957,7 +1009,7 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual({ord(c) for c in field if ord(c) >= 0x2E80} - cjk, set(), field)
         naming = (ROOT / "docs/NAMING.md").read_text(encoding="utf-8")
         for entry in entries:
-            if entry[0] in ("desktop", "disks"):
+            if entry[0] in ("desktop", "disks", "clock", "music"):
                 self.assertIn(f"| {entry[0]} | app | {entry[4]} / {entry[5]} | none (plain only) |", naming)
                 continue
             if entry[1] == "app":
@@ -1011,7 +1063,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_files_readers(self):
         text = "OK_FILES ready window=560x420 font=15 path=2f language=1 title=46\n"
-        for reader, error, result in (("logs", 0, -5), ("view", 0, -1), ("open", 0, 0), ("logs", 12, 12)):
+        for reader, error, result in (("logs", 0, -5), ("play", 0, -6), ("view", 0, -1), ("open", 0, 0), ("logs", 12, 12)):
             script, summary = ds.app_script(text + f"OK_FILES io={reader} path=2f61 to=- result={error}\n", "OK_FILES")
             self.assertEqual(script[-1], f"op {result}")
             self.assertEqual(summary["io"][0]["result"], error)

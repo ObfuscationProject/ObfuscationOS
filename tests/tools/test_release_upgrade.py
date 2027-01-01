@@ -34,6 +34,10 @@ def image(folder, name, version):
     file(root, "etc/hosts", version.encode())
     file(root, "etc/accounts.db", b"OKACCOUNTS 1\nstate unconfigured\n", 0o600)
     (root / "rescue").mkdir()
+    if version == upgrade.NEW:
+        # New releases hold their mount points, an imported disk gets them from the kernel.
+        (root / "sys").mkdir()
+        (root / "proc").mkdir()
     if version == upgrade.OLD:
         file(root, "usr/share/gone/item", b"obsolete")
         file(root, "etc/obsolete", b"remove")

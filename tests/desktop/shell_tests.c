@@ -301,12 +301,13 @@ static void test_entries(const char* directory)
     }
     int skipped, count = dk_entries_load(directory, all, DK_MAX_ENTRIES, &skipped, NULL);
     CHECK(count >= 7 && skipped == 0 && !strcmp(all[0].id, "terminal"));
-    int screenshot = 0, calculators = 0, viewers = 0, packages = 0;
+    int screenshot = 0, calculators = 0, clocks = 0, viewers = 0, packages = 0;
     for (int index = 0; index < count; ++index)
     {
         screenshot += !strcmp(all[index].id, "screenshot") && !strcmp(all[index].exec, "/bin/wlshot");
         packages += !strcmp(all[index].id, "pkg") && !strcmp(all[index].exec, "/bin/wlpkg")
                     && !strcmp(all[index].name_key, "pkg") && !strcmp(all[index].icon, "pkg");
+        clocks += !strcmp(all[index].id, "clock") && !strcmp(all[index].exec, "/bin/wlclock");
         calculators += !strcmp(all[index].id, "calc") && !strcmp(all[index].exec, "/bin/wlcalc");
         viewers += !strcmp(all[index].id, "viewer") && !strncmp(all[index].exec, "/bin/wlviewer ", 14);
         CHECK(gui_icon_find(all[index].icon) >= 0);
@@ -315,6 +316,7 @@ static void test_entries(const char* directory)
     }
     CHECK(screenshot == 1);
     CHECK(calculators == 1);
+    CHECK(clocks == 1);
     CHECK(viewers == 1);
     CHECK(packages == 1);
 }

@@ -1,0 +1,7 @@
+ID=paper-mines
+EXEC=/usr/pkg/bin/paper-mines
+NAME_EN=Mines
+NAME_ZH=扫雷
+ORDER=110
+APP_ID=org.example.mines
+ICON=app

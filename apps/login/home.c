@@ -169,6 +169,31 @@ int ok_login_home_confirm_absent(const struct ok_user* user)
     return home_absent(user, 1);
 }
 
+int ok_login_home_discard(const struct ok_user* user)
+{
+    struct home_parent parent;
+    struct stat st;
+    if (!user || principal(user->name, user->uid, user->gid) || open_parent(&parent))
+    {
+        return -1;
+    }
+    int result = fstatat(parent.homes, user->name, &st, AT_SYMLINK_NOFOLLOW);
+    if (!result)
+    {
+        /* The parent is protected and the name was absent before this ADD.
+         * Never follow a link, recurse or discard an unexpected owner. */
+        char path[sizeof("/home/") + OK_ACCOUNT_NAME_MAX] = "/home/";
+        memcpy(path + sizeof("/home/") - 1, user->name, strlen(user->name) + 1);
+        result = !S_ISDIR(st.st_mode) || (st.st_mode & 07777) != 0700
+                 || !((!st.st_uid && !st.st_gid) || (st.st_uid == user->uid && st.st_gid == user->gid)) || rmdir(path);
+    }
+    else if (errno == ENOENT)
+    {
+        result = 0;
+    }
+    return close_parent(&parent, result ? -1 : ok_sync_persistent(parent.homes));
+}
+
 int ok_login_home_prepare(const struct ok_user* user)
 {
     struct home_parent parent;

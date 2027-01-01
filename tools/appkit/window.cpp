@@ -20,5 +20,13 @@ int main(int argc, char** argv)
     {
         return puts(greeting.text()) < 0 || !*greeting.text();
     }
+    if (argc == 2 && !strcmp(argv[1], "--window-test"))
+    {
+        if (appkit_run_message("org.example.APP_NAME", title.text(), greeting.text(), 1))
+        {
+            return 1;
+        }
+        return puts("Greeting frame presented") < 0;
+    }
     return appkit_show("org.example.APP_NAME", title.text(), greeting.text());
 }

@@ -27,18 +27,62 @@ type nul <disk.img || goto images
 if "%~1"=="-snapshot" goto display
 type nul >>disk.img || goto writable
 :display
+rem SHIFT scans the arguments but preserves the full command line for QEMU.
+set "smp="
+:scan
+if "%~1"=="" goto backend
+if "%~1"=="-smp" goto processors
+if "%~1"=="--smp" goto processors
+shift
+goto scan
+:processors
+if "@SMP@"=="no" goto single
+if defined smp goto badcount
+set "smp=1"
+shift
+for %%N in (1 2 4) do if "%~1"=="%%N" goto counted
+:badcount
+echo Specify -smp once with 1, 2 or 4 processors. 1>&2
+goto done
+:single
+echo @ARCH@ runs with one processor only. 1>&2
+goto done
+:counted
+shift
+goto scan
+:backend
 set "display="
 "%QEMU%" -display help >"%probe%\display" 2>&1
 for /f "usebackq" %%D in ("%probe%\display") do for %%B in (gtk sdl cocoa) do if "%%D"=="%%B" set "display=%%B"
 if not defined display goto graphical
+set "sound="
+"%QEMU%" -device help >"%probe%\devices" 2>&1
+findstr /l /c:"@SOUND_DEVICE@" "%probe%\devices" >nul || goto network
+set "driver=none"
+"%QEMU%" -audiodev help >"%probe%\audio" 2>&1
+>"%probe%\quit" echo quit
+for %%D in (dsound sdl) do (
+    findstr /x /l /c:"%%D" "%probe%\audio" >nul && (
+        "%QEMU%" -machine none -nodefaults -display none -S -monitor stdio -audiodev %%D,id=a0 <"%probe%\quit" >nul 2>&1
+        if not errorlevel 1 (
+            set "driver=%%D"
+            goto sound
+        )
+    )
+)
+:sound
+set "sound=@SOUND@"
+:network
+if "%OK_OFFLINE%"=="1" goto offline
 "%QEMU%" -netdev help >"%probe%\netdev" 2>&1
 for /f "usebackq" %%B in ("%probe%\netdev") do if "%%B"=="user" goto online
-echo This QEMU has no user networking. Starting offline. 1>&2
-"%QEMU%" -display %display% @OFFLINE@ %*
+:offline
+echo Starting offline. 1>&2
+"%QEMU%" -display %display% @OFFLINE@ %sound% %*
 set "rc=%errorlevel%"
 goto done
 :online
-"%QEMU%" -display %display% @ONLINE@ %*
+"%QEMU%" -display %display% @ONLINE@ @ONLINE_SOUND@%*
 set "rc=%errorlevel%"
 goto done
 :missing

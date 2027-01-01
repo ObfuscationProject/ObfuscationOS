@@ -70,7 +70,7 @@ FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
 COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
-                   "wlshot", "wlcalc", "wlabout", "wlviewer", "wlpkg", "wldisks", "diskctl", "disk-worker", "admin", "passwd", "wlinstall")
+                   "wlshot", "wlcalc", "wlclock", "wlabout", "wlviewer", "wlmusic", "wlpkg", "wldisks", "diskctl", "disk-worker", "admin", "passwd", "wlinstall")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
 AUDIO = ROOT / "lib/audio"
 AUDIO_CLIENT = [AUDIO / "client.c"]
@@ -82,14 +82,14 @@ REPAINT_WRAPS = ("open", "opendir", "unlink", "rmdir", "mkdir", "rename", "kill"
                  "time", "gui_font_data_load", "sc_start", "sc_read", "sc_stop")
 # Layout features kept in the CJK subset: composition and positioning only
 # (no vertical, localized or alternate forms).
-FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
+FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk,ljmo,vjmo,tjmo"}
 FONT_FILES = {"noto-sans": "NotoSans-Regular-subset.ttf", "noto-sans-mono-cjk": "NotoSansMonoCJKsc-subset.otf"}
 
 HARFBUZZ = ["src/harfbuzz.cc"]
 HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
 GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "text.c", "keymap.c", "widget.c", "report.c",
                                              "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
-                                             "secret.c", "repeat.c", "preedit.c", "find.c")]
+                                             "secret.c", "repeat.c", "preedit.c", "find.c", "encoding.c")]
 APPKIT = [ROOT / "lib/gui" / name for name in ("appkit.c", "kit_files.c", "kit_loop.c")]
 DISKS = ROOT / "apps/disks"
 DISKS_GUI = ROOT / "apps/gui/disks"
@@ -110,6 +110,12 @@ TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
 EDITOR_CORE = [ROOT / "apps/gui/editor" / name for name in ("editor.c", "syntax.c")]
 EDITOR_MAIN = ROOT / "apps/gui/editor/main.c"
+MEDIA_PROBE = ROOT / "lib/media/probe.c"
+MEDIA = [ROOT / "lib/media" / name for name in ("media.c", "resample.c", "tags.c", "wave.c", "flac.c", "mp3.c", "vorbis.c")]
+MUSIC_CORE = [ROOT / "apps/gui/music" / name for name in ("music.c", "queue.c", "player.c")]
+MUSIC_MAIN = ROOT / "apps/gui/music/main.c"
+MUSIC_TEST = ROOT / "tests/desktop/music_tests.c"
+MEDIA_TEST = ROOT / "tests/desktop/media_tests.c"
 IMAGE_PROBE = ROOT / "lib/image/probe.c"
 IMAGE = [ROOT / "lib/image" / name for name in ("image.c", "inflate.c", "png.c", "jpeg.c", "gif.c")]
 VIEWER_CORE = [ROOT / "apps/gui/viewer/viewer.c"]
@@ -132,6 +138,9 @@ PASSWD_HEADERS = [ROOT / "apps/passwd/client.h", ROOT / "apps/login/password.h"]
 PREFS_CORE = [ROOT / "apps/gui/settings/prefs.c"]
 PREFS_MAIN = ROOT / "apps/gui/settings/wlsettings.c"
 TASKS_CORE = [ROOT / "apps/gui/taskmgr/tasks.c"]
+CLOCK_CORE = [ROOT / "apps/gui/clock/clock.c"]
+CLOCK_MAIN = ROOT / "apps/gui/clock/main.c"
+CLOCK_TEST = ROOT / "tests/desktop/clock_tests.c"
 CALC_CORE = [ROOT / "apps/gui/calc" / name for name in ("decimal.c", "evaluate.c", "calc.c")]
 PKG_CORE = [ROOT / "apps/gui/packages/view.c"]
 PKG_CLIENT = ROOT / "apps/gui/packages/client.c"
@@ -160,14 +169,15 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [*startup_flags.INPUTS, ROOT / "apps/gui/media.h", ROOT / "apps/gui/desktop/media_actions.h", ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
+HEADERS = [*startup_flags.INPUTS, ROOT / "lib/gui/grapheme_data.h", ROOT / "lib/gui/pictograms.h", ROOT / "apps/gui/media.h", ROOT / "apps/gui/desktop/media_actions.h", ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
            ROOT / "lib/gui/kit_internal.h", ROOT / "apps/about/content.h",
+           ROOT / "apps/gui/clock/clock.h", ROOT / "apps/gui/clock/schedule.h", ROOT / "apps/gui/calendar.h",
            ROOT / "apps/time/zone.h", ROOT / "apps/time/zone_read.h", ROOT / "apps/gui/local_clock.h", ROOT / "lib/gui/seat_options.h", ROOT / "lib/gui/notify.h", ROOT / "apps/gui/control.h",
            ROOT / "apps/gui/desktop/inbox.h", ROOT / "apps/gui/desktop/notification_service.h",
            ROOT / "apps/gui/settings/pages.h", ROOT / "apps/gui/settings/system.h",
            ROOT / "apps/gui/taskmgr/history.h", ROOT / "apps/gui/taskmgr/services.h",
            ROOT / "apps/init/native_control_protocol.h", ROOT / "lib/gui/shortcuts.h", ROOT / "lib/gui/access.h", ROOT / "lib/gui/recent.h",
-           ROOT / "apps/gui/editor/syntax.h", ROOT / "apps/gui/terminal/widths.h", ROOT / "ports/utf8proc/LICENSE.md",
+           ROOT / "lib/gui/encoding.h", ROOT / "apps/gui/editor/syntax.h", ROOT / "apps/gui/terminal/widths.h", ROOT / "ports/utf8proc/LICENSE.md",
            ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/files/view.h", ROOT / "apps/gui/files/operations.h", ROOT / "lib/archive/archive.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
@@ -178,7 +188,8 @@ HEADERS = [*startup_flags.INPUTS, ROOT / "apps/gui/media.h", ROOT / "apps/gui/de
            ROOT / "apps/gui/desktop/programs.h",
            ROOT / "apps/gui/session/shot.h", ROOT / "lib/image/png_encode.h",
            ROOT / "apps/gui/screenshot/shot.h", ROOT / "apps/gui/screenshot/shortcut.h",
-           ROOT / "apps/gui/viewer/viewer.h",
+           ROOT / "apps/gui/viewer/viewer.h", ROOT / "apps/gui/music/music.h",
+           *[ROOT / "lib/media" / name for name in ("media.h", "internal.h", "layer3.h")],
            *[ROOT / "lib/image" / name for name in ("image.h", "internal.h", "inflate.h")],
            *[ROOT / "apps/gui/ime" / name for name in ("dict.h", "learn.h", "engine.h", "panel.h", "store.h", "indicator.h")]]
 CXX_SHIM = ROOT / "tools/desktop/cxx"
@@ -219,17 +230,46 @@ def gb2312_hanzi() -> list[int]:
     return result
 
 
+def gb18030_tables(generated: Path) -> None:
+    """Map BMP scalars to dense indices. Supplementary scalars use a single linear range."""
+    decode = [0] * (39420 + 126 * 190)
+    encode = [0] * 65536
+    for scalar in range(128, 65536):
+        if 0xd800 <= scalar <= 0xdfff:
+            continue
+        raw = chr(scalar).encode("gb18030")
+        if len(raw) == 2:
+            a, b = raw
+            index = 39420 + (a - 129) * 190 + b - 64 - (b > 127)
+        else:
+            a, b, c, d = raw
+            index = ((a - 129) * 10 + b - 48) * 1260 + (c - 129) * 10 + d - 48
+        if decode[index]:
+            raise ValueError("Non-invertible GB18030 codec")
+        encode[scalar], decode[index] = index, scalar
+    generated.mkdir(parents=True, exist_ok=True)
+    with (generated / "gb18030.h").open("w", encoding="ascii") as out:
+        out.write("#include <stdint.h>\n")
+        for name, table in (("gb_decode", decode), ("gb_encode", encode)):
+            out.write(f"static const uint16_t {name}[] = {{\n")
+            for i in range(0, len(table), 16):
+                out.write(",".join(map(str, table[i:i + 16])) + ",\n")
+            out.write("};\n")
+
+
 def codepoint_sets() -> dict[str, list[int]]:
     latin = ranges((0x20, 0x7E), (0xA0, 0x17F), (0x2010, 0x2027), (0x2030, 0x203A), (0x20AC, 0x20AC),
                    (0x2122, 0x2122), (0x2190, 0x2193), (0x2212, 0x2212))
     # Every character of the display-name registry is covered too.
     registry = [ord(c) for c in NAMES.read_text(encoding="utf-8") if ord(c) >= 0x2E80]
-    # The terminal paints DEC scan lines and control pictures absent from the face.
-    graphics = [ord(c) for c in "≤≥π≠"]
-    cjk = sorted(set(latin + graphics + ranges((0x2500, 0x259F), (0x25A0, 0x25FF), (0x3000, 0x303F),
-                                               (0x3040, 0x309F), (0x30A0, 0x30FF), (0xFF00, 0xFFEF))
+    # HarfBuzz can decompose every modern Hangul syllable when the font has
+    # conjoining jamo and the three positional features in FONT_FEATURES.
+    common = ranges((0x300, 0x52F), (0x1E00, 0x1FFF), (0x2000, 0x27BF))
+    ui = sorted(set(latin + common))
+    cjk = sorted(set(ui + ranges((0x1100, 0x11FF), (0x3000, 0x30FF), (0x3130, 0x318F),
+                                 (0x31F0, 0x31FF), (0xFF00, 0xFFEF))
                      + gb2312_hanzi() + registry))
-    return {"noto-sans": latin, "noto-sans-mono-cjk": cjk}
+    return {"noto-sans": ui, "noto-sans-mono-cjk": cjk}
 
 
 def descriptors() -> dict[str, dict]:
@@ -313,6 +353,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     libraries["libharfbuzz.a"] = builder.archive("libharfbuzz.a", builder.objects(
         "harfbuzz", [harfbuzz / s for s in HARFBUZZ], HB_CXXFLAGS + cxx_includes + hbinc))
     gui_flags = APP_CFLAGS + ftinc + hbinc + winc + ["-I" + str(ROOT / "lib/gui")]
+    gb18030_tables(generated)
     core = builder.objects("okgui", GUI, gui_flags + (["-DOK_GUI_NATIVE"] if sdk else []))
     audio = builder.objects("audio-client", AUDIO_CLIENT, gui_flags)
     core = core + audio
@@ -328,7 +369,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                                                   generated / "virtual-keyboard-unstable-v1-protocol.c"],
                                  gui_flags)
     app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "taskmgr", "session",
-                                                                         "calc", "viewer",
+                                                                         "calc", "clock", "viewer", "music",
                                                                          "greeter", "desktop", "ime")]
     terminal_core = builder.objects("terminal-core", TERMINAL_CORE, app_flags)
     editor_core = builder.objects("editor-core", EDITOR_CORE, app_flags)
@@ -343,7 +384,11 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     viewer_model = builder.objects("viewer-core", VIEWER_CORE, app_flags)
     viewer_core = viewer_model + probe + image
     viewer = builder.objects("viewer", [VIEWER_MAIN], app_flags)
-    files_core = builder.objects("files-core", FILES_CORE, app_flags) + probe + image
+    media_probe = builder.objects("media-probe", [MEDIA_PROBE], app_flags)
+    media = builder.objects("media", MEDIA, app_flags) + media_probe + image + probe
+    music_core = builder.objects("music-core", MUSIC_CORE, app_flags) + media
+    music = builder.objects("music", [MUSIC_MAIN], app_flags)
+    files_core = builder.objects("files-core", FILES_CORE, app_flags) + probe + image + media_probe
     logs_core = builder.objects("logs-core", LOGS_CORE, app_flags)
     files = builder.objects("files", [FILES_MAIN], app_flags)
     logs = builder.objects("logs", [LOGS_MAIN], app_flags)
@@ -353,6 +398,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     passwd = builder.objects("passwd", [PASSWD_MAIN], app_flags)
     prefs_core = builder.objects("prefs-core", PREFS_CORE, app_flags) + password_client
     prefs = builder.objects("prefs", [PREFS_MAIN], app_flags)
+    clock_core = builder.objects("clock-core", CLOCK_CORE, app_flags)
+    clock = builder.objects("clock", [CLOCK_MAIN], app_flags)
     calc_core = builder.objects("calc-core", CALC_CORE, app_flags)
     pkg_core = builder.objects("pkg-core", PKG_CORE, app_flags)
     pkg_client = builder.objects("pkg-client", [PKG_CLIENT], app_flags) + [password_client[1]]
@@ -389,8 +436,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wledit": builder.link("wledit", editor + editor_core, toolkit, system),
         "wlfiles": builder.link("wlfiles", files + files_core, toolkit, system),
         "wlshot": builder.link("wlshot", shot + shot_core, toolkit, system),
+        "wlmusic": builder.link("wlmusic", music + music_core, toolkit, system),
         "wlviewer": builder.link("wlviewer", viewer + viewer_core, toolkit, system),
-        "wllogs": builder.link("wllogs", logs + logs_core, toolkit, system),
+        "wllogs": builder.link("wllogs", logs + logs_core + password_client, toolkit, system),
         "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
     }
     programs.update({
@@ -399,6 +447,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "disk-worker": builder.link("disk-worker", disk_worker + disk_client, [], []),
         "wlpkg": builder.link("wlpkg", pkg, toolkit, system),
         "wlabout": builder.link("wlabout", about, toolkit, system),
+        "wlclock": builder.link("wlclock", clock + clock_core, toolkit, system),
         "wlcalc": builder.link("wlcalc", calc + calc_core, toolkit, system),
         "wltasks": builder.link("wltasks", tasks + tasks_core, toolkit, system),
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
@@ -436,6 +485,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         programs["appkit_tests"] = builder.link("appkit_tests", kit_tests, toolkit, [*system, "-pthread"])
         pixels = builder.objects("appkit-pixels", [ROOT / "tests/desktop/appkit_pixels.c"], app_flags)
         programs["appkit_pixels"] = builder.link("appkit_pixels", pixels + calc_core + prefs_core, toolkit, system)
+        clock_tests = builder.objects("clock-tests", [CLOCK_TEST], app_flags)
+        programs["clock_tests"] = builder.link("clock_tests", clock_tests + clock_core, toolkit, system)
         calc_tests = builder.objects("calc-tests", [CALC_TEST], app_flags)
         programs["calc_tests"] = builder.link("calc_tests", calc_tests + calc_core + core, headless, system)
         pkg_tests = builder.objects("pkg-tests", [PKG_TEST], app_flags)
@@ -469,16 +520,21 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         programs["archive_tests"] = builder.link("archive_tests", codecs, [], system)
         operations = builder.objects("files-operations", [ROOT / "tests/desktop/files_operations_tests.c",
                                                           ROOT / "apps/gui/files/operations.c"], app_flags)
-        programs["files_operations_tests"] = builder.link("files_operations_tests", operations + codecs[1:], [],
+        programs["files_operations_tests"] = builder.link("files_operations_tests", operations + codecs[1:], toolkit,
             [*system, "-Wl,--wrap=syscall,--wrap=fsync,--wrap=statvfs,--wrap=write,--wrap=geteuid,--wrap=unlinkat,--wrap=fchown"])
         viewer_test = builder.objects("viewer-tests", [ROOT / "tests/desktop/viewer_tests.c"], app_flags)
         programs["viewer_tests"] = builder.link("viewer_tests", viewer_test + viewer_core, toolkit, system)
+        music_test = builder.objects("music-tests", [MUSIC_TEST], app_flags)
+        programs["music_tests"] = builder.link("music_tests", music_test + music_core + core, headless,
+                                               [*system, "-Wl,--wrap=audio_open,--wrap=audio_write,--wrap=audio_drop,--wrap=audio_drain"])
+        media_test = builder.objects("media-tests", [MEDIA_TEST], app_flags)
+        programs["media_tests"] = builder.link("media_tests", media_test + media, [], system)
         image_test = builder.objects("image-tests", [ROOT / "tests/desktop/image_tests.c"], app_flags)
         programs["image_tests"] = builder.link("image_tests", image_test + image + probe, [], system)
         task_test = builder.objects("task-client", [ROOT / "tests/desktop/task_client_tests.c"], app_flags)
         programs["task_client_tests"] = builder.link("task_client_tests", task_test + tasks_core + password_client, toolkit, system)
         log_test = builder.objects("log-client", [ROOT / "tests/desktop/logs_client_tests.c"], app_flags)
-        programs["logs_client_tests"] = builder.link("logs_client_tests", log_test + logs_core, toolkit, system)
+        programs["logs_client_tests"] = builder.link("logs_client_tests", log_test + logs_core + password_client, toolkit, system)
         shell_test = builder.objects("desktop-client", [ROOT / "tests/desktop/desktop_client_tests.c"], app_flags)
         programs["desktop_client_tests"] = builder.link(
             "desktop_client_tests", shell_test + shell_core + desktop[1:], toolkit, system)
@@ -498,10 +554,10 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         for name, objects in (("wldisks", disk_gui + media + kit), ("wlterm", terminal + terminal_core), ("wledit", editor + editor_core),
                               ("wlshot", shot + shot_core), ("wlabout", about + kit + image + probe),
                               ("wlinstall", installer),
-                              ("wlfiles", files + files_core), ("wllogs", logs + logs_core),
-                              ("wlviewer", viewer + viewer_core),
+                              ("wlfiles", files + files_core), ("wllogs", logs + logs_core + password_client),
+                              ("wlviewer", viewer + viewer_core), ("wlmusic", music + music_core),
                               ("wlsettings", prefs + prefs_core), ("wltasks", tasks + tasks_core),
-                              ("wlcalc", calc + calc_core), ("wlpkg", pkg),
+                              ("wlcalc", calc + calc_core), ("wlclock", clock + clock_core), ("wlpkg", pkg),
                               ("wlgreeter", greeter + greeter_core), ("wldesktop", desktop + shell_core)):
             extra = ["-Wl,--wrap=geteuid,--wrap=lstat,--wrap=connect"] if name == "wlinstall" else []
             programs[f"repaint_{name}"] = builder.link(f"repaint_{name}", driver + objects + core, headless,
@@ -536,11 +592,13 @@ def launcher_files() -> list[Path]:
     entries = [
         "about",
         "calc",
+        "clock",
         "disks",
         "editor",
         "files",
         "help",
         "logs",
+        "music",
         "pkg",
         "screenshot",
         "settings",
@@ -561,12 +619,12 @@ def source_hashes(native: bool = False, stage_pin=None) -> dict:
                  *[path for sources in AUDIO_PROGRAMS.values() for path in sources],
                  *[ROOT / "apps/audiod" / name for name in ("mixer.h", "output.h", "store.h")],
                  *PKG_CORE, PKG_MAIN, PKG_CLIENT, *SHOT_CORE, SHOT_MAIN,
-                 *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE,
+                 *MUSIC_CORE, MUSIC_MAIN, MEDIA_PROBE, *MEDIA, *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE,
                  *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
                  *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native/desktop_keys.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
-                 *CALC_CORE, CALC_MAIN,
+                 *CLOCK_CORE, CLOCK_MAIN, *CALC_CORE, CALC_MAIN,
                  *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SETUP_FILES, *SHELL_CORE, *SHELL_MAIN,
                  *[h for h in HEADERS if h.parent.name != "ime" and h.name not in ("wayland.h", "textinput.h")],
                  NAMES, *ports.tree_files(SAMPLES), *launcher_files(), GUIDE, GUIDE_ZH, *ports.tree_files(CXX_SHIM),
@@ -574,12 +632,12 @@ def source_hashes(native: bool = False, stage_pin=None) -> dict:
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
-    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
+    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *MUSIC_CORE, MUSIC_MAIN, MEDIA_PROBE, *MEDIA, *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CLOCK_CORE, CLOCK_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, CLOCK_TEST, *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SETUP_FILES,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), GUIDE, GUIDE_ZH, NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
              Path(freetype_sources.__file__).resolve(),
-             *ports.tree_files(SAMPLES), *HOST_TESTS, PROGRAM_TEST, RECORDINGS, ROOT / "tests/desktop/layer_client_tests.c", REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
+             *ports.tree_files(SAMPLES), *HOST_TESTS, MUSIC_TEST, MEDIA_TEST, PROGRAM_TEST, RECORDINGS, ROOT / "tests/desktop/layer_client_tests.c", REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),
              *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS],
              wl.PROTOCOL_PINS, wl.INPUT_METHOD, wl.VIRTUAL_KEYBOARD]
