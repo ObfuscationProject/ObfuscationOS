@@ -7,6 +7,7 @@ tests/desktop/run_host_tests.py and the guest gate scripts/test_desktop_apps.py.
 import hashlib
 import io
 import json
+import os
 import re
 import runpy
 from pathlib import Path
@@ -740,6 +741,31 @@ class ReadTests(unittest.TestCase):
                        "-Wl,--wrap=opendir,--wrap=readdir,--wrap=dirfd,--wrap=closedir,"
                        "--wrap=fstatat,--wrap=open,--wrap=read,--wrap=close")
 
+    @unittest.skipUnless(shutil.which("tic") and shutil.which("tput"), "needs ncurses tools")
+    def test_terminal_entry(self):
+        # Check the bytes programs obtain after tic expansion, including zero-based arguments.
+        capabilities = {
+            ("cup", 1, 2): b"\033[2;3H", ("csr", 1, 2): b"\033[2;3r", ("cbt",): b"\033[Z",
+            ("smacs",): b"\033(0", ("sgr0",): b"\033(B\033[m", ("setaf", 255): b"\033[38;5;255m",
+            ("setrgbb", 1, 2, 3): b"\033[48;2;1;2;3m", ("Smulx", 3): b"\033[4:3m",
+            ("smcup",): b"\033[?1049h", ("rmcup",): b"\033[?1049l", ("smkx",): b"\033[?1h",
+            ("kcuu1",): b"\033OA", ("u7",): b"\033[6n", ("Ss", 5): b"\033[5 q",
+            ("XM", 1): b"\033[?1006;1000h", ("XM", 0): b"\033[?1006;1000l",
+            ("focus", 1): b"\033[?1004h", ("Sync", 0): b"\033[?2026l", ("BE",): b"\033[?2004h",
+            ("PS",): b"\033[200~", ("PE",): b"\033[201~", ("tsl",): b"\033]2;", ("fsl",): b"\007",
+        }
+        with tempfile.TemporaryDirectory() as info:
+            subprocess.run(["tic", "-x", "-o", info, ROOT / "apps/gui/terminal/wlterm.terminfo"], check=True)
+            for args, expected in capabilities.items():
+                with self.subTest(args=args):
+                    result = subprocess.check_output(["tput", "-T", "wlterm-256color", *map(str, args)],
+                                                     env=dict(os.environ, TERMINFO=info))
+                    self.assertEqual(result, expected)
+
+    def test_terminal_spec(self):
+        self.run_model("tests/desktop/terminal_spec.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
+                       "lib/gui/utf8.c", "lib/gui/edit.c")
+
     def test_terminal_stream(self):
         self.run_model("tests/desktop/terminal_stream.c", "apps/gui/terminal/vt.c", "lib/gui/utf8.c")
 
@@ -773,6 +799,10 @@ class MarkerTests(unittest.TestCase):
         text = TERMINAL.replace("OK_TERM frame=1", f"OK_TERM find={bar}\nOK_TERM frame=1")
         script, _ = ds.terminal_script(text)
         self.assertEqual(script[2:4], [f"find {bar}", "frame 1 2 0 0000abcd 1 -"])
+
+    def test_terminal_blink(self):
+        script, _ = ds.terminal_script(TERMINAL.replace("0000abcd\n", "0000abcd warning=0 blink=off\n"))
+        self.assertIn("frame 1 2 0 0000abcd 1 blink=off -", script)
 
     def test_terminal_warning(self):
         script, _ = ds.terminal_script(TERMINAL.replace("0000abcd\n", "0000abcd warning=2\n"))

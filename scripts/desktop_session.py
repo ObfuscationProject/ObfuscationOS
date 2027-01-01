@@ -44,7 +44,7 @@ TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\
                         r"pid=(\d+) program=(\S+) pty=(\S+) title=([0-9a-f]+)\n")
 TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=((?:[0-9a-f]{2})*)\n")
 TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
-                        r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})(?: warning=(\d))?\n")
+                        r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})(?: warning=(\d))?( blink=off)?\n")
 TERM_FIND = re.compile(r"OK_TERM find=([^\n]+)\n")
 TERM_PREEDIT = re.compile(r"OK_TERM preedit=([0-9a-f]+|-) caret=(-?\d+),(-?\d+)\n")
 TERM_ROW = re.compile(r"OK_TERM row=(\d+) text=([0-9a-f]*) wide=([0-9,]+|-)\n")
@@ -188,8 +188,9 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
                            "view": int(match.group(3)), "cursor": [int(match.group(4)), int(match.group(5))],
                            "focus": int(match.group(6)), "select": match.group(7), "digest": match.group(8)})
             warning = f"warning={match.group(9)} " if match.group(9) in ("1", "2") else ""
+            blink = "blink=off " if match.group(10) else ""
             lines.append(f"frame {match.group(1)} {match.group(2)} {match.group(3)} {match.group(8)} {match.group(6)} "
-                         f"{warning}{match.group(7)}")
+                         f"{warning}{blink}{match.group(7)}")
     rows: dict[int, dict] = {}
     for match in TERM_ROW.finditer(text):
         rows[int(match.group(1))] = {"text": bytes.fromhex(match.group(2)).decode("utf-8", errors="replace"),

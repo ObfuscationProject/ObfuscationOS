@@ -900,10 +900,35 @@ static void callbacks(const char* fonts)
     output(&t.term, "\033[?2026l");
     tab_timer(&t);
     assert(!t.pending_frame && frames == 2);
+    output(&t.term, "\033[?2026hX");
+    t.pending_frame = 1;
+    for (int i = 0; i < 62; ++i)
+    {
+        tab_timer(&t);
+        assert(t.pending_frame && t.term.synchronized);
+    }
+    tab_timer(&t);
+    assert(!t.pending_frame && !t.term.synchronized);
+    output(&t.term, "\033[20h");
+    terminal_press(&t, 28, 0);
+    receive(slave, "\r\n");
+    output(&t.term, "\033[20l");
     output(&t.term, "\033[?1004h\033[?1006;1000h");
     t.chrome.focused = 0;
     focus(&t, 1);
     receive(slave, "\033[I");
+    output(&t.term, "\033[5 q");
+    t.pending_frame = 1;
+    tab_timer(&t);
+    assert(interval == 500 && !t.view.blink_off);
+    tab_timer(&t);
+    assert(t.picture.blink_off && !t.picture.cursor);
+    output(&t.term, "\033[6 q");
+    t.pending_frame = 1;
+    schedule(&t, 16);
+    assert(interval == 16);
+    tab_timer(&t);
+    assert(!interval && !t.view.blink_off && t.picture.cursor);
     pointer_button(&t, GUI_CONTENT_X + TERM_PAD, TERM_HEADER + TERM_PAD, 0x110, 1);
     receive(slave, "\033[<0;1;1M");
     pointer_button(&t, GUI_CONTENT_X + TERM_PAD, TERM_HEADER + TERM_PAD, 0x110, 0);

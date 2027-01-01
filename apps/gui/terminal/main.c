@@ -66,7 +66,7 @@ struct tab_set
 {
     struct terminal *items[TERM_TABS], *active, *drawn;
     term_search* search;
-    int count, width, height, ticking;
+    int count, width, height, timer_ms;
     unsigned mods;
     term_cache cache;
 };
@@ -113,7 +113,7 @@ struct terminal
     const char* default_title; /* the registry's name for "terminal" */
     /* the frame being presented: what draw() showed */
     unsigned long long drawn_bytes;
-    int drawn_view, drawn_x, drawn_y, drawn_focus;
+    int drawn_view, drawn_x, drawn_y, drawn_focus, drawn_blink;
     term_select drawn_select;
     gui_preedit preedit, drawn_preedit, reported_preedit;
     unsigned text_field;
@@ -150,9 +150,9 @@ static void schedule(struct terminal* t, int interval)
     {
         gui_window_set_timer(t->window, interval);
     }
-    else if (interval && !t->tabs->ticking)
+    else if (interval && t->tabs->timer_ms != 16)
     {
-        t->tabs->ticking = 1;
+        t->tabs->timer_ms = 16;
         gui_window_set_timer(t->window, 16);
     }
 }
@@ -302,6 +302,7 @@ static void draw(void* user, gui_canvas* canvas)
     if (grid == &frozen)
     {
         view.preedit = &before->preedit;
+        view.blink_off = before->blink_off;
     }
     term_view_draw(&view, grid, back, selection, canvas, document_of(terminal));
     draw_tabs(terminal, canvas);
@@ -390,6 +391,7 @@ static void draw(void* user, gui_canvas* canvas)
     terminal->drawn_select = *selection;
     terminal->drawn_preedit = grid == &frozen ? before->preedit : terminal->preedit;
     terminal->drawn_focus = terminal->chrome.focused;
+    terminal->drawn_blink = view.blink_off;
     terminal->drawn_bytes = grid->bytes;
     terminal->drawn_view = grid == &frozen ? before->back : back;
     terminal->drawn_x = grid->x;
@@ -459,7 +461,7 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         gui_report("OK_TERM find=%s\n", terminal->drawn_find);
     }
     gui_report(
-        "OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x warning=%d\n",
+        "OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x warning=%d%s\n",
         frame,
         terminal->drawn_bytes,
         terminal->drawn_view,
@@ -468,7 +470,8 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         terminal->drawn_focus,
         select,
         digest,
-        terminal->drawn_language
+        terminal->drawn_language,
+        terminal->drawn_blink ? " blink=off" : ""
     );
     if (terminal->row_report_length)
     {
@@ -700,6 +703,11 @@ static void scroll_view(struct terminal* terminal, int view)
             terminal->picture.valid = 0;
         }
         terminal->scrollback = view;
+        if (terminal->tabs && terminal->term.cursor_blink)
+        {
+            terminal->view.blink_off = 0;
+            schedule(terminal, 16);
+        }
         refresh(terminal);
     }
 }
@@ -1256,6 +1264,10 @@ static void key(void* user, const gui_key* key_event)
     }
     char bytes[16];
     size_t length = vt_key_bytes(key_event, terminal->term.app_cursor, bytes);
+    if (terminal->term.newline && key_event->sym == GUI_KEY_ENTER)
+    {
+        bytes[length++] = '\n';
+    }
     if (!length)
     {
         return;
@@ -1437,7 +1449,7 @@ static void ready(void* user, int fd, short revents)
                         terminal->scrollback = terminal->term.history_count;
                     }
                 }
-                char reply[128];
+                char reply[VT_REPLIES];
                 size_t length = vt_take_response(&terminal->term, reply, sizeof(reply));
                 if (length)
                 {
@@ -1550,6 +1562,11 @@ static void focus(void* user, int focused)
         send_bytes(terminal, focused ? "\033[I" : "\033[O", 3);
     }
     terminal->chrome.focused = focused;
+    terminal->view.blink_off = 0;
+    if (terminal->tabs && terminal->term.cursor_blink)
+    {
+        schedule(terminal, 16);
+    }
     gui_window_redraw(terminal->window);
 }
 
@@ -2041,6 +2058,11 @@ static void activate(struct terminal* t)
     t->chrome.focused = old->chrome.focused;
     term_cache_free(&tabs->cache);
     tabs->active = t;
+    t->view.blink_off = 0;
+    if (t->term.cursor_blink)
+    {
+        schedule(t, 16);
+    }
     tabs->drawn = NULL;
     s->term = &t->term;
     s->selection = &t->select;
@@ -2307,6 +2329,7 @@ static void tab_timer(void* user)
         }
         if (t->pending_frame && !t->term.synchronized)
         {
+            t->view.blink_off = 0;
             t->pending_frame = t->sync_ticks = 0;
             if (term_select_check(&t->select, &t->term))
             {
@@ -2340,10 +2363,21 @@ static void tab_timer(void* user)
         }
         again |= t->pending_frame || t->retry_ms || t->leaving;
     }
-    if (!again)
+    /* Only an explicitly blinking, focused cursor needs an idle wakeup.
+     * An arriving PTY burst switches the window straight back to 16 ms. */
+    struct terminal* active = tabs->active;
+    int blink =
+        active->chrome.focused && active->term.cursor_visible && active->term.cursor_blink && !active->scrollback;
+    int interval = again ? 16 : blink ? 500 : 0;
+    if (interval == 500 && tabs->timer_ms == 500)
     {
-        tabs->ticking = 0;
-        gui_window_set_timer(tabs->active->window, 0);
+        active->view.blink_off = !active->view.blink_off;
+        refresh(active);
+    }
+    if (interval != tabs->timer_ms || !interval)
+    {
+        tabs->timer_ms = interval;
+        gui_window_set_timer(active->window, interval);
     }
     sweep(tabs);
 }

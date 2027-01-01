@@ -149,7 +149,7 @@ void term_view_damage(
 )
 {
     const int w = view->width, h = view->height, height = view->cell_height;
-    const int cursor = !back && term->cursor_visible;
+    const int cursor = !back && term->cursor_visible && !view->blink_off;
     const long long first = (long long)term->history_total - back;
     const gui_preedit empty = {0};
     const gui_preedit* preedit = !back && view->preedit ? view->preedit : &empty;
@@ -204,6 +204,7 @@ void term_view_damage(
         }
         memcpy(old, cells, bytes);
     }
+    before->blink_off = view->blink_off;
     before->shape = term->cursor_shape;
     before->valid = 1;
     before->first = first;
@@ -377,7 +378,7 @@ void term_view_draw(
     }
     int back = scrollback > term->history_count ? term->history_count : scrollback > 0 ? scrollback : 0;
     long long first_line = (long long)term->history_total - back;
-    int show_cursor = term->cursor_visible && scrollback == 0;
+    int show_cursor = term->cursor_visible && scrollback == 0 && !view->blink_off;
     for (int row = 0; row < view->rows && row < term->rows; ++row)
     {
         int y = origin_y + row * view->cell_height;

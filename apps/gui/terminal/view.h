@@ -37,6 +37,7 @@ typedef struct term_view
     int cols, rows;
     int cell_width, cell_height, ascent;
     int width, height, tab_height;
+    int blink_off;
     term_cache* cache;
     unsigned* painted;          /* Optional hosted work counter. */
     const gui_preedit* preedit; /* shown at the cursor, or NULL */
@@ -46,7 +47,7 @@ typedef struct term_view
 typedef struct term_picture
 {
     vt_cell* cells;
-    int valid, x, y, cursor, shape, back;
+    int valid, x, y, cursor, shape, back, blink_off;
     unsigned long long bytes;
     long long first;
     term_select selection;

@@ -310,12 +310,28 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   The SIGCHLD pipe reports exit even when the last slave has already
   closed. After a confirmed hangup a program can
   keep its tab for at most two more seconds.
-- The VT model handles scrolling regions, insertion, erasure, pending
-  autowrap, DEC line drawing, device and cursor reports, application
-  cursors and alternate screens. SGR supports the theme's 16 colours,
+- The VT model accepts UTF-8 with seven-bit escape sequences. DECSTBM sets
+  vertical margins. With DECOM (6), absolute row addresses and cursor reports
+  start at the top margin. Relative motion stops at the margin approached
+  from inside. Only full-screen scrolling on the primary screen adds history.
+  Insert and replace, background-colour erase, settable tabs, delayed wrap,
+  G0–G3 ASCII, UK and DEC graphics and application cursor keys are supported.
+  DECSC and DECRC save and restore position, pending wrap, origin, autowrap,
+  character sets and rendition separately on each screen. Mode 47 retains
+  the alternate screen, 1047 clears it on exit and 1049 saves the primary
+  cursor and clears the alternate screen on entry.
+- Reports include DA, DSR, CPR, DECXCPR, DECRQM, character dimensions
+  (CSI 18 t), DECRQSS for margins, rendition and cursor shape, and default
+  colour queries (OSC 10 and 11). Replies have 4 KiB per drain. CSI accepts
+  32 fields with values capped at 65535. An extra field discards the command.
+  REP repeats at most 1024 glyphs per command. OSC and DCS share a fixed
+  4112-byte buffer. An oversized string is discarded through its terminator.
+- SGR supports the theme's 16 colours,
   the xterm cube and greys, 24-bit RGB, bold, italic, reverse, strike
   and single, double, curly, dotted and dashed underline. DECSCUSR selects
-  a block, underline or bar. The shapes are steady.
+  a block, underline or bar. Styles 1, 3 and 5 blink while focused, with
+  500 ms per phase. Styles 0, 2, 4 and 6 are steady. Mode 12 controls
+  blinking independently.
 - Widths come from the pinned utf8proc port. Run
   `tools/desktop/terminal_widths.c` against that port to regenerate
   `widths.h`. A cell holds a base plus up to four zero-width marks. A
@@ -323,21 +339,26 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   screen reflows soft wraps together with up to 256 history rows. Alternate
   screen coordinates stay fixed. The grid is at most 256 by 128 cells.
   Use Shift+PageUp, Shift+PageDown or the wheel for history.
-- Programs can request SGR mouse reports (1006 with 1000, 1002 or
-  1003), focus reports (1004) and bracketed paste (2004). Shift keeps
+- Programs can request press-only mouse events (9), clicks (1000), drag
+  motion (1002) or all motion (1003). Classic mouse reports clamp coordinates
+  to 223. SGR reports (1006) cover the full grid. Programs can also request
+  focus reports (1004) and bracketed paste (2004). Shift keeps
   new mouse actions local. A drag already reported to a program ends
   at the nearest cell even outside the grid, during Find or with Shift
   held. Cancelling the drag, losing focus or switching tabs also sends a
   release. Motion reports require a cell change and pause with 4 KiB of
   input waiting. A reported press reserves queue space for its release.
-- OSC 0 and 2 set the title with controls removed. OSC 7 directories
+- OSC 0 and 2 set the title with controls removed, up to 127 bytes at
+  UTF-8 boundaries. CSI 22 and 23 t save and restore up to eight titles.
+  OSC 7 directories
   and OSC 8 links must be valid UTF-8 without controls, line separators
   or direction overrides. Ctrl+click an underlined link from the last
   32 targets to inspect a fixed copy of the address. The address wraps
   over the grid. Enlarge the window if the address or question cannot fit.
   Ctrl+Shift+Y copies only after the whole preview has been presented.
   Escape cancels. OSC 52 has a separate question with the same keys.
-  It accepts writes up to 3072 decoded bytes and ignores reads.
+  It accepts writes up to 3072 decoded bytes of UTF-8 text, allowing tabs
+  and line breaks. Reads and replacements of pending requests are ignored.
 - Selection (`select.c`, pure): cells of the scrollback and the screen, by
   line numbers that stay while output scrolls. Wrapped lines are joined,
   blanks after a line's text dropped, wide characters taken whole; words
@@ -361,9 +382,34 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   output refreshes the results. Ctrl+Shift+C copies the selected match.
   Find takes typing and paste while open. Close the bar to resume program
   input. Ctrl+F still goes to the program with the bar closed.
-- Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
+- Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`
+  (`\r\n` in newline mode 20),
   Backspace DEL, Alt+Backspace ESC DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
+
+The hosted table in `tests/desktop/terminal_spec.c` exercises ECMA-48
+section 8.3, DEC VT100/VT220 controls, XTerm Control Sequences and the
+limits above. It checks the same bytes split at every byte boundary and in
+one write. For live 44 by 10 screens the recorder compiles the shipped
+entry with `tic -x` and passes PTY queries and replies through the same
+model. With the six host programs installed, run from the repository root
+
+```sh
+mkdir -p .codex-tmp
+export TMPDIR="$PWD/.codex-tmp"
+nice -n 10 cc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Ilib/gui \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/desktop/terminal_spec.c apps/gui/terminal/vt.c apps/gui/terminal/select.c \
+    lib/gui/utf8.c lib/gui/edit.c -o .codex-tmp/spec
+.codex-tmp/spec
+nice -n 10 python3 -B tests/desktop/record_terminal.py --check .codex-tmp/spec
+```
+
+Pass any subset of `vim nvim tmux htop less nano` after the binary to
+select programs. The checks compare sample text, editor filler lines,
+pane and status text, pager position or meter and key labels. Values
+such as memory use vary between runs.
+
 The hosted `program_tests FONT_DIR` checks work per frame, PTY input
 under sustained output and recorded 44 by 10 screens from Vim, Neovim
 and htop. Split panes and a full-screen editor have synthetic fixtures.
