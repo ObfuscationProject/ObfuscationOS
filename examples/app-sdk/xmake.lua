@@ -17,7 +17,7 @@ target("sdk-welcome")
     add_rules("ok.app", {app_interface = 1, version = "1.0", gui = true,
                          launcher = "sdk-welcome.desktop", sources = {"welcome.c"}})
 
-for _, name in ipairs({"notes", "pictures", "network", "gallery"}) do
+for _, name in ipairs({"notes", "pictures", "network", "gallery", "drawing", "files", "sound", "worker"}) do
     target("sdk-" .. name)
         set_kind("phony")
         set_targetdir("build")

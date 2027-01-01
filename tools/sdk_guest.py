@@ -1,6 +1,7 @@
 """Run an installed package in a disposable maintenance guest."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -24,7 +25,17 @@ def qemu_name(arch):
     return "qemu-system-" + {"arm32": "arm", "rv32": "riscv32", "rv64": "riscv64"}.get(arch, str(arch))
 
 
+def missing_tools(args):
+    issues = [f"missing executable: {tool}. Install e2fsprogs and check PATH."
+              for tool in ("debugfs", "resize2fs") if not shutil.which(tool)]
+    qemu = args.qemu or qemu_name(args.arch)
+    if not shutil.which(qemu):
+        issues.append(f"missing executable: {qemu}. Install QEMU for {args.arch} or set OK_APP_QEMU.")
+    return issues
+
+
 def options(parser):
+    parser.add_argument("--pub", type=Path, help="install the existing signed output with this public key instead of rebuilding")
     parser.add_argument("--image", help="development tar file or HTTPS URL")
     parser.add_argument("--image-sha256")
     parser.add_argument("--kernel", type=Path)
@@ -58,10 +69,15 @@ def image(args, work, window):
             archive = Path(args.image)
         if args.image_sha256 and app_sdk.digest(archive) != args.image_sha256:
             raise ValueError("image SHA-256 mismatch")
-        kernel = work / ("kernel.bin" if args.arch in ("x86_64", "i386") else "kernel.elf")
         with tarfile.open(archive) as tar:
+            kernel = work / "kernel.bin"
+            if args.arch not in ("x86_64", "i386") and "kernel.bin" not in tar.getnames():
+                kernel = work / "kernel.elf"
             for target in [kernel, disk, *([probe] if window else [])]:
-                member = tar.getmember(target.name)
+                try:
+                    member = tar.getmember(target.name)
+                except KeyError:
+                    raise ValueError(f"development image needs {target.name} at the root of the tar") from None
                 if not member.isfile():
                     raise ValueError(f"expected regular image member {target.name}")
                 with tar.extractfile(member) as source, target.open("xb") as output:
@@ -72,18 +88,52 @@ def image(args, work, window):
     return kernel, disk
 
 
-def stage(work, disk, arch, window):
+def signed_snapshot(out, work, project, sdk, pub):
+    public = oap.read_public(pub)
+    source = out / "repo"
+    filename = oap.package_filename(project["name"], project["version"])
+    path = out / "records" / (filename + ".json")
+    if not path.is_file():
+        raise ValueError(f"missing producer record {path}. Use the --out directory from oksdk package.")
+    record = json.loads(path.read_bytes())
+    app_sdk.check_target(filename, record, sdk)
     repo = work / "repo"
-    secret = secrets.token_bytes(32)
-    public = oap.public_key(secret)
-    oap.write_index(repo, arch, 1, secret)
-    oap.verify_repo(repo, public)
+    repo.mkdir()
+    # Copy only the index, signature and packages. Never stage a private key or catalogue.
+    for path in [source / "INDEX", source / "INDEX.sig", *source.glob("*" + oap.EXTENSION)]:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"expected a signed repository file at {path}. Run oksdk repo build and oksdk sign.")
+        shutil.copyfile(path, repo / path.name)
+    rows = oap.verify_repo(repo, public)
+    if not any(r["file"] == filename and r["layout"] == "store" for r in rows):
+        raise ValueError(f"signed repository does not contain {filename}")
+    oap.check_producer(filename, (repo / filename).read_bytes(), record)
+    lines = (repo / "INDEX").read_text().splitlines()
+    if lines[1] != "arch " + sdk["arch"]:
+        raise ValueError("signed repository architecture mismatch")
+    return public, int(lines[2].split()[1])
+
+
+def stage(work, disk, arch, window, public=None):
+    repo = work / "repo"
+    if public is None:
+        secret = secrets.token_bytes(32)
+        public = oap.public_key(secret)
+        oap.write_index(repo, arch, 1, secret)
+        oap.verify_repo(repo, public)
     key = work / (oap.key_id(public) + ".pub")
     # Guest pkg reads raw hex, while host key files carry a format tag.
     key.write_bytes(public.hex().encode("ascii") + b"\n")
     files = [*sorted(repo.iterdir()), key]
     if window:
         files.append(work / "window-probe")
+    subprocess.run(["debugfs", "-f", "-", disk], cwd=work, check=True, capture_output=True,
+                   input=b"dump /etc/services.conf services.conf\ndump /bin/pkg guest-pkg\n")
+    config = work / "services.conf"
+    if config.is_file() and b"service console simple /bin/getty" in config.read_bytes():
+        raise ValueError("login image detected. Use a maintenance disk with /bin/oksh on serial and /bin/pkg.")
+    if not (work / "guest-pkg").is_file():
+        raise ValueError("missing /bin/pkg. Use the matching SDK maintenance disk with package support.")
     # Leave space for both the repository and the installed tree.
     with disk.open("r+b") as stream:
         stream.truncate(disk.stat().st_size + 96 * 1024 * 1024)
@@ -98,8 +148,9 @@ def stage(work, disk, arch, window):
     subprocess.run(["debugfs", "-w", "-f", "-", disk], cwd=work, input="\n".join(commands) + "\n",
                    text=True, capture_output=True, check=True)
     for path in files:
-        if app_sdk.digest(work / ("check-" + path.name)) != app_sdk.digest(path):
-            raise ValueError(f"disk staging failed for {path.name}")
+        copy = work / ("check-" + path.name)
+        if not copy.is_file() or app_sdk.digest(copy) != app_sdk.digest(path):
+            raise ValueError(f"disk staging failed for {path.name}. Use a fresh ext4 maintenance disk with /srv.")
 
 
 def machine(args, kernel, disk, window):
@@ -146,7 +197,7 @@ class Console:
         while not output.endswith(endings):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RuntimeError("timed out waiting for the maintenance shell")
+                raise RuntimeError("timed out waiting for oksh>. Use a maintenance disk with /bin/pkg. Close interactive windows or increase --timeout.")
             inputs = [self.process.stdout]
             if interactive and not pending:
                 inputs.append(sys.stdin.buffer)
@@ -186,14 +237,14 @@ class Console:
         return result.removesuffix(token).splitlines()
 
 
-def exercise(console, project, tests, interactive):
+def exercise(console, project, tests, interactive, serial=1):
     if "OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable" not in console.read():
         raise RuntimeError("expected a journalled maintenance root")
     name, version = project["name"], project["version"]
     repo = "/srv/oksdk"
     result = console.command(["pkg", "--records", "-K", repo, "-r", repo, "install", name + "=" + version])
     prefix = f"OK_PKG op=install name={name} version={version} from="
-    if not any(line.startswith(prefix) and line.endswith(" serial=1") for line in result):
+    if not any(line.startswith(prefix) and line.endswith(f" serial={serial}") for line in result):
         raise RuntimeError("no matching package installation record")
     command = "/usr/pkg/bin/" + project["exports"][0]
     for test in tests:
@@ -203,22 +254,22 @@ def exercise(console, project, tests, interactive):
             raise RuntimeError(f'missing guest output: {test["expect"]}')
 
 
-def boot(args, project, work):
+def boot(args, project, work, *, public=None, serial=1, symbols=None):
     run = args.command == "run"
     tests = [{"args": args.arg, "window": "launcher" in project}] if run else project.get("tests")
     if not tests:
-        raise ValueError("no project tests")
+        raise ValueError("no project tests. Add tests to app.json or use oksdk run for an interactive window.")
     window = any(t.get("window") for t in tests)
     if window and "launcher" not in project:
         raise ValueError("a window test requires a launcher")
     kernel, disk = image(args, work, window)
-    stage(work, disk, args.arch, window)
+    stage(work, disk, args.arch, window, public)
     command = machine(args, kernel, disk, window)
     if args.gdb:
-        print(f'GDB symbols: {work / "symbols"}; target remote 127.0.0.1:{args.gdb}', flush=True)
+        print(f'GDB symbols: {symbols or work / "symbols"}; target remote 127.0.0.1:{args.gdb}', flush=True)
     with subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as process:
         try:
-            exercise(Console(process, args.timeout), project, tests, run)
+            exercise(Console(process, args.timeout), project, tests, run, serial)
         finally:
             process.kill()

@@ -47,7 +47,7 @@ CROSS_FILES = ("cross/toolchain.cmake", "cross/meson.ini", "cross/pkgconfig/okgu
                "cross/pkgconfig/image.pc", "cross/xmake.lua", *("bin/ok-" + tool for tool in WRAPPERS))
 HOST_FILES = (
     "bin/oksdk", "tools/sdk_cross.py", "tools/sdk_project.py", "tools/sdk_guest.py",
-    "tools/sdk_contract.py", "tools/sdk_port.py", "scripts/qemu_distro.py",
+    "tools/sdk_reference.py", "tools/sdk_contract.py", "tools/sdk_port.py", "scripts/qemu_distro.py",
     "tools/appkit/window.c", "tools/appkit/window.cpp", "docs/SDK_TUTORIAL.md", "docs/SDK_INTERFACE.md",
     "docs/APP_SDK.md", "docs/STORE.md", "docs/PACKAGES.md", "apps/gui/terminal/wlterm.terminfo",
     "apps/net/net.h", "apps/net/net.c", *("lib/netproto/src/" + name for name in ("text.c", "dns.c", "http.c")),
@@ -62,10 +62,12 @@ HOST_FILES = (
     "docs/APPKIT.md", "sdk/appkit.symbols",
     "examples/app-sdk/xmake.lua", "examples/app-sdk/hello.c", "examples/app-sdk/button.c",
     "examples/app-sdk/welcome.c", "examples/app-sdk/sdk-welcome.desktop", "examples/app-sdk/notes.c",
+    "examples/app-sdk/drawing.c", "examples/app-sdk/files.c", "examples/app-sdk/sound.c", "examples/app-sdk/worker.c",
     "examples/app-sdk/pictures.c", "examples/app-sdk/network.c", "examples/app-sdk/gallery.c",
 )
-HEADERS = ("gui/appkit.h", "gui/appkit.hpp", "image/image.h",
+HEADERS = ("audio/audio.h", "gui/appkit.h", "gui/appkit.hpp", "image/image.h",
            "gui/gui.h", "gui/theme.h", "gui/find.h", "image/png_encode.h", "ok/uapi/window.h", "ok/uapi/input.h")
+QUEUE_HEADERS = ("eq/eq.h", "ok/uapi/event_queue.h", "ok/uapi/syscall.h")
 GUI_LIBS = ("libokgui.a", "libharfbuzz.a", "libfreetype.a")
 MUSL_COMPAT = ("libcrypt.a", "libdl.a", "libm.a", "libpthread.a", "libresolv.a", "librt.a", "libutil.a", "libxnet.a")
 SOFTFP = "libobfuscation-mips64-softfp.a"
@@ -125,7 +127,7 @@ def supplements(arch: str) -> list[str]:
 
 def required_files(arch: str, cxx: dict | None) -> set[str]:
     libs = ["crt1.o", "crti.o", "crtn.o", "libc.a", *MUSL_COMPAT, "libgcc.a", "libimage.a", *GUI_LIBS, *supplements(arch)]
-    headers = ["unistd.h", "errno.h", "time.h", "stdint.h", "stdio.h", *HEADERS]
+    headers = ["unistd.h", "errno.h", "time.h", "stdint.h", "stdio.h", *HEADERS, *QUEUE_HEADERS]
     extra = set()
     if cxx is not None:
         extra.update(CXX_FILES)
@@ -141,12 +143,12 @@ def required_files(arch: str, cxx: dict | None) -> set[str]:
             libs.append("cxx/support.o")
         libs += ["libstdc++.a", "libsupc++.a", "crtbegin.o", "crtend.o", *cxx["runtimes"]]
         prefix = f'c++/{cxx["version"]}/'
-        headers.extend(prefix + name for name in (*CXX_HEADERS, "eq/eq.h", "ok/uapi/event_queue.h", "ok/uapi/syscall.h"))
+        headers.extend(prefix + name for name in (*CXX_HEADERS, *QUEUE_HEADERS))
         headers.append(prefix + cxx["host"] + "/bits/c++config.h")
         if arch == "i386":
             headers.append(prefix + cxx["host"] + "/bits/alltypes.h")
     softfp = ("COPYING", "COPYING3", "COPYING.LIB", "COPYING3.LIB", "COPYING.RUNTIME") if arch == "mips64" else ()
-    return {*HOST_FILES, *CROSS_FILES, *extra, "interface.json", USR + "include/appkit/appkit.h",
+    return {*HOST_FILES, *CROSS_FILES, *extra, "interface.json", "docs/SDK_REFERENCE.md", USR + "include/appkit/appkit.h",
             *(USR + "share/licenses/gcc-soft-fp/" + name for name in softfp),
             "static-exec.ld", USR + "share/licenses/ObfuscationOS/LICENSE",
             USR + "share/licenses/gcc/COPYING3", USR + "share/licenses/gcc/COPYING.RUNTIME",
@@ -163,10 +165,10 @@ def admit(root: Path, sha256: str, arch: str, mode: str, interface: int,
     """Use a caller-held pin. Never import or run a payload during admission."""
     path = root / "manifest.json"
     if root.is_symlink() or path.is_symlink() or not path.is_file():
-        raise ValueError("expected an SDK directory and regular manifest")
+        raise ValueError(f"expected a regular {path} in the unpacked SDK. Check OK_APP_SDK or --sdk")
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != sha256:
-        raise ValueError("application SDK manifest SHA-256 mismatch")
+        raise ValueError("application SDK manifest SHA-256 mismatch. Check OK_APP_SHA256 against the trusted manifest pin, not the archive hash.")
     data = json.loads(raw)
     if not isinstance(data, dict) or raw != encoded(data):
         raise ValueError("non-canonical application SDK manifest")
@@ -176,7 +178,7 @@ def admit(root: Path, sha256: str, arch: str, mode: str, interface: int,
         raise ValueError("unsupported application SDK profile or interface")
     for name, value in expected.items():
         if type(data.get(name)) is not type(value) or data[name] != value:
-            raise ValueError(f"application SDK {name} mismatch")
+            raise ValueError(f"application SDK {name} mismatch. Requested {value!r}, export has {data.get(name)!r}.")
     try:
         release = data.get("target_release")
         if (not isinstance(release, str) or not re.fullmatch(r"[0-9][A-Za-z0-9.+-]{0,63}", release)
@@ -247,7 +249,9 @@ def admit(root: Path, sha256: str, arch: str, mode: str, interface: int,
         raise ValueError("incomplete SDK manifest") from error
     actual = inventory(root)
     if actual != data["files"]:
-        raise ValueError("application SDK inventory or file SHA-256 mismatch")
+        changed = sorted(k for k in actual.keys() | data["files"].keys() if actual.get(k) != data["files"].get(k))
+        raise ValueError(f"application SDK inventory or file SHA-256 mismatch at {changed[0]}. "
+                         "Unpack a fresh authenticated SDK and keep projects outside it.")
     return data
 
 
@@ -320,5 +324,7 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"app_sdk: {error.cmd[0]} failed (exit {error.returncode}). See the diagnostic above.")
+    except (OSError, ValueError) as error:
         sys.exit(f"app_sdk: {error}")

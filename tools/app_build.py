@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -55,7 +56,7 @@ def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path, 
         if not path.is_file() or not os.access(path, os.X_OK):
             raise ValueError(f"missing or non-executable cross tool: {path}")
         if app_sdk.digest(path) != toolchain["sha256"][tool]:
-            raise ValueError(f"cross tool SHA-256 mismatch: {tool}")
+            raise ValueError(f"cross tool SHA-256 mismatch: {path}. Select the exact SysToolchain build for this SDK.")
 
     def query(*args):
         return subprocess.check_output(args, text=True).strip()
@@ -93,6 +94,13 @@ def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path, 
             "supplements": [str(usr / "lib" / name) for name in app_sdk.supplements(sdk["arch"])]}
 
 
+def check_cxx_frontend(driver: dict) -> None:
+    if not driver["frontend"]:
+        frontend = subprocess.check_output([driver["compiler"], "-print-prog-name=cc1plus"], text=True).strip()
+        if not shutil.which(frontend):
+            raise ValueError("missing cc1plus. Install the matching cross compiler C++ frontend.")
+
+
 def build(sdk: dict, driver: dict, sources: list[Path], gui: bool, work: Path, output: Path,
           *, minimal_cxx=False, commands=None, symbols=None) -> None:
     lib = Path(driver["lib"])
@@ -104,6 +112,7 @@ def build(sdk: dict, driver: dict, sources: list[Path], gui: bool, work: Path, o
         if cpp:
             cxx = None if minimal_cxx else sdk["cxx"]
             if minimal_cxx:
+                check_cxx_frontend(driver)
                 flags += ["-std=c++20", "-D_GNU_SOURCE", "-nostdinc++", "-fno-exceptions", "-fno-rtti"]
             elif not cxx:
                 raise ValueError(app_sdk.NO_CXX)
@@ -203,7 +212,7 @@ def publish(out: Path, filename: str, blob: bytes, record: dict, products: dict[
         (work / "package").write_bytes(blob)
         with oap.repository_lock(repo):
             if (repo / "INDEX").exists() or (repo / "INDEX.sig").exists():
-                raise ValueError("cannot publish into an indexed repository")
+                raise ValueError("cannot publish into an indexed repository. Use a fresh --out for package, repo and sign.")
             if package.exists():
                 old, new = oap.parse(package.read_bytes()), oap.parse(blob)
                 if any(old[k] != new[k] for k in ("name", "version", "arch", "layout")):

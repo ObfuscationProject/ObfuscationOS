@@ -22,7 +22,7 @@ choose **Help**. The handbook opens in your desktop language.
 ## Application developers
 
 - [PACE tools and offline build](PACE.md)
-- [Write and sign a bilingual window](SDK_TUTORIAL.md)
+- [Build, sign and run a bilingual window in QEMU](SDK_TUTORIAL.md)
 - [Application interface and compatibility checks](SDK_INTERFACE.md)
 - [AppKit controls, drawing and events](APPKIT.md)
 - [Building a command or a window with the exported application SDK](APP_SDK.md)
@@ -148,6 +148,7 @@ guide. Dated test notes describe the versions tested.
 ### Qualification notes by subject
 
 - [Reading per-slice qualification records](qualification/README.md)
+- [Application SDK walkthrough and obstacles](qualification/APP_SDK.md)
 - [AppKit frame comparison](qualification/APPKIT.md)
 - [Native window handling](qualification/NATIVE_DESKTOP.md)
 - [PC devices and USB checks](qualification/PC_DEVICES.md)
