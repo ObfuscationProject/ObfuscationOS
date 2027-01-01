@@ -71,6 +71,7 @@ guide. Dated test notes describe the versions tested.
 - [Linux UDP socket probe protocol](../tests/musl/UDP_PROTOCOL.md)
 - [Connected Linux UDP socket probe](../tests/musl/UDP_CONNECTED_PROTOCOL.md)
 - [Linux UDP socket name probe](../tests/musl/UDP_SOCKNAME_PROTOCOL.md)
+- [NetSurf desktop test](../tests/browser/README.md)
 
 ### Frozen renderer fixture
 
