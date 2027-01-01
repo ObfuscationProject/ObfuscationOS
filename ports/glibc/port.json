@@ -6,8 +6,8 @@
   "sha256": "37f600f2bef3c5e8300147059568b2a2e40a7ad6ccc65ce942556d49429cc667",
   "license": "LGPL-2.1-or-later",
   "depends": [],
-  "profiles": ["x86_64"],
+  "profiles": ["x86_64", "aarch64", "i386", "rv64"],
   "state": "builds",
   "build": {"system": "sources", "builder": "tools/build_glibc.py"},
-  "notes": "Optional Linux ABI runtime only. See docs/design/GLIBC.md for activation, required notices, toolchain and qualification limits."
+  "notes": "Optional Linux ABI runtime only. Use the matching ABI 111 Kernel SDK for low ET_EXEC support on aarch64, i386 and rv64. Run the guest gate in docs/qualification/GLIBC.md before packaging. See docs/design/GLIBC.md for activation, required notices, toolchain and qualification limits."
 }

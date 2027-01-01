@@ -3411,6 +3411,7 @@ static void toggle_view(editor* ed, int wrap)
     else
     {
         ed->dark = !ed->dark;
+        ed->text->ink = ed->dark || ed->ui.dark;
     }
     ed->ui.dirty = 1;
 }

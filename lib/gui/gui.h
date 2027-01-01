@@ -599,6 +599,7 @@ extern "C"
         int pressed;
         int primary;          /* button: the primary action (cinnabar) */
         int dark;             /* button: on ink (dai, paper text) */
+        int ink;              /* scroll view: the content is drawn on ink */
         int icon;             /* button: an icon before the caption (its index + 1), 0: none */
         int disabled;         /* drawn muted, takes no input */
         gui_secret* password; /* password field: the caller's storage */

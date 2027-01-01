@@ -6,14 +6,15 @@ runtime alongside it. The executable's ELF interpreter selects the loader.
 Both use the kernel's Linux personality. Each process and its plugins must
 agree on one libc, including its allocator, TLS, stdio and threading ABI.
 
-The first producer builds unmodified glibc 2.44 for x86_64 LP64. **No default,
+The producer builds unmodified glibc 2.44 for x86_64, aarch64, i386
+(i686) and rv64. A build is a candidate until it passes the guest gate. **No default,
 rescue or desktop image includes this runtime.** The
 [guest qualification](../qualification/GLIBC.md) covers real execution and
 lists the differences from Linux that remain.
 
 ## Installation and lifetime
 
-The [port](../../ports/glibc/port.json) produces `glibc-2.44.oap`, a
+After qualification the [port](../../ports/glibc/port.json) produces `glibc-2.44.oap`, a
 [store package](../PACKAGES.md) with no command exports. The layout after
 activation on x86_64 is
 
@@ -38,7 +39,10 @@ interpreter link is the only GNU runtime path needed outside the store.
 The package contains regular files and directories. OAP 1 can export
 commands in `bin/` and cannot publish an arbitrary system path.
 
-The guest runner materialises this layout in a disposable root. Product
+The guest runner materialises this layout in a disposable root. For rv64
+the full relative link target exceeds the journalled root's 59-byte limit.
+The fixture uses a second link inside the store, from `glibc/ld.so` to
+`cur/files/lib/ld-linux-riscv64-lp64d.so.1`. Both links stay outside the OAP. Product
 activation remains separate work. A signed catalogue and a privileged OS
 operation must bind exactly the profile's reserved interpreter path to the
 verified package, refuse collisions and remove the binding on deactivation.
@@ -73,7 +77,7 @@ Do not enable privileged foreign programs under this policy.
    `LD_LIBRARY_PATH=/opt/example/lib/x86_64-linux-gnu`, scoped to its GNU
    process tree. Exclude alternate copies of glibc there. Leave the system
    environment and `/etc/ld.so.cache` alone. Direct `ld.so --library-path`
-   requires standalone loader exec, currently blocked. An application that
+   requires standalone loader exec. The gate tests `ld.so --verify`. An application that
    really needs its original loader, cache or absolute paths needs an isolated
    matching root.
 
@@ -86,7 +90,8 @@ Do not enable privileged foreign programs under this policy.
   NSS plugins are required. Further NSS providers need ABI-matched modules.
   The guest uses its own loopback DNS peer, with no external resolver.
 * C and POSIX are built in. Generate C.UTF-8 from the pinned source using the
-  newly installed localedef and loader. The package includes the locale
+  newly installed target localedef and loader (under QEMU user mode
+  for a cross build). The package includes the locale
   directory and uses built-in iconv conversions. Additional locales, locale
   archives and gconv modules need separately versioned, target-compatible
   data. Do not reuse a producer's locale archive.
@@ -108,8 +113,11 @@ fixes the epoch, locale, time zone and debug source paths, installs serially
 under DESTDIR, then strips only explicitly named glibc ELF files. Check
 architecture, SONAME, dependencies, relocation and search-path flags before
 packing. The staged sysroot, toolchain, logs, probes and OAP are separate.
-The manifest records producer versions and hashes, commands, source and
-output digests. It contains local paths. Reproducibility compares the OAP.
+The build manifest records producer versions and hashes, commands, source
+and probe digests and a runtime inventory with modes. It contains local
+paths. Only a complete guest pass permits packing the verified snapshot
+used to make the disk. The result records the OAP producer and digest.
+Reproducibility compares the OAP.
 
 The x86_64 producer uses Ubuntu GCC/G++ 13 targeting `x86_64-linux-gnu`,
 GNU binutils and installed Linux userspace headers as build inputs. The OS
@@ -137,7 +145,13 @@ TLS specs, exported Linux UAPI and an isolated sysroot. Bootstrap glibc
 headers and start files with the initial compiler, then target PIC libgcc
 and its unwind support, glibc, and the final POSIX-threaded GCC/G++ runtimes.
 Use the release's INSTALL requirements (GCC 12.1+, binutils 2.39+).
-Cross builds also need a matching build-machine localedef or target execution.
+The cross profiles use Linux GCC/G++ 13 for `aarch64-linux-gnu`,
+`i686-linux-gnu` and `riscv64-linux-gnu`, with matching target binutils,
+Linux UAPI, libgcc and libstdc++. The compiler sysroot supplies bootstrap
+inputs. Probe links explicitly name the new glibc start files, libc,
+libc_nonshared and interpreter. The i686 stack protector needs
+`__stack_chk_fail_local` from libc_nonshared. Only x86_64 and aarch64 build
+libmvec by default in this release.
 These are userspace build inputs. The distribution consumes a validated
 Kernel SDK exclusively at its kernel boundary.
 
@@ -153,8 +167,11 @@ This build creates a local package and source copy, with no publication.
 
 ## Kernel interface
 
-Use the Kernel SDK's matching machine, mode and compiler ABI. The kernel
-documents `qualification/LINUX_DYNAMIC_LOADER.md`,
+Use the Kernel SDK's matching machine, mode and compiler ABI. Module ABI 111
+supports fixed loads at 0x400000 on aarch64, i386 and rv64, including
+the classic i386 base at 0x08048000. The first 64 KiB remain reserved.
+Automatic interpreter and PIE placement retain their previous bases.
+The kernel documents `qualification/LINUX_DYNAMIC_LOADER.md`,
 `qualification/LINUX_EXEC_BOOTSTRAP.md`, `qualification/PC_DEADLINES_USER_CLOCK.md`
 and `modules/{syscalls,procfs,tty}.md` describe the underlying contracts.
 
@@ -201,7 +218,9 @@ ABI variants require newer interfaces. A Linux version string alone cannot
 establish compatibility. The table follows the release's Linux
 `shlib-versions` and configure files and the OS's current userland flags.
 Use a separate producer, sysroot, loader name, DSO allowlist and execution
-gate per ABI. Only x86_64 has a producer today.
+gate per ABI. The port descriptor lists qualified package profiles.
+See the [results](../qualification/GLIBC.md) for the distinction between
+a working cross build and a qualified runtime.
 
 | OS profile | Upstream Linux target and ABI | Expected interpreter |
 | --- | --- | --- |
