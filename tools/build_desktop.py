@@ -89,7 +89,7 @@ HARFBUZZ = ["src/harfbuzz.cc"]
 HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
 GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "text.c", "keymap.c", "widget.c", "report.c",
                                              "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
-                                             "secret.c", "repeat.c", "preedit.c", "find.c")]
+                                             "secret.c", "repeat.c", "preedit.c", "find.c", "encoding.c")]
 APPKIT = [ROOT / "lib/gui" / name for name in ("appkit.c", "kit_files.c", "kit_loop.c")]
 DISKS = ROOT / "apps/disks"
 DISKS_GUI = ROOT / "apps/gui/disks"
@@ -173,7 +173,7 @@ HEADERS = [*startup_flags.INPUTS, ROOT / "lib/gui/grapheme_data.h", ROOT / "lib/
            ROOT / "apps/gui/settings/pages.h", ROOT / "apps/gui/settings/system.h",
            ROOT / "apps/gui/taskmgr/history.h", ROOT / "apps/gui/taskmgr/services.h",
            ROOT / "apps/init/native_control_protocol.h", ROOT / "lib/gui/shortcuts.h", ROOT / "lib/gui/access.h", ROOT / "lib/gui/recent.h",
-           ROOT / "apps/gui/editor/syntax.h", ROOT / "apps/gui/terminal/widths.h", ROOT / "ports/utf8proc/LICENSE.md",
+           ROOT / "lib/gui/encoding.h", ROOT / "apps/gui/editor/syntax.h", ROOT / "apps/gui/terminal/widths.h", ROOT / "ports/utf8proc/LICENSE.md",
            ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/files/view.h", ROOT / "apps/gui/files/operations.h", ROOT / "lib/archive/archive.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
@@ -224,6 +224,33 @@ def gb2312_hanzi() -> list[int]:
     if len(result) != 6763:
         raise ValueError(f"GB 2312 has {len(result)} hanzi, expected 6763")
     return result
+
+
+def gb18030_tables(generated: Path) -> None:
+    """Map BMP scalars to dense indices. Supplementary scalars use a single linear range."""
+    decode = [0] * (39420 + 126 * 190)
+    encode = [0] * 65536
+    for scalar in range(128, 65536):
+        if 0xd800 <= scalar <= 0xdfff:
+            continue
+        raw = chr(scalar).encode("gb18030")
+        if len(raw) == 2:
+            a, b = raw
+            index = 39420 + (a - 129) * 190 + b - 64 - (b > 127)
+        else:
+            a, b, c, d = raw
+            index = ((a - 129) * 10 + b - 48) * 1260 + (c - 129) * 10 + d - 48
+        if decode[index]:
+            raise ValueError("Non-invertible GB18030 codec")
+        encode[scalar], decode[index] = index, scalar
+    generated.mkdir(parents=True, exist_ok=True)
+    with (generated / "gb18030.h").open("w", encoding="ascii") as out:
+        out.write("#include <stdint.h>\n")
+        for name, table in (("gb_decode", decode), ("gb_encode", encode)):
+            out.write(f"static const uint16_t {name}[] = {{\n")
+            for i in range(0, len(table), 16):
+                out.write(",".join(map(str, table[i:i + 16])) + ",\n")
+            out.write("};\n")
 
 
 def codepoint_sets() -> dict[str, list[int]]:
@@ -322,6 +349,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     libraries["libharfbuzz.a"] = builder.archive("libharfbuzz.a", builder.objects(
         "harfbuzz", [harfbuzz / s for s in HARFBUZZ], HB_CXXFLAGS + cxx_includes + hbinc))
     gui_flags = APP_CFLAGS + ftinc + hbinc + winc + ["-I" + str(ROOT / "lib/gui")]
+    gb18030_tables(generated)
     core = builder.objects("okgui", GUI, gui_flags + (["-DOK_GUI_NATIVE"] if sdk else []))
     audio = builder.objects("audio-client", AUDIO_CLIENT, gui_flags)
     core = core + audio

@@ -290,11 +290,13 @@ static void test_probe(void)
     assert(!kind("ID3 prose", 9) && !kind("OggS prose", 10) && !kind("RIFF prose", 10));
     assert(!kind("", 0) && !kind("a\tb\r\n", 5) && !kind("P3 notes", 8));
     assert(kind("P3 1 1 1 0 0 0", 14) == FILES_PICTURE && kind("GIF89a", 6) == FILES_PICTURE);
-    assert(kind("a\0b", 3) == ENOTSUP && kind("\xc0\x80", 2) == ENOTSUP && kind("\xe4\xb8", 2) == ENOTSUP);
+    assert(kind("a\0b", 3) == ENOTSUP && kind("\xc0\x7f", 2) == ENOTSUP && kind("\xe4", 1) == ENOTSUP);
     /* A character split by the 4 KiB reads. */
     memcpy(text + 4095, "\xe4\xb8\xad", 3);
     assert(!kind(text, 10 << 20) && kind(text, sizeof(text)) == EFBIG);
-    text[4096] = 'x';
+    assert(!kind("\xff\xfe\x41\0", 4) && !kind("\xd6\xd0\xce\xc4", 4));
+    assert(kind("\xfe\xff\xd8\0", 4) == ENOTSUP && kind("\x81\x30\x81", 3) == ENOTSUP);
+    text[4096] = '!';
     assert(kind(text, 8192) == ENOTSUP);
     assert(files_probe(".") == ENOTSUP && files_probe("missing") == ENOENT);
     /* A link opens what it names, as in the editor. */

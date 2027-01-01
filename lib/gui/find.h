@@ -73,6 +73,7 @@ extern "C"
     /* Append matches in one span to the index, numbered from base. */
     void gui_find_clear(gui_find* bar);
     void gui_find_scan(gui_find* bar, const char* text, size_t length, uint32_t base);
+    void gui_find_scan_words(gui_find* bar, const char* text, size_t length);
     void gui_find_step(gui_find* bar, int direction);
     void gui_find_count(gui_find* bar);
 

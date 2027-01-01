@@ -7,6 +7,7 @@
 #ifndef OK_EDITOR_H
 #define OK_EDITOR_H
 
+#include "encoding.h"
 #include "find.h"
 #include "gui.h"
 #include "syntax.h"
@@ -32,6 +33,18 @@ typedef struct editor_index
     } blocks[EDITOR_BLOCKS];
 } editor_index;
 
+typedef struct editor_break
+{
+    unsigned at, row;
+} editor_break;
+
+typedef struct editor_wrap
+{
+    editor_break* breaks;
+    size_t count, capacity;
+    int width;
+} editor_wrap;
+
 typedef struct editor_position
 {
     char path[512];
@@ -56,7 +69,8 @@ typedef struct editor_request
     char path[512];
     char* data;
     size_t length;
-    int save, save_as, confirmed, error, reload;
+    int save, save_as, confirmed, error, reload, borrowed;
+    enum gui_encoding encoding;
     syntax code;
     editor_index* index;
     int crlf, mixed;
@@ -71,7 +85,8 @@ typedef struct editor_change
     char *removed, *inserted;
     size_t caret, mark; /* before the change */
     int marked;
-    int kind; /* editor.c: typing and erasing runs are joined */
+    int select_lines; /* Direction of the selection after a block edit. */
+    int kind;         /* editor.c: typing and erasing runs are joined */
 } editor_change;
 
 typedef struct editor
@@ -79,10 +94,15 @@ typedef struct editor
     gui_ui ui;
     gui_find find;
     const char* guide_topic;
+    gui_widget* words;
     int crlf, mixed, indexed;
+    enum gui_encoding encoding;
     editor_index* index;
     syntax code;
-    int gutter;
+    int gutter, wrapped, dark;
+    editor_wrap wrap;
+    uint32_t glyphs[512];
+    int widths[512];
     struct editor_buffer* buffers[EDITOR_TABS];
     int tab, tab_count, recent_open, recent_selected, closing_tab;
     editor_position recent[EDITOR_RECENT];

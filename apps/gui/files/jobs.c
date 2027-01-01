@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "../../../lib/gui/encoding.h"
 #include "../../../lib/image/image.h"
 #include "../../../lib/media/media.h"
 #include "files.h"
@@ -11,6 +12,49 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Only a failed UTF-8 probe needs a second pass. Stay on the same
+ * regular file and apply the control-character check after conversion. */
+static int encoded_text(int fd, off_t size)
+{
+    if (size <= 0 || size > (10 << 20))
+    {
+        return size > 0 ? EFBIG : ENOTSUP;
+    }
+    char* raw = malloc(size);
+    if (!raw)
+    {
+        return ENOMEM;
+    }
+    size_t used = 0;
+    while (used < (size_t)size)
+    {
+        ssize_t n = pread(fd, raw + used, size - used, used);
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n <= 0)
+        {
+            int error = n ? errno : ENOTSUP;
+            free(raw);
+            return error;
+        }
+        used += n;
+    }
+    enum gui_encoding encoding = GUI_UTF8;
+    int error = gui_decode_document(&raw, &used, 10u << 20, &encoding, 0);
+    for (size_t i = 0; !error && i < used; ++i)
+    {
+        unsigned char c = raw[i];
+        if ((c < 32 && c != '\t' && c != '\r' && c != '\n' && c != '\f') || c == 127)
+        {
+            error = ENOTSUP;
+        }
+    }
+    free(raw);
+    return error == EILSEQ ? ENOTSUP : error;
+}
+
 /* Check the complete UTF-8 document, including a sequence split by a read. */
 int files_probe(const char* path)
 {
@@ -19,7 +63,7 @@ int files_probe(const char* path)
     {
         return errno;
     }
-    struct stat st;
+    struct stat st = {0};
     int result = fstat(fd, &st) ? errno : !S_ISREG(st.st_mode) ? ENOTSUP : 0;
     gui_utf8 state;
     gui_utf8_reset(&state);
@@ -85,6 +129,10 @@ int files_probe(const char* path)
             break;
         }
         used = 0;
+    }
+    if (result == ENOTSUP && S_ISREG(st.st_mode))
+    {
+        result = encoded_text(fd, st.st_size);
     }
     close(fd);
     return result;

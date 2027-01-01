@@ -56,6 +56,12 @@ int gui_text_width(gui_fontset* fonts, const char* text, size_t length)
     return (int)length;
 }
 
+int gui_fontset_advance(gui_fontset* fonts, uint32_t codepoint)
+{
+    (void)fonts, (void)codepoint;
+    abort(); /* Wrap is off. */
+}
+
 static unsigned measures;
 
 int gui_text_caret_x(gui_fontset* fonts, const char* text, size_t length, size_t offset)

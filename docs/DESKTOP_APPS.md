@@ -632,19 +632,42 @@ the relevant tokens. Edits and undo during a pass carry forward any
 unfinished range. The file worker builds the first index. Edits update
 nearby line checkpoints and shift the suffix.
 The visible run of a long line is limited to 1024 bytes for shaping.
+Alt+D switches the document and its syntax colours between light and
+dark paper. Alt+Z toggles soft wrap. Both switches are in File and apply
+to all tabs in the window. Wrapping keeps the original line numbers
+and file bytes. Up, Down, Home, End, page movement, pointer selection
+and input method placement use display rows. Go to line always uses
+the numbers in the gutter.
 
-Enter carries indentation forward. An opening brace, parenthesis,
+Wrapping caches font advances and stores only continuation offsets and
+row numbers. Editing a long line reflows the nearby rows and reuses
+distant breaks. A row near the edge of that region can end early.
+A text cluster over 1024 bytes may split at a code point boundary.
+
+With text selected, Tab indents the touched lines and Shift+Tab removes
+one leading tab or up to four spaces. A selection ending at the start
+of a line leaves that line alone. Each shift keeps the selection and
+undo restores its original direction and endpoints. Without a selection
+Tab moves focus. Enter carries up to 4096 bytes of indentation forward. An opening brace, parenthesis,
 square bracket or Python colon can add a level. Ctrl+/ toggles comments
 on the current or selected lines in one undo step. JSON has no comments.
 Tab actions, indentation and comment changes use the same ordered queue
 as typing, conversion, paste, undo and save.
 
-Documents up to and including 10 MiB can be saved and reopened. A missing
+The status bar shows the file encoding. New documents use UTF-8.
+The editor recognises UTF-8 and both byte orders of UTF-16 by their
+byte-order marks. Without a mark, it tries UTF-8 first, then GB18030.
+For an automatic reload it keeps GB18030 for a GB18030 tab and rejects
+invalid UTF-8 in a UTF-8 tab. Save and Save As preserve the encoding
+and mark. Conversion runs on the file worker using tables generated
+from Python’s GB18030 codec at build time. The 10 MiB limit applies
+both to disk bytes and to the decoded UTF-8 document. Conversion and
+size checks precede writes. A missing
 path starts a new file. Other read failures preserve the current document,
 save destination and undo history.
 
 `wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide[=ID]`, 560x400 at
-15 px: a File menu (Save, Reload, Find, Replace, Go to line, Save As, New, Quit), a path field with Open, the text in
+15 px: a File menu (Save, Reload, Find, Replace, Go to line, Save As, New, Soft wrap, Dark paper, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field and Ctrl+Q quits. A close request or Ctrl+Q on a dirty
 document shows a warning. Only a fresh Ctrl+Q after presentation of the
@@ -654,7 +677,8 @@ and answering a disk conflict. A partial redraw outside the status bar
 cannot confirm any of these actions. F10 opens
 the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
 menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
-erasing is one step. The editor keeps up to 512 steps or 4 MiB per tab, always retaining the newest step. An edit
+erasing is one step, split at 64 KiB. Typing over a selection and continuing
+the replacement forms one step. The editor keeps up to 512 steps or 4 MiB per tab, always retaining the newest step. An edit
 whose undo step finds no memory is refused, so undo never goes back past
 it. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
@@ -694,7 +718,11 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   [Hosted checks](../tests/tools/test_desktop_tools.py) also cover the
   launcher, shortcuts, glyphs and missing or stale pages.
 - Ctrl+F opens Find and Ctrl+H opens Replace. Find selects the first
-  match from the current selection or caret, wrapping if needed. Tab from
+  match from the current selection or caret, wrapping if needed. **Word**
+  or Alt+W requires both ends to fall on word boundaries, using the same
+  character classes as double-click selection. Letters, digits and
+  underscores stay together. **Aa** or Alt+C toggles case sensitivity.
+  Both options affect the count and replacements. Tab from
   Find reaches the replacement. Enter there or **Replace** changes one
   match. Ctrl+Enter in either field or **All** replaces every match.
   An empty replacement deletes matches. Each action is one undo step.
@@ -967,7 +995,8 @@ and opens audio in Music using the signatures in `lib/media/probe.c`.
 It accepts UTF-8 text up to 10 MiB with tabs, line endings and
 form feeds but no other control characters. The default text and log
 readers in Settings choose between Text Editor and Logs after this check.
-Files reports unsupported content and oversized text. Text Editor and
+Files applies the same checks to marked UTF-16 and GB18030 after
+conversion. It reports unsupported content and oversized text. Text Editor and
 Logs take document paths of up to 499 bytes. Picture Viewer accepts the
 full 1,023 bytes. The native panel records folders but skips the virtual
 Trash location.

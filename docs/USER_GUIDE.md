@@ -273,6 +273,24 @@ For another format, press Ctrl+N, enter a name ending in `.tar` or
 Open an archive to preview its contents. F9 extracts to a new folder.
 Esc closes the preview.
 
+### Edit code and long lines
+
+Text Editor shows the file encoding in the status bar and keeps it on
+Save and Save As. Open UTF-8, UTF-16 with a byte-order mark, or GB18030
+files. If a file could be either UTF-8 or GB18030, the editor chooses
+UTF-8. Both the file and the decoded text must fit in 10 MiB.
+
+- Press Alt+Z to wrap lines on screen and Alt+D to switch the writing
+  area between light and dark. Both are in **File**.
+- Select lines and press Tab to indent or Shift+Tab to unindent.
+  Enter continues the indentation. Ctrl+Z undoes the last edit.
+- Ctrl+F finds text and Ctrl+H opens Replace. **Aa** (Alt+C) matches
+  case and **Word** (Alt+W) matches whole words. The counter shows the
+  current result and total. Press F3 or Shift+F3 to step through matches.
+  Tab to the replacement field, type the new text and press Enter for
+  one match or Ctrl+Enter for all.
+- Ctrl+G jumps to a numbered line even when wrapping is on.
+
 ## Use a data stick
 
 The standard launchers do not pass a real stick through to the guest.

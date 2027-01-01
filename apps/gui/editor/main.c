@@ -224,6 +224,12 @@ static void report_file(const editor_request* request)
     }
     if (gui_reporting())
     {
+        /* Replay feeds the original bytes to the same decoder. */
+        char* raw = NULL;
+        if (!gui_encode_document(buffer, used, EDITOR_MAX_DOCUMENT, request->encoding, &raw, &used) && raw)
+        {
+            buffer = raw;
+        }
         if (used <= DATA_REPORT_LIMIT)
         {
             char* hex = malloc(2 * used + 1);
@@ -249,6 +255,7 @@ static void report_file(const editor_request* request)
                 gui_fnv1a(buffer, used)
             );
         }
+        free(raw);
     }
 }
 
